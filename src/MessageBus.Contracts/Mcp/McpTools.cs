@@ -93,6 +93,10 @@ public static class McpToolNames
     public const string EnsureJob = "ensure_job";
     /// <summary>Mark a hands-on job finished.</summary>
     public const string CompleteJob = "complete_job";
+    /// <summary>Search the workspace rule book.</summary>
+    public const string RulesSearch = "rules_search";
+    /// <summary>Propose a change to the workspace rule book.</summary>
+    public const string RulesPropose = "rules_propose";
 
     /// <summary>Every tool name.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -100,12 +104,12 @@ public static class McpToolNames
         Send, SendMany, Wait, Watch, Inbox, Progress, Settle, Status, Cancel, Retarget, Move,
         EnsureProject, FindProject, CompleteProject, Directory, DescribeRole, Subscribe, FetchAttachment, Retry,
         RequestApproval, WaitApproval, OpenInbox, SendVerified, SendManyVerified, ProposeRole, GetRoleProposal, WaitRoleProposal,
-        ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob,
+        ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose,
     ];
 
     /// <summary>Tools only the local <c>mbus mcp</c> server has (the remote endpoint can't decrypt or touch this machine's files).</summary>
     public static IReadOnlyList<string> LocalOnly { get; } =
-        [FetchAttachment, Retry, ProposeRole, GetRoleProposal, WaitRoleProposal, ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob];
+        [FetchAttachment, Retry, ProposeRole, GetRoleProposal, WaitRoleProposal, ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose];
 
     /// <summary>Tools that require a hosted service implementation and are never exposed by the local server.</summary>
     public static IReadOnlyList<string> ServiceOnly { get; } = [SendVerified, SendManyVerified];

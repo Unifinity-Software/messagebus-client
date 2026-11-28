@@ -105,6 +105,9 @@ internal sealed partial class LocalTools : IAsyncDisposable
             if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Workflows
                 && !await WorkflowsSupportedAsync(ct))
                 return McpToolCatalog.Error(new McpError { Code = McpErrorCodes.Unsupported, Message = WorkflowsUnavailable });
+            if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Rules
+                && !await RulesSupportedAsync(ct))
+                return McpToolCatalog.Error(new McpError { Code = McpErrorCodes.Unsupported, Message = RulesUnavailable });
             using var git = Git.PrepareWith(_o.PrepareGit);
             _clientKind ??= AgentKindOf(clientName);
             _agent ??= _o.Agent ?? _o.Session?.AgentId ?? Delivery?.AgentId ?? _clientKind;
@@ -123,6 +126,8 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 McpToolNames.ListWorkflows => Ok(await ListWorkflowsAsync(ct)),
                 McpToolNames.StartJob => Ok(await StartJobAsync(Read<StartJobInput>(arguments), ct)),
                 McpToolNames.JobStatus => Ok(await JobStatusAsync(Read<JobStatusInput>(arguments), ct)),
+                McpToolNames.RulesSearch => Ok(await RulesSearchAsync(Read<RulesSearchInput>(arguments), ct)),
+                McpToolNames.RulesPropose => Ok(await RulesProposeAsync(Read<RulesProposeInput>(arguments), ct)),
                 McpToolNames.FindJob => await PassThroughAsync(McpToolNames.FindProject, arguments, ct),
                 McpToolNames.EnsureProject or McpToolNames.EnsureJob => Ok(await EnsureProjectAsync(Read<EnsureProjectInput>(arguments), ct)),
                 McpToolNames.FetchAttachment => Ok(await FetchAttachmentAsync(Read<FetchAttachmentInput>(arguments), ct)),
@@ -1251,7 +1256,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
     {
         var runnerTask = IsRunnerTask(input.ThreadId, input.DeliveryId) && _o.SettleFile is not null;
         if (input.Result is null) throw McpToolException.Invalid("result", "Give a result.");
-        input = input with { Result = input.Result with { Outcome = null } };
+        input = input with { Result = input.Result with { Outcome = null, Outputs = input.Result.Outputs ?? TopLevelOutputs(arguments) } };
         if (!runnerTask)
             return await SettleCoreAsync(input, runnerTask: false, ct);
 
@@ -1288,6 +1293,14 @@ internal sealed partial class LocalTools : IAsyncDisposable
         {
             _runnerSettleGate.Release();
         }
+    }
+
+    /// <summary>A step's values given beside the result (<c>outputs</c>) rather than in it, as the service also reads them.</summary>
+    private static IReadOnlyDictionary<string, JsonElement?>? TopLevelOutputs(IDictionary<string, JsonElement>? arguments)
+    {
+        if (arguments is null || !arguments.TryGetValue("outputs", out var outputs) || outputs.ValueKind == JsonValueKind.Null) return null;
+        if (outputs.ValueKind != JsonValueKind.Object) throw McpToolException.Invalid("result.outputs", "Give outputs as an object of names and values.");
+        return outputs.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.ValueKind == JsonValueKind.Null ? (JsonElement?)null : p.Value.Clone(), StringComparer.Ordinal);
     }
 
     private async Task<SettleOutput> SettleCoreAsync(SettleInput input, bool runnerTask, CancellationToken ct)

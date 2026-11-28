@@ -788,6 +788,9 @@ internal sealed class AgentRun
             Usage = usage,
             ExitCode = exitCode,
             Error = error,
+            // The step's values count only for a succeeded run; the rules the agent followed count either way.
+            Outputs = status == SettleStatus.Succeeded ? claimed?.Outputs : null,
+            RulesApplied = claimed?.RulesApplied,
         };
 
         switch (reason)

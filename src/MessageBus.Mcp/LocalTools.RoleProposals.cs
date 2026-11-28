@@ -98,9 +98,11 @@ internal sealed partial class LocalTools
         try { supported = await RoleProposalsSupportedAsync(ct); }
         catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested) { }
         if (!supported) allowed.RemoveWhere(McpToolNames.IsRoleProposal);
-        var features = allowed.Any(name => McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Workflows)
-            && await WorkflowsSupportedAsync(ct)
-            ? McpCatalogFeatures.Workflows : McpCatalogFeatures.None;
+        var features = McpCatalogFeatures.None;
+        if (allowed.Any(name => McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Workflows) && await WorkflowsSupportedAsync(ct))
+            features |= McpCatalogFeatures.Workflows;
+        if (allowed.Any(name => McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Rules) && await RulesSupportedAsync(ct))
+            features |= McpCatalogFeatures.Rules;
         return McpToolCatalog.Tools(local: true, allowed, features);
     }
 

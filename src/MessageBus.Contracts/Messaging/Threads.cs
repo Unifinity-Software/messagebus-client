@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace MessageBus.Contracts.Messaging;
@@ -191,6 +192,19 @@ public sealed record SettleResult
 
     /// <summary>Error text for failed or abandoned runs.</summary>
     public string? Error { get; init; }
+
+    /// <summary>
+    /// A workflow step's named values (the step's declared outputs): text, a number or true/false for a value shown on
+    /// the job page, or null for a private value the agent wrote in its reply. Omitted when the step reports none.
+    /// The service checks them against the step and refuses keys it doesn't declare.
+    /// </summary>
+    public IReadOnlyDictionary<string, JsonElement?>? Outputs { get; init; }
+
+    /// <summary>
+    /// Ids of the workspace rules the agent applied (from the task's "Workspace rules" section or <c>rules_search</c>).
+    /// Omitted when none; the service counts them as uses.
+    /// </summary>
+    public IReadOnlyList<string>? RulesApplied { get; init; }
 }
 
 /// <summary>What one run used. Self-reported by the runner from the agent CLI's output; always labelled an estimate.</summary>

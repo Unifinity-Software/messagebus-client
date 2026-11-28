@@ -30,7 +30,8 @@ public sealed class ProposalAuthorityTests
         var result = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], McpToolNames.GetRoleProposal,
             new System.Text.Json.Nodes.JsonObject { ["proposalId"] = "rpr_test" }, TestContext.Current.CancellationToken);
         Assert.Equal(McpErrorCodes.Forbidden, result.Error?.Code);
-        Assert.Empty(machine.Server.Requests);
+        // Listing the worker's tools reads the service's capabilities; the refused call itself sends nothing.
+        Assert.All(machine.Server.Requests, request => Assert.Equal("/api/server", request.Uri.AbsolutePath));
     }
 
     [Theory]

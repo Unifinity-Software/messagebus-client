@@ -16,4 +16,6 @@ public enum McpCatalogFeatures
     [JsonStringEnumMemberName("role-proposals")] RoleProposals = 4,
     /// <summary>Local workflow and job tools.</summary>
     [JsonStringEnumMemberName("workflows")] Workflows = 8,
+    /// <summary>Workspace rule book search and proposals.</summary>
+    [JsonStringEnumMemberName("rules")] Rules = 16,
 }
