@@ -9,6 +9,8 @@ mbus connect            # shows each file it will change, then asks
 mbus connect --rescan   # look for agents again and update the dashboard (changes nothing)
 mbus doctor             # can this machine take tasks? git, agent sign-in, toolchains, and how to fix each
 mbus machine set-location "Build room"
+mbus account add claude --name "Max 2"   # another Claude Code or Codex account: signs in, becomes its own agent
+mbus account list       # the accounts on this machine and whether each is signed in
 mbus update --check     # a newer signed release? (Update/README.md)
 mbus logout
 ```

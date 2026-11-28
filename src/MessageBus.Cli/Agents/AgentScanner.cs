@@ -127,6 +127,7 @@ internal static partial class AgentScanner
         };
         capabilities.AddRange(AgentCapabilities(agents, requireSignIn: true));
         capabilities.AddRange(MachineTools.Capabilities(scan.Tools));
+        capabilities = [.. capabilities.Distinct(StringComparer.Ordinal)];
 
         return new MachineInventory
         {
@@ -177,7 +178,35 @@ internal static partial class AgentScanner
         var locations = new AgentLocations(host);
         // the original issue: what the runner's agents see, with the sign-ins stored for the runner service.
         var env = new SignInEnvironment(host.GetEnvironmentVariable, Runner.Service.AgentEnvironmentStore.ReadFrom(host.ConfigDirectory));
-        return await Task.WhenAll(Specs.Select(spec => ScanOneAsync(host, env, locations, spec, cancellationToken))).ConfigureAwait(false);
+        var scans = Specs.Select(async spec =>
+        {
+            var scan = await ScanOneAsync(host, env, locations, spec, cancellationToken).ConfigureAwait(false);
+            return AgentAccountStore.Supports(spec.Kind) && scan.Agent.Found
+                ? scan with { Agent = scan.Agent with { AccountKey = AgentAccountStore.AccountKey(spec.Kind, locations) } }
+                : scan;
+        }).ToList();
+        // Each account added with mbus account add is scanned as its own agent, in its own settings folder.
+        var accounts = new AgentAccountStore(host.ConfigDirectory, host.HomeDirectory);
+        foreach (var account in accounts.Load())
+        {
+            var spec = Specs.First(s => s.Kind == account.Kind);
+            var folder = accounts.FolderOf(account);
+            var accountEnv = env.ForAccount(account, folder);
+            var accountLocations = new AgentLocations(host, accountEnv.Get);
+            scans.Add(Task.Run(async () =>
+            {
+                var scan = await ScanOneAsync(host, accountEnv, accountLocations, spec, cancellationToken).ConfigureAwait(false);
+                return scan with
+                {
+                    Agent = scan.Agent with
+                    {
+                        Account = account.Id, AccountLabel = account.Label,
+                        AccountKey = AgentAccountStore.AccountKey(account.Kind, accountLocations),
+                    },
+                };
+            }, cancellationToken));
+        }
+        return await Task.WhenAll(scans).ConfigureAwait(false);
     }
 
     private static async Task<AgentScan> ScanOneAsync(CliHost host, SignInEnvironment env, AgentLocations locations, AgentSpec spec, CancellationToken cancellationToken)

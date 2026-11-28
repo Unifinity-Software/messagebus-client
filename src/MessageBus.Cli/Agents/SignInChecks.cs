@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MessageBus.Contracts.Machines;
 
 namespace MessageBus.Cli.Agents;
 
@@ -15,14 +16,54 @@ internal sealed record SignInCheck(bool SignedIn, string? NotReady = null, strin
 /// </summary>
 /// <param name="Session">This process's variables.</param>
 /// <param name="Stored">The stored agent sign-ins.</param>
-internal sealed record SignInEnvironment(Func<string, string?> Session, IReadOnlyDictionary<string, string> Stored)
+/// <param name="Account">An account's own variables (<see cref="ForAccount"/>), which win over both; null for the agent's own sign-in.</param>
+internal sealed record SignInEnvironment(Func<string, string?> Session, IReadOnlyDictionary<string, string> Stored,
+    IReadOnlyDictionary<string, string>? Account = null)
 {
     /// <summary>A variable as the agent sees it (null when unset or blank).</summary>
-    public string? Get(string name) => Session(name) is { } value && !string.IsNullOrWhiteSpace(value) ? value : Stored.GetValueOrDefault(name);
+    public string? Get(string name) => Account is not null && Account.TryGetValue(name, out var forced)
+        ? (forced.Length > 0 ? forced : null)
+        : Session(name) is { } value && !string.IsNullOrWhiteSpace(value) ? value : Stored.GetValueOrDefault(name);
 
-    /// <summary>The stored variables this session doesn't set: what a status command needs added to see what a run sees.</summary>
-    public IReadOnlyDictionary<string, string> Added =>
-        Stored.Where(v => string.IsNullOrWhiteSpace(Session(v.Key))).ToDictionary(v => v.Key, v => v.Value, StringComparer.Ordinal);
+    /// <summary>
+    /// The stored variables this session doesn't set, and an account's own (<see cref="ForAccount"/>; an empty value
+    /// unsets the variable): what a status command needs added to see what a run sees.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Added
+    {
+        get
+        {
+            var added = Stored.Where(v => string.IsNullOrWhiteSpace(Session(v.Key)) && Account?.ContainsKey(v.Key) != true)
+                .ToDictionary(v => v.Key, v => v.Value, StringComparer.Ordinal);
+            foreach (var (name, value) in Account ?? new Dictionary<string, string>()) added[name] = value;
+            return added;
+        }
+    }
+
+    /// <summary>
+    /// What the agent sees when it runs as <paramref name="account"/>: its settings folder points at the account's, and
+    /// the sign-in variables that would win over that folder's login (a <c>claude setup-token</c> token, an API key) are
+    /// unset, so the account's own login is used.
+    /// </summary>
+    public SignInEnvironment ForAccount(AgentAccount account, string folder) => this with
+    {
+        Account = AccountVariables(account.Kind, folder),
+    };
+
+    /// <summary>The variables a run as an account of <paramref name="kind"/> in <paramref name="folder"/> sets; empty values unset.</summary>
+    public static IReadOnlyDictionary<string, string> AccountVariables(AgentKind kind, string folder) => kind switch
+    {
+        AgentKind.ClaudeCode => new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["CLAUDE_CONFIG_DIR"] = folder, [ClaudeTokenVariableName] = "", ["ANTHROPIC_API_KEY"] = "", ["ANTHROPIC_AUTH_TOKEN"] = "",
+        },
+        _ => new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["CODEX_HOME"] = folder, [CodexAuthentication.CodexKey] = "", [CodexAuthentication.OpenAiKey] = "",
+        },
+    };
+
+    private const string ClaudeTokenVariableName = "CLAUDE_CODE_OAUTH_TOKEN";
 
     /// <summary>
     /// Started by a service manager rather than from a terminal: by <c>mbus runner install</c>'s launchd agent (which
@@ -98,7 +139,7 @@ internal static class SignInChecks
         {
             return new SignInCheck(true);
         }
-        if (await CommandRunner.RunAsync(executable, ["login", "status"], cancellationToken).ConfigureAwait(false) is not { } run)
+        if (await CommandRunner.RunAsync(executable, ["login", "status"], cancellationToken, environment: env.Account).ConfigureAwait(false) is not { } run)
         {
             return null;
         }

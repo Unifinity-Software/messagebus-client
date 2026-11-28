@@ -111,7 +111,8 @@ public sealed class RunnerEngine : IAsyncDisposable
     private readonly WorkAcceptance _acceptance;
     private readonly RunServices _services;
     private readonly Dictionary<string, AgentRun> _runs = new(StringComparer.Ordinal);
-    private IReadOnlyDictionary<string, AgentKind> _registryAgentIds = new Dictionary<string, AgentKind>();
+    private IReadOnlyDictionary<string, (AgentKind Kind, string? Account)> _registryAgentIds = new Dictionary<string, (AgentKind, string?)>();
+    private long _missRescanAt;
     private IReadOnlyDictionary<AgentKind, string?> _agentVersions = new Dictionary<AgentKind, string?>();
     private readonly object _gate = new();
     private readonly object _updateReportGate = new();
@@ -319,7 +320,7 @@ public sealed class RunnerEngine : IAsyncDisposable
             }
 
             var (profile, restricted) = EffectiveProfile(delivery);
-            run = new AgentRun(_services, delivery, agent.Adapter, agent.Executable, profile, restricted, resume, handled,
+            run = new AgentRun(_services, delivery, agent.Adapter, agent.Executable, profile, restricted, resume, handled, agent.Account,
                 resume is { OriginAuthority: MessageBus.Mcp.ProposalAuthority.Interactive, CoordinatorRecordId.Length: > 0 }
                     && resume.MachineId is not null && resume.MachineId == _host.MachineId
                     && resume.AgentId == delivery.AgentId && resume.InboxId == (delivery.Envelope.Target as InboxTarget)?.InboxId
@@ -554,7 +555,8 @@ public sealed class RunnerEngine : IAsyncDisposable
                 ? agent with { NotReady = refusal } : agent).ToList();
             var unavailable = found.Where(agent => agent.NotReady is not null)
                 .Select(agent => CapabilityNames.Format(CapabilityNames.AgentPrefix, AgentKinds.Name(agent.Kind))).ToHashSet(StringComparer.Ordinal);
-            inventory = inventory with { Agents = found, Capabilities = [.. inventory.Capabilities.Where(capability => !unavailable.Contains(capability))] };
+            // A private home has no account folders: only the agents' own sign-ins.
+            inventory = inventory with { Agents = [.. found.Where(a => a.Account is null)], Capabilities = [.. inventory.Capabilities.Where(capability => !unavailable.Contains(capability))] };
         }
         const string actionPrefix = "action";
         var actionCapabilities = await _service.SupportsWorkflowsAsync(cancellationToken).ConfigureAwait(false)
@@ -596,7 +598,7 @@ public sealed class RunnerEngine : IAsyncDisposable
         // Deliveries name the registry's agent id (agt_…); the service's answer says which kind each is.
         _registryAgentIds = agents.Where(a => a.MachineId == inventory.MachineId || string.IsNullOrEmpty(inventory.MachineId))
             .GroupBy(a => a.AgentId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First().Kind, StringComparer.Ordinal);
+            .ToDictionary(g => g.Key, g => (g.First().Kind, g.First().Account), StringComparer.Ordinal);
     }
 
     /// <summary>The last scan this runner sent (the original issue: its start-up summary); null before the first.</summary>
@@ -799,25 +801,63 @@ public sealed class RunnerEngine : IAsyncDisposable
         _sessionTimer?.Dispose();
     }
 
-    private (IAgentAdapter Adapter, string Executable)? ResolveAgent(string agentId)
+    private (IAgentAdapter Adapter, string Executable, AgentRunAccount? Account)? ResolveAgent(string agentId)
     {
-        if (!_host.AgentIds.TryGetValue(agentId, out var kind) && !_registryAgentIds.TryGetValue(agentId, out kind)
+        string? accountId = null;
+        if (_registryAgentIds.TryGetValue(agentId, out var registered)) (_, accountId) = registered;
+        if (!_host.AgentIds.TryGetValue(agentId, out var kind) && !_registryAgentIds.TryGetValue(agentId, out registered)
             && !AgentKinds.TryParse(agentId, out kind))
         {
+            RescanAfterMiss();
             return null;
         }
-        var adapter = _ext.Adapters is { } custom ? custom(kind) : DefaultAdapter(kind);
+        if (registered != default && !_host.AgentIds.ContainsKey(agentId)) kind = registered.Kind;
+        AgentRunAccount? account = null;
+        if (accountId is not null)
+        {
+            var accounts = _host.AgentAccounts;
+            if (accounts.Find(accountId, kind) is not { } found || found.Id != accountId)
+            {
+                // Removed since the last scan: tell the service, and take no work as an account that is gone.
+                RescanAfterMiss();
+                return null;
+            }
+            account = new AgentRunAccount(found.Id, accounts.FolderOf(found));
+        }
+        var adapter = _ext.Adapters is { } custom ? custom(kind) : DefaultAdapter(kind, account?.Folder);
         if (adapter is null)
         {
             return null;
         }
         var command = _options.AgentCommands.TryGetValue(kind, out var configured) ? configured : AgentKinds.Command(kind);
-        return _host.LocateCommand(command) is { } path ? (adapter, path) : null;
+        return _host.LocateCommand(command) is { } path ? (adapter, path, account) : null;
     }
 
-    private IAgentAdapter? DefaultAdapter(AgentKind kind) => kind switch
+    /// <summary>
+    /// A delivery named an agent this runner doesn't know, or an account it no longer has: most likely one added or removed
+    /// with <c>mbus account</c> since the last scan. Scans again (at most once a minute), so the service learns it.
+    /// </summary>
+    private void RescanAfterMiss()
     {
-        AgentKind.ClaudeCode => new ClaudeCodeAdapter(settingsFile: ClaudeCodeAdapter.SettingsFile(_host.GetEnvironmentVariable, _host.HomeDirectory)),
+        var now = _time.GetTimestamp();
+        var last = Interlocked.Read(ref _missRescanAt);
+        if (last != 0 && _time.GetElapsedTime(last, now) < TimeSpan.FromMinutes(1)) return;
+        if (Interlocked.CompareExchange(ref _missRescanAt, now, last) != last) return;
+        _ = Task.Run(async () =>
+        {
+            try { await RescanAsync(CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException)
+            {
+                // The next scan (a reconnect, the dashboard's Look for agents again) sends it instead.
+            }
+        });
+    }
+
+    private IAgentAdapter? DefaultAdapter(AgentKind kind, string? accountFolder = null) => kind switch
+    {
+        AgentKind.ClaudeCode => new ClaudeCodeAdapter(settingsFile: accountFolder is not null
+            ? Path.Combine(accountFolder, "settings.json") : ClaudeCodeAdapter.SettingsFile(_host.GetEnvironmentVariable, _host.HomeDirectory)),
+        AgentKind.Codex when accountFolder is not null => new CodexAdapter(CodexAdapter.ReadConfiguredModel(accountFolder), false, codexHome: accountFolder, getEnvironmentVariable: _host.GetEnvironmentVariable, sandboxOverride: _options.CodexSandbox),
         AgentKind.Codex => new CodexAdapter(CodexAdapter.ReadConfiguredModel(CodexHome), !_ext.Sandbox.UsesPrivateHome && Connect.CodexTomlConfig.HasMbus(Path.Combine(CodexHome, "config.toml")), codexHome: CodexHome, getEnvironmentVariable: _host.GetEnvironmentVariable, sandboxOverride: _options.CodexSandbox),
         AgentKind.Copilot => new CopilotAdapter(copilotHome: EnvOr("COPILOT_HOME", Path.Combine(_host.HomeDirectory, ".copilot"))),
         AgentKind.OpenCode => OpenCodeAdapter.ForRunner(_agentVersions.GetValueOrDefault(AgentKind.OpenCode), _host.GetEnvironmentVariable, _host.HomeDirectory,

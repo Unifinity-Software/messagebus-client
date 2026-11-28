@@ -45,7 +45,9 @@ internal static class CommandRunner
         CodexAuthentication.RemoveKeys(start.Environment);
         foreach (var (name, value) in environment ?? new Dictionary<string, string>())
         {
-            if (!CodexAuthentication.IsKeyVariable(name)) start.Environment[name] = value;
+            // An empty value unsets it (an account's run, AgentAccountStore: a token that would win over its login).
+            if (value.Length == 0) start.Environment.Remove(name);
+            else if (!CodexAuthentication.IsKeyVariable(name)) start.Environment[name] = value;
         }
 
         Process process;

@@ -77,8 +77,8 @@ internal static class ConnectCommand
         }
         else
         {
-            targets = [.. scan.Where(a => a.Found && AgentConnector.Supported.Contains(a.Kind))];
-            foreach (var other in scan.Where(a => a.Found && !AgentConnector.Supported.Contains(a.Kind)))
+            targets = [.. scan.Where(a => a.Found && a.Account is null && AgentConnector.Supported.Contains(a.Kind))];
+            foreach (var other in scan.Where(a => a.Found && a.Account is null && !AgentConnector.Supported.Contains(a.Kind)))
             {
                 console.MarkupLineInterpolated($"[grey]{AgentScanner.DisplayName(other.Kind)} is installed, but mbus connect can't set it up yet.[/]");
             }

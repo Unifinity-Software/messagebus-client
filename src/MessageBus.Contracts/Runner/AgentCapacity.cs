@@ -80,6 +80,14 @@ public sealed record AgentCapacityReport
     /// <summary>The agent kind on the calling machine, as in the inventory (claude-code, codex, ...).</summary>
     public required string AgentKind { get; init; }
 
+    /// <summary>
+    /// The account the readings belong to (<see cref="Machines.DetectedAgent.Account"/>); null for the agent's own sign-in. A
+    /// service that doesn't know accounts files a report with an account under the agent's own sign-in, so a runner sends
+    /// account reports only when the service lists agents with accounts.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Account { get; init; }
+
     /// <summary>At most <see cref="CapacityNames.MaxWindows"/> windows.</summary>
     public IReadOnlyList<CapacityWindow> Windows { get; set; } = [];
 

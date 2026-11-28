@@ -51,6 +51,7 @@ public static partial class CliApp
         root.Options.Add(options.Server);
         root.Subcommands.Add(LoginCommand.Create(host, options));
         root.Subcommands.Add(ConnectCommand.Create(host, options));
+        root.Subcommands.Add(AccountCommand.Create(host, options));
         root.Subcommands.Add(DoctorCommand.Create(host, options));
         root.Subcommands.Add(McpCommand.Create(host, options));
         root.Subcommands.Add(MachineCommand.Create(host, options));

@@ -6,12 +6,13 @@ namespace MessageBus.Cli.Agents;
 /// Where each agent keeps its settings, sign-in and skills, on Windows, macOS and Linux alike
 /// (each agent uses the same layout under the home folder on all three).
 /// </summary>
-internal sealed class AgentLocations(CliHost host)
+internal sealed class AgentLocations(CliHost host, Func<string, string?>? environment = null)
 {
     internal string HomeDirectory => host.HomeDirectory;
     private string Home => host.HomeDirectory;
 
-    private string? Env(string name) => host.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
+    // An account (AgentAccountStore.EnvironmentFor) moves the agent's settings folder by overriding its variable.
+    private string? Env(string name) => (environment ?? host.GetEnvironmentVariable)(name) is { Length: > 0 } value ? value : null;
 
     // ── Claude Code ─────────────────────────────────────────────────────────────
     // CLAUDE_CONFIG_DIR moves both the settings folder and .claude.json into that folder.
