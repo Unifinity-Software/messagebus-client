@@ -57,6 +57,7 @@ internal sealed class AgentRun
     private IAgentAdapter Adapter => _adapter ?? throw new InvalidOperationException("This run has no agent.");
     private readonly string _executable;
     private readonly AgentRunAccount? _account;
+    private MessageBus.Cli.Agents.CentralRunCredential? _central;
     private readonly PermissionProfile? _profile;
     private PermissionProfile Profile => _profile ?? throw new InvalidOperationException("This run has no permission profile.");
     private readonly bool _restricted;
@@ -450,6 +451,16 @@ internal sealed class AgentRun
             {
                 // the original issue: a role that may run the repository's tests but no other commands gets those test commands.
                 var profile = TestCommands.Apply(Profile, workspace.WorkTree);
+                if (_account?.Central is { } central)
+                {
+                    try { _central = await central.OpenAsync(_account.Id, Adapter.Kind, _stop.Token).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !_stop.IsCancellationRequested)
+                    {
+                        // Another machine assigned to the account may hold a current copy; the task goes back to the queue.
+                        failure = (SettleStatus.Abandoned, $"Couldn't open the account's sign-in: {ex.Message}");
+                        return;
+                    }
+                }
                 string? modeNote = null;
                 string? cannotStart = null;
                 var process = AgentProcessLaunch(Adapter, _s.Sandbox, _executable, workspace, Profile,
@@ -625,6 +636,12 @@ internal sealed class AgentRun
         catch (Exception ex)
         {
             await _s.Log.WriteLineAsync($"Progress for {DeliveryId} wasn't delivered: {ex.Message}").ConfigureAwait(false);
+        }
+        if (_central is not null)
+        {
+            // A refreshed Codex sign-in goes back sealed before the folder holding it is deleted.
+            await _central.DisposeAsync().ConfigureAwait(false);
+            _central = null;
         }
         var settled = false;
         try
@@ -1060,7 +1077,8 @@ internal sealed class AgentRun
 
     /// <summary>What the agent sees: its own sign-in, or the account's (<see cref="SignInEnvironment.ForAccount"/>).</summary>
     private SignInEnvironment AccountSignIns(SignInEnvironment own) =>
-        _account is null ? own : own with { Account = SignInEnvironment.AccountVariables(Adapter.Kind, _account.Folder) };
+        _central is not null ? own with { Account = _central.Variables }
+        : _account is null ? own : own with { Account = SignInEnvironment.AccountVariables(Adapter.Kind, _account.Folder) };
 
     private void QueueCapacity(AgentCapacityReport? report)
     {
@@ -1394,4 +1412,5 @@ internal sealed class AgentRun
 }
 
 /// <summary>The account a run's agent signs in as (<c>mbus account add</c>): its id on this machine and its settings folder.</summary>
-public sealed record AgentRunAccount(string Id, string Folder);
+/// <remarks>A central account (<c>acc_…</c>) has no folder here: <paramref name="Central"/> opens its credential for the run.</remarks>
+public sealed record AgentRunAccount(string Id, string Folder, MessageBus.Cli.Agents.ICentralCredentials? Central = null);

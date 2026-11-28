@@ -5,6 +5,7 @@ using MessageBus.Cli.Hosting;
 using MessageBus.Cli.Runner.Agents;
 using MessageBus.Cli.Server;
 using MessageBus.Contracts.Machines;
+using MessageBus.Mcp;
 using Spectre.Console;
 
 namespace MessageBus.Cli.Commands;
@@ -21,12 +22,20 @@ internal static class AccountCommand
         var agent = new Argument<string?>("agent") { Description = "claude or codex. Asked when left out.", Arity = ArgumentArity.ZeroOrOne };
         var name = new Option<string?>("--name") { Description = "What to call the account, such as \"Max 2\". Asked when left out." };
         var noLogin = new Option<bool>("--no-login") { Description = "Only create the account; sign in later with mbus account login." };
-        var add = new Command("add", "Add another Claude Code or Codex account and sign in to it.") { agent, name, noLogin };
+        var central = new Option<bool>("--central") { Description = "Keep the account on the service, sealed to each machine you assign, so they don't sign in themselves." };
+        var credential = new Option<string?>("--credential") { Description = "With --central: oauth-token (Claude, default), auth-file (Codex, default), access-token (Codex) or api-key." };
+        var machines = new Option<string?>("--machines") { Description = "With --central: more machines to assign, by name (comma-separated), or all of yours. Assign more later on the dashboard." };
+        var add = new Command("add", "Add another Claude Code or Codex account and sign in to it.") { agent, name, noLogin, central, credential, machines };
         add.SetAction(async (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
             var kind = parse.GetValue(agent) is { } given ? ParseKind(given) : AskKind(context);
             var label = parse.GetValue(name)?.Trim() is { Length: > 0 } typed ? typed : AskName(context, kind);
+            if (parse.GetValue(central))
+            {
+                await CentralAccountCapture.AddAsync(context, kind, label, parse.GetValue(credential)?.Trim().ToLowerInvariant(), parse.GetValue(machines), ct);
+                return await ReportAsync(context, ct);
+            }
             var store = Store(host);
             var account = store.Add(kind, label, host.Time.GetUtcNow());
             context.Console.MarkupLineInterpolated($"Added {AgentKinds.DisplayName(kind)} account [bold]{account.Label}[/].");
@@ -50,6 +59,17 @@ internal static class AccountCommand
         {
             var context = CommandContext.Load(host, parse, options);
             var accounts = Store(host).Load();
+            var centralAccounts = await CentralListAsync(context, ct);
+            if (centralAccounts.Count > 0)
+            {
+                var shared = new Table().Border(TableBorder.Rounded).AddColumn("Central account").AddColumn("Agent").AddColumn("Machines").AddColumn("Here");
+                foreach (var account in centralAccounts)
+                    shared.AddRow(new Text(account.Account.Label), new Text(AgentKinds.DisplayName(account.Account.Kind)),
+                        new Text($"{account.Account.Sealed.Count} of {account.Account.Machines.Count} have it"),
+                        account.Here ? new Markup("[green]yes[/]") : new Markup("[grey]no[/]"));
+                context.Console.Write(shared);
+                if (accounts.Count == 0) return 0;
+            }
             if (accounts.Count == 0)
             {
                 context.Console.MarkupLine("This machine uses each agent's own sign-in only. Add another account with [bold]mbus account add[/].");
@@ -72,6 +92,19 @@ internal static class AccountCommand
         {
             var context = CommandContext.Load(host, parse, options);
             var store = Store(host);
+            if (store.Find(parse.GetValue(which)!) is null
+                && (await CentralListAsync(context, ct)).FirstOrDefault(c => c.Account.AccountId == parse.GetValue(which)!.Trim()
+                    || string.Equals(c.Account.Label, parse.GetValue(which)!.Trim(), StringComparison.OrdinalIgnoreCase)) is { } shared)
+            {
+                if (!context.Confirm($"Remove central account {shared.Account.Label} from the service and from all {shared.Account.Machines.Count} machines?"))
+                {
+                    context.Console.MarkupLine("Nothing was changed.");
+                    return 1;
+                }
+                await CentralRemoveAsync(context, shared.Account.AccountId, ct);
+                context.Console.MarkupLineInterpolated($"Removed {shared.Account.Label}. To make its sign-in useless everywhere, also sign it out with the vendor (claude: revoke the token; codex: codex logout on a machine that has it).");
+                return await ReportAsync(context, ct);
+            }
             var account = store.Find(parse.GetValue(which)!) ?? throw NotFound(parse.GetValue(which)!);
             if (!context.Confirm($"Remove {AgentKinds.DisplayName(account.Kind)} account {account.Label} and delete its sign-in from this machine?"))
             {
@@ -87,6 +120,34 @@ internal static class AccountCommand
     }
 
     private static AgentAccountStore Store(CliHost host) => new(host.ConfigDirectory, host.HomeDirectory);
+
+    /// <summary>The caller's central accounts, and whether this machine holds each one's current sign-in.</summary>
+    private static async Task<IReadOnlyList<(CentralAccount Account, bool Here)>> CentralListAsync(CommandContext context, CancellationToken ct)
+    {
+        try
+        {
+            if (await CentralAccountVault.OpenAsync(context, ct) is not { } opened) return [];
+            using var http = opened.Http;
+            using var keys = opened.Keys;
+            var accounts = await keys.CentralAccountsAsync(ct);
+            var mine = await keys.CentralSealsAsync(ct);
+            return [.. accounts.Select(a => (a, mine.Any(s => s.AccountId == a.AccountId && s.Version == a.Version)))];
+        }
+        catch (Exception ex) when (ex is HttpRequestException or MessageBus.Contracts.Mcp.McpToolException)
+        {
+            await context.Host.Error.WriteLineAsync($"Couldn't read central accounts: {ex.Message}");
+            return [];
+        }
+    }
+
+    private static async Task CentralRemoveAsync(CommandContext context, string accountId, CancellationToken ct)
+    {
+        if (await CentralAccountVault.OpenAsync(context, ct) is not { } opened) throw new CliException("This machine can't reach central accounts.");
+        using var http = opened.Http;
+        opened.Keys.Dispose();
+        using var response = await http.DeleteAsync($"api/w/{Uri.EscapeDataString(context.Settings.Stored.WorkspaceId!)}/accounts/{Uri.EscapeDataString(accountId)}", ct);
+        if (!response.IsSuccessStatusCode) throw new CliException($"Couldn't remove the account ({(int)response.StatusCode}).");
+    }
 
     private static CliException NotFound(string name) =>
         new($"There is no account named {name} on this machine. See them with mbus account list.");
@@ -152,6 +213,7 @@ internal static class AccountCommand
             return 0;
         }
         var inventory = await AgentScanner.BuildInventoryAsync(context.Host, context.Settings.Stored.MachineId, context.Settings.Location, ct);
+        inventory = await CentralAccountVault.WithCentralAsync(context, inventory, ct);
         using var client = ServerConnection.CreateAuthenticatedClient(context.Host, context.Settings, context.Store, "cli");
         inventory = await Readiness.RoleKeyChecks.CheckAsync(context, inventory, ct);
         await ServerConnection.PutInventoryAsync(client, server, inventory, ct);

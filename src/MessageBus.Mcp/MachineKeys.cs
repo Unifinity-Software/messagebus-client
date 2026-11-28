@@ -40,7 +40,7 @@ public sealed record AdminComputer(PublicKeyInfo Key, string? Name);
 /// <c>mbus login</c>; private keys never leave this process.
 /// </summary>
 /// <param name="machineKeyPem">Reads the device key's PEM (mbus's key store: DPAPI, the Keychain or the file, the original issue); null reads <see cref="MachineKeyFile"/>.</param>
-public sealed class MachineKeys(HttpClient http, string workspaceId, string? machineId, string configDirectory, TextWriter log, TimeProvider time,
+public sealed partial class MachineKeys(HttpClient http, string workspaceId, string? machineId, string configDirectory, TextWriter log, TimeProvider time,
     Func<string?>? machineKeyPem = null) : IDisposable
 {
     /// <summary>Where <c>mbus login</c> keeps the device key (the original issue's <c>CliConfig.MachineKeyFile</c>).</summary>

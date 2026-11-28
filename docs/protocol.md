@@ -832,6 +832,41 @@ with the agent's own login. Its credentials never leave the machine.
 - An `AgentCapacityReport` from an account's run carries `account`. The runner sends such reports only for agents the
   service listed with an account.
 
+### Central agent accounts
+
+The service advertises `centralAccountsV1` in `GET /api/server` capabilities when it keeps agent accounts for workspace
+members, so many machines can run as an account without signing in on each one. The service holds a credential only
+sealed to machines' device keys, and can't read it. Without the capability the client sends and reads none of this.
+
+- `mbus account add <claude|codex> --central` signs in once on the machine, with the agent's own login:
+  `claude setup-token` (credential `oauth-token`, a subscription token for `CLAUDE_CODE_OAUTH_TOKEN`) or `codex login`
+  into a fresh home folder (credential `auth-file`, Codex's `auth.json`). `--credential access-token` (Codex
+  Business/Enterprise, `CODEX_ACCESS_TOKEN`) and `--credential api-key` read the value from the terminal, hidden.
+- `POST /api/w/{workspaceId}/accounts`, signed by that machine, sends `CreateCentralAccountRequest`: `kind`, `label`,
+  `credential`, `exclusive` (true for `auth-file`), optional `accountKey`, `machines` (assigned machine ids, the
+  capturing one included) and version 1 `seals` with an empty `accountId`. It returns the `CentralAccount`
+  (`accountId` `acc_…`, `version`, `machines`, `sealed`: the assigned machines holding the current version).
+- A `CentralAccountSeal` is the credential sealed to one machine's device key, like a key grant's sealed private key
+  (`<encryption JSON, base64url>.<ciphertext, base64url>`), signed (ES256) by the sealing machine's device key over
+  `mbus-account-seal-v1`, workspace id, account id, version, machine id, SHA-256 of `sealed` (hex), `sealedBy` and
+  `signingKeyId`, one per line. A version 1 seal sent with the creation signs an empty account id.
+- `GET /api/w/{workspaceId}/accounts` lists the accounts the caller can see; `GET /api/w/{workspaceId}/accounts/seals?machineId=`,
+  signed as that machine, returns its seals of current versions. `PATCH /accounts/{accountId}` (label, machines) and
+  `DELETE /accounts/{accountId}` are the dashboard's and `mbus account remove`'s.
+- When it reports its inventory, a machine holding an account's current version seals it to assigned machines missing
+  from `sealed` and sends them with `PUT /api/w/{workspaceId}/accounts/{accountId}/seals` (`CentralAccountSealsRequest`,
+  same `version`). A machine seals only to the device keys the service lists for those machines.
+- Each account this machine holds a current seal for is listed in its inventory as one more `DetectedAgent` of its
+  kind, copied from the agent's own entry, with `account` set to the account id, `accountLabel` and `accountKey`.
+- A delivery for such an agent opens the seal for that run only. `oauth-token` sets `CLAUDE_CODE_OAUTH_TOKEN`;
+  `api-key` sets `ANTHROPIC_API_KEY` or `CODEX_API_KEY`; `access-token` sets `CODEX_ACCESS_TOKEN`; the other sign-in
+  variables are unset. `auth-file` runs Codex with `CODEX_HOME` set to a folder of the run's own under
+  `~/.mbus-accounts/central` holding the file and copies of the machine's `config.toml` and `AGENTS.md`. If Codex
+  refreshed the file, the runner seals it to every assigned machine as the next version (`PUT …/seals` with
+  `version` + 1) before deleting the folder. The service hands an `exclusive` account to one run at a time.
+- A run that can't open its seal (removed, not yet sealed here) settles as abandoned, so the task can go to another
+  machine.
+
 ## End-to-end encryption
 
 Message bodies and attachments are encrypted on the sending machine and opened on the receiving one; the service
