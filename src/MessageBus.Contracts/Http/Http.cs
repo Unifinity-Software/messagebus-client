@@ -81,6 +81,11 @@ public static class ApiRoutes
     public const string CentralAccountSealsForMachine = "/api/w/{workspaceId}/accounts/seals";
     /// <summary>PUT <see cref="Machines.CentralAccountSealsRequest"/>, signed by a machine holding the account.</summary>
     public const string CentralAccountSeals = "/api/w/{workspaceId}/accounts/{accountId}/seals";
+    /// <summary>
+    /// POST, signed by an assigned machine: take an exclusive account for one run (<see cref="Machines.CentralAccountLease"/>;
+    /// 409 while another run has it). <c>/{leaseId}</c> DELETE gives it back.
+    /// </summary>
+    public const string CentralAccountLease = "/api/w/{workspaceId}/accounts/{accountId}/lease";
     /// <summary>GET <c>?scope=role&amp;owner=developer</c>: whether keys must be replaced (<see cref="Security.KeyRotationState"/> list) (the original issue).</summary>
     public const string KeyRotation = "/api/w/{workspaceId}/keys/rotation";
     /// <summary>POST <see cref="Attachments.UploadLinkRequest"/>: get a short-lived upload link (the original issue).</summary>

@@ -111,6 +111,18 @@ public sealed record CentralAccountSeal
     public DateTimeOffset? CreatedAt { get; init; }
 }
 
+/// <summary>
+/// One run's hold on an <see cref="CentralAccount.Exclusive"/> account: no other run gets it until the lease is given
+/// back or <see cref="Until"/> passes.
+/// </summary>
+public sealed record CentralAccountLease
+{
+    /// <summary>Lease id, to give it back with.</summary>
+    public required string LeaseId { get; init; }
+    /// <summary>When the service lets another run take the account if this one hasn't given it back.</summary>
+    public required DateTimeOffset Until { get; init; }
+}
+
 /// <summary>POST, signed by the machine that captured the credential: add a central account.</summary>
 public sealed record CreateCentralAccountRequest
 {
