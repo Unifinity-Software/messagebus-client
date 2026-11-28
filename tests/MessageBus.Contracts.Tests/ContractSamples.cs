@@ -172,7 +172,7 @@ internal static class ContractSamples
         Kind = AgentKind.ClaudeCode, Found = true, Version = "2.1.0", OnPath = true, ExecutablePath = "/opt/homebrew/bin/claude",
         McpConfigured = true, SignedIn = true, Vendor = "anthropic", NotReady = "Claude Code can't use its sign-in in this SSH session.",
         DefaultModel = "claude-opus-5-5", Models = ["claude-opus-5-5", "claude-fable-5-2"], ModelsPartial = true,
-    Account = "max-2", AccountLabel = "Max 2", AccountKey = "0123456789abcdef0123456789abcdef",
+    Account = "max-2", AccountLabel = "Max 2", AccountKey = Sha[..32],
     };
     public static readonly RunIsolationReport Isolation = new()
     {
@@ -224,7 +224,7 @@ internal static class ContractSamples
         DisplayName = "Mac mini · Claude Code", Location = "Mac mini", Roles = ["developer"], UnreadableRoles = ["developer"], Presence = AgentPresence.Online,
         SlotsFree = 1, LastSeenAt = T, Capabilities = ["agent:claude-code", "os:macos", "tool:dotnet"], NotReady = "git doesn't work.",
         Resources = Resources, Capacity = CapacitySample, DefaultModel = "claude-opus-5-5", Models = ["claude-opus-5-5", "claude-fable-5-2"], ModelsPartial = true,
-    Account = "max-2", AccountLabel = "Max 2", AccountKey = "0123456789abcdef0123456789abcdef",
+    Account = "max-2", AccountLabel = "Max 2", AccountKey = Sha[..32],
     };
 
     public static readonly ProjectTotals Totals = new()
