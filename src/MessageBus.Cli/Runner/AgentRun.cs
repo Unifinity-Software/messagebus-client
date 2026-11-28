@@ -56,6 +56,7 @@ internal sealed class AgentRun
     private IAgentAdapter? _adapter;
     private IAgentAdapter Adapter => _adapter ?? throw new InvalidOperationException("This run has no agent.");
     private readonly string _executable;
+    private readonly AgentRunAccount? _account;
     private readonly PermissionProfile? _profile;
     private PermissionProfile Profile => _profile ?? throw new InvalidOperationException("This run has no permission profile.");
     private readonly bool _restricted;
@@ -120,10 +121,13 @@ internal sealed class AgentRun
     /// <param name="resume">the original issue: the closed session to resume in its own folder, instead of a new session in a worktree.</param>
     /// <param name="proposalAuthority">Trusted origin verified by the runner for this exact session.</param>
     /// <param name="alreadyHandled">the original issue: nothing to run (the session already read this reply); settles as succeeded with this summary.</param>
+    /// <param name="account">The account the agent runs as (<c>mbus account add</c>); null for its own sign-in.</param>
     public AgentRun(RunServices services, TaskDelivery delivery, IAgentAdapter adapter, string executable, PermissionProfile profile, bool restricted,
-        MessageBus.Mcp.SessionRecord? resume = null, string? alreadyHandled = null, MessageBus.Mcp.ProposalAuthority proposalAuthority = MessageBus.Mcp.ProposalAuthority.Worker)
+        MessageBus.Mcp.SessionRecord? resume = null, string? alreadyHandled = null, AgentRunAccount? account = null,
+        MessageBus.Mcp.ProposalAuthority proposalAuthority = MessageBus.Mcp.ProposalAuthority.Worker)
     {
         _s = services;
+        _account = account;
         Delivery = delivery;
         _adapter = adapter;
         _executable = executable;
@@ -451,7 +455,7 @@ internal sealed class AgentRun
                 var process = AgentProcessLaunch(Adapter, _s.Sandbox, _executable, workspace, Profile,
                     new AgentLaunchContext(prompt, workspace.PromptFile, profile, workspace.WorkTree, McpEnvironment(environment), Resume?.SessionId, Delivery.Model,
                         CodexOnWindows: Delivery.RunEnvironment.CodexOnWindows, KeepAgentTools: Delivery.RunEnvironment.KeepAgentTools ?? []),
-                    AgentEnvironment(environment, Adapter, new SignInEnvironment(_s.Host.GetEnvironmentVariable, _s.Host.AgentEnvironment()),
+                    AgentEnvironment(environment, Adapter, AccountSignIns(new SignInEnvironment(_s.Host.GetEnvironmentVariable, _s.Host.AgentEnvironment())),
                         windowsService: _s.Options.WindowsService), launch =>
                     {
                         cannotStart = launch.CannotStart;
@@ -989,6 +993,12 @@ internal sealed class AgentRun
         SignInEnvironment signIns, bool windowsService = false)
     {
         var merged = new Dictionary<string, string?>(environment, environment.Comparer);
+        if (signIns.Account is { } account)
+        {
+            // An account signs in with its own folder's login: its folder is set and the tokens that would win over it are unset.
+            foreach (var (name, value) in account) merged[name] = value.Length == 0 ? null : value;
+            return merged;
+        }
         var allowed = windowsService ? Service.ServiceAgentTokens.For(adapter.Kind) : null;
         if (allowed is not null && !allowed.Any(signIns.Stored.ContainsKey))
             throw new CliException("This agent needs a service token. Use mbus runner env --save --service.");
@@ -1048,9 +1058,14 @@ internal sealed class AgentRun
         return merged;
     }
 
+    /// <summary>What the agent sees: its own sign-in, or the account's (<see cref="SignInEnvironment.ForAccount"/>).</summary>
+    private SignInEnvironment AccountSignIns(SignInEnvironment own) =>
+        _account is null ? own : own with { Account = SignInEnvironment.AccountVariables(Adapter.Kind, _account.Folder) };
+
     private void QueueCapacity(AgentCapacityReport? report)
     {
         if (report is null) return;
+        if (_account is not null) report = report with { Account = _account.Id };
         _capacityChain = ReportCapacityAsync(_capacityChain, report);
     }
 
@@ -1377,3 +1392,6 @@ internal sealed class AgentRun
         return plain.Count == 0 ? null : AgentText.OneLine(string.Join(" ", plain), ErrorLength);
     }
 }
+
+/// <summary>The account a run's agent signs in as (<c>mbus account add</c>): its id on this machine and its settings folder.</summary>
+public sealed record AgentRunAccount(string Id, string Folder);

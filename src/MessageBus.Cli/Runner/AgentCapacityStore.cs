@@ -20,9 +20,10 @@ public sealed class AgentCapacityStore(string directory, Action<string, string> 
             {
                 return (JsonSerializer.Deserialize(File.ReadAllText(FilePath), CapacityJsonContext.Default.ListAgentCapacityReport) ?? [])
                     .Where(r => r is not null && !string.IsNullOrWhiteSpace(r.AgentKind))
-                    .GroupBy(r => r.AgentKind).Select(g => new AgentCapacityReport
+                    .GroupBy(r => (r.AgentKind, r.Account)).Select(g => new AgentCapacityReport
                     {
-                        AgentKind = g.Key,
+                        AgentKind = g.Key.AgentKind,
+                        Account = g.Key.Account,
                         Windows = g.SelectMany(r => r.Windows ?? []).Where(w => w is not null && !string.IsNullOrWhiteSpace(w.Window))
                             .GroupBy(w => w.Window).Select(w => w.MaxBy(v => v.MeasuredAt)!).ToArray(),
                         LimitHit = g.Select(r => r.LimitHit).Where(h => h is not null).MaxBy(h => h!.At),
@@ -37,15 +38,15 @@ public sealed class AgentCapacityStore(string directory, Action<string, string> 
     {
         lock (Gate)
         {
-            var all = Load().ToDictionary(r => r.AgentKind);
-            all.TryGetValue(reading.AgentKind, out var previous);
+            var all = Load().ToDictionary(r => (r.AgentKind, r.Account));
+            all.TryGetValue((reading.AgentKind, reading.Account), out var previous);
             var windows = (previous?.Windows ?? []).ToDictionary(w => w.Window);
             foreach (var window in reading.Windows)
                 if (!windows.TryGetValue(window.Window, out var old) || old.MeasuredAt <= window.MeasuredAt) windows[window.Window] = window;
             var hit = reading.LimitHit;
             if (previous?.LimitHit is { } prior && (hit is null || prior.At > hit.At)) hit = prior;
             var merged = reading with { Windows = windows.Values.ToArray(), LimitHit = hit };
-            all[reading.AgentKind] = merged;
+            all[(reading.AgentKind, reading.Account)] = merged;
             write(FilePath, JsonSerializer.Serialize(all.Values.ToList(), CapacityJsonContext.Default.ListAgentCapacityReport));
             return merged;
         }
@@ -58,7 +59,7 @@ public sealed class AgentCapacityStore(string directory, Action<string, string> 
         foreach (var kind in AgentKinds.Launchable)
         {
             var name = AgentKinds.DisplayName(kind);
-            var report = all.FirstOrDefault(r => r.AgentKind == AgentKinds.Name(kind));
+            var report = all.FirstOrDefault(r => r.AgentKind == AgentKinds.Name(kind) && r.Account is null);
             if (report is null || report.Windows.Count == 0)
             {
                 yield return $"{name}: usage limits unknown (none reported yet)";

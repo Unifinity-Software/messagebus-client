@@ -172,6 +172,7 @@ internal static class ContractSamples
         Kind = AgentKind.ClaudeCode, Found = true, Version = "2.1.0", OnPath = true, ExecutablePath = "/opt/homebrew/bin/claude",
         McpConfigured = true, SignedIn = true, Vendor = "anthropic", NotReady = "Claude Code can't use its sign-in in this SSH session.",
         DefaultModel = "claude-opus-5-5", Models = ["claude-opus-5-5", "claude-fable-5-2"], ModelsPartial = true,
+    Account = "max-2", AccountLabel = "Max 2", AccountKey = Sha[..32],
     };
     public static readonly RunIsolationReport Isolation = new()
     {
@@ -216,13 +217,14 @@ internal static class ContractSamples
         { Window = CapacityNames.Weekly, WindowMinutes = 10080, UsedPercent = 97, Status = CapacityNames.Warning, ResetsAt = T.AddDays(1), MeasuredAt = T };
     public static readonly CapacityLimitHit CapacityHit = new() { Window = CapacityNames.Weekly, At = T, ResetsAt = T.AddDays(1) };
     public static readonly AgentCapacity CapacitySample = new() { Windows = [CapacityWindowSample], LimitHit = CapacityHit, UpdatedAt = T };
-    public static readonly AgentCapacityReport CapacityReport = new() { AgentKind = "codex", Windows = [CapacityWindowSample], LimitHit = CapacityHit };
+    public static readonly AgentCapacityReport CapacityReport = new() { AgentKind = "codex", Account = "max-2", Windows = [CapacityWindowSample], LimitHit = CapacityHit };
     public static readonly AgentInfo AgentRecord = new()
     {
         AgentId = Agt, MachineId = Mch, OwnerSubjectId = Subject, Kind = AgentKind.ClaudeCode, Version = "2.1.0", Vendor = "anthropic",
         DisplayName = "Mac mini · Claude Code", Location = "Mac mini", Roles = ["developer"], UnreadableRoles = ["developer"], Presence = AgentPresence.Online,
         SlotsFree = 1, LastSeenAt = T, Capabilities = ["agent:claude-code", "os:macos", "tool:dotnet"], NotReady = "git doesn't work.",
         Resources = Resources, Capacity = CapacitySample, DefaultModel = "claude-opus-5-5", Models = ["claude-opus-5-5", "claude-fable-5-2"], ModelsPartial = true,
+    Account = "max-2", AccountLabel = "Max 2", AccountKey = Sha[..32],
     };
 
     public static readonly ProjectTotals Totals = new()

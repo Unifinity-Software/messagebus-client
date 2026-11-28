@@ -200,6 +200,24 @@ public sealed record DetectedAgent
     /// if any): it may run others.
     /// </summary>
     public bool ModelsPartial { get; init; }
+
+    /// <summary>
+    /// The account this entry runs as, when it is one of the accounts added with <c>mbus account add</c> (its id on this
+    /// machine, such as <c>max-2</c>); null for the agent's own sign-in. A machine may report one entry per account of a kind.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Account { get; init; }
+
+    /// <summary>The account's name as its owner gave it (<c>Max 2</c>); null for the agent's own sign-in.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountLabel { get; init; }
+
+    /// <summary>
+    /// A one-way hash of the vendor's account id, the same on every machine signed in to that account, so its usage limits are
+    /// shared; null when the agent's settings don't name the account. Never the id, an email or a token.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountKey { get; init; }
 }
 
 /// <summary>
@@ -526,4 +544,16 @@ public sealed record AgentInfo
 
     /// <summary>Its agent couldn't list every model it can run, so <see cref="Models"/> may be missing some (the original issue).</summary>
     public bool ModelsPartial { get; init; }
+
+    /// <summary>The account it runs as (<see cref="DetectedAgent.Account"/>); null for the agent's own sign-in.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Account { get; init; }
+
+    /// <summary>The account's name (<see cref="DetectedAgent.AccountLabel"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountLabel { get; init; }
+
+    /// <summary>The account's hash (<see cref="DetectedAgent.AccountKey"/>), the same for every agent signed in to that account.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountKey { get; init; }
 }

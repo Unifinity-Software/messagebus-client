@@ -808,6 +808,30 @@ be absent or null. `state` is the service's placement classification (`healthy`,
 codes and defaults to an empty list. `slotsTotal` and `slotsBusy` describe slot counts when known.
 Collection status is reported in `sample.status`.
 
+### Optional agent accounts
+
+A machine can run Claude Code and Codex as more than one account (`mbus account add`). Each account is the
+agent's own settings folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) under `~/.mbus-accounts/<kind>/<id>`, signed in
+with the agent's own login. Its credentials never leave the machine.
+
+- An inventory lists one `DetectedAgent` per account after the agent's own entry. An account's entry carries
+  `account` (its id on the machine, such as `max-2`) and `accountLabel` (the name its owner gave it). The agent's own
+  entry has neither.
+- Any Claude Code or Codex entry may carry `accountKey`, which is the first 32 hex characters of
+  SHA-256 over `messagebus.ai account v1\n<kind>\n<vendor account id>`. The vendor account id is Claude Code's
+  `oauthAccount.accountUuid` or Codex's `tokens.account_id`. The key is the same on every machine signed in to the
+  same account, so a service can treat their usage limits as one.
+- A service that knows accounts keeps one agent per kind and account, and returns `account`, `accountLabel` and
+  `accountKey` on `AgentInfo`. A service that doesn't know them keeps the first entry of each kind, which is the
+  agent's own sign-in, and ignores the rest.
+- The runner looks up a delivery's agent id in the service's latest `AgentInfo` list. For an agent with `account`,
+  the run gets that account's settings folder, and the variables that would win over its login are unset:
+  `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` for Claude Code, and `CODEX_API_KEY` and
+  `OPENAI_API_KEY` for Codex. If the account was removed from the machine, or the agent id is unknown, the runner
+  declines the delivery as `agent-unavailable` and scans again, at most once a minute.
+- An `AgentCapacityReport` from an account's run carries `account`. The runner sends such reports only for agents the
+  service listed with an account.
+
 ## End-to-end encryption
 
 Message bodies and attachments are encrypted on the sending machine and opened on the receiving one; the service

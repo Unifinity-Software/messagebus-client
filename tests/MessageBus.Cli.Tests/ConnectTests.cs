@@ -308,6 +308,34 @@ public sealed class ConnectTests
         Assert.False(File.Exists(Path.Combine(machine.Home, ".claude.json")));
     }
 
+    [Fact]
+    public async Task An_added_account_is_scanned_as_its_own_agent_with_a_key_shared_by_the_same_account_elsewhere()
+    {
+        using var machine = new TestMachine();
+        machine.InstallFake("git", new("git version 2.50.1"));
+        machine.InstallAgent("claude", "2.1.3 (Claude Code)");
+        machine.WriteHomeFile(".claude.json", """{ "oauthAccount": { "accountUuid": "account-one" } }""");
+
+        var added = await machine.RunAsync("account", "add", "claude", "--name", "Max 2", "--no-login");
+        Assert.Equal(0, added.ExitCode);
+        // Its own login, in its own folder: the same vendor account as the machine's own sign-in here.
+        machine.WriteHomeFile(Path.Combine(".mbus-accounts", "claude-code", "max-2", ".claude.json"), """{ "oauthAccount": { "accountUuid": "account-one" } }""");
+
+        var run = await machine.RunAsync("connect", "--rescan", "--json");
+        var claude = MessageBusJson.Deserialize<MachineInventory>(run.Output)!.Agents.Where(a => a.Kind == AgentKind.ClaudeCode).ToList();
+        Assert.Equal([null, "max-2"], claude.Select(a => a.Account));
+        Assert.Equal("Max 2", claude[1].AccountLabel);
+        Assert.True(claude[1].SignedIn);
+        Assert.NotNull(claude[0].AccountKey);
+        Assert.Equal(claude[0].AccountKey, claude[1].AccountKey);
+        Assert.DoesNotContain("account-one", run.Output);
+
+        machine.Input = "y\n";
+        Assert.Equal(0, (await machine.RunAsync("account", "remove", "Max 2")).ExitCode);
+        Assert.False(Directory.Exists(Path.Combine(machine.Home, ".mbus-accounts", "claude-code", "max-2")));
+        Assert.Single((await ScanAsync(machine)).Values, a => a.Kind == AgentKind.ClaudeCode);
+    }
+
     private static async Task<Dictionary<AgentKind, DetectedAgent>> ScanAsync(TestMachine machine)
     {
         var run = await machine.RunAsync("connect", "--rescan", "--json");

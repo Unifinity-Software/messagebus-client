@@ -77,7 +77,7 @@ public sealed class CommandContext
         foreach (var agent in agents)
         {
             table.AddRow(
-                new Text(AgentScanner.DisplayName(agent.Kind)),
+                new Text(AgentScanner.DisplayName(agent.Kind) + (agent.AccountLabel is { } account ? $" ({account})" : "")),
                 YesNo(agent.Found),
                 new Text(agent.Version ?? (agent.Found ? "unknown" : "")),
                 agent.Found ? YesNo(agent.OnPath) : new Text(""),
@@ -88,7 +88,7 @@ public sealed class CommandContext
         Console.Write(table);
         foreach (var agent in agents.Where(a => a is { Found: true, NotReady: not null }))
         {
-            Console.MarkupLineInterpolated($"[yellow]{AgentScanner.DisplayName(agent.Kind)} can't take work yet:[/] {agent.NotReady}");
+            Console.MarkupLineInterpolated($"[yellow]{AgentScanner.DisplayName(agent.Kind)}{(agent.AccountLabel is { } account ? $" ({account})" : "")} can't take work yet:[/] {agent.NotReady}");
         }
     }
 
