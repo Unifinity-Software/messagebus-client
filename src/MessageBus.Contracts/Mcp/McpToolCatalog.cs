@@ -87,7 +87,8 @@ public static class McpToolCatalog
         new(McpToolNames.Settle, typeof(SettleInput), typeof(SettleOutput), "Finish a task",
             "Say once how a task you hold ended: result {status: succeeded|failed|abandoned (hand it back for another attempt)|cancelled, summary (one or two sentences), " +
             "refs (PRs, commits, branches, attachments)}. For a message that expects an answer, put it in `reply` {summary, details?, data?} (encrypted for the asker); " +
-            "`attach` sends code back with the reply, like send's. Optional `friction`: [{kind, note}] (one sentence each); kinds: code-mismatch, build-or-test, refused, missing-context, merge-or-rebase, other. Notes are encrypted; kinds are counted. Never claim success you didn't verify."),
+            "`attach` sends code back with the reply, like send's. Optional `friction`: [{kind, note}] (one sentence each); kinds: code-mismatch, build-or-test, refused, missing-context, merge-or-rebase, other. Notes are encrypted; kinds are counted. " +
+            "A workflow step that asks for values: result.outputs {name: value, or null for a private value written in your reply}. Rules you followed: result.rulesApplied [rule ids]. Never claim success you didn't verify."),
         new(McpToolNames.Status, typeof(StatusInput), typeof(StatusResult), "Look up threads or a project",
             "Look up threads by id, a project (its threads and totals: tasks, tokens, estimated cost; its state, what needs a person, and when its coordinator last checked in), or neither for your recent threads; use after a conflict or to report to the user. " +
             "Projects and recent threads come compact: `tasks`, one line per thread (status, agent, machine, summary or latest progress, usage, lastError), newest first, " +
@@ -170,6 +171,14 @@ public static class McpToolCatalog
             "Give key and title on first use. executionScope is workspace (default) or owner-runners and stays fixed. Supply all explicit tracker keys or URLs in claimedWorkItems for this session inbox. Dispatch only on coordinationAcquired:true and stop on conflict. Resume with the same inbox and claims. Use the returned projectId when sending tasks.") { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.CompleteJob, typeof(CompleteProjectInput), typeof(CompleteProjectResult), "Mark a hands-on job finished",
             "Give the projectId, dashboard summary, status completed|failed, and refs. Include your session usage if known. Returns final totals to report.") { Features = McpCatalogFeatures.Workflows },
+        new(McpToolNames.RulesSearch, typeof(RulesSearchInput), typeof(RulesSearchResult), "Search the rule book",
+            "Find the workspace's active rules (how work should go here: must, known-issue, tip) by `query` words, `tags` or `kind`, when your task's rules section lists a rule by title only or you hit a problem a rule may cover. " +
+            "Returns at most 50 rules with id, kind, title, text, scope and tags. Give the ids of rules you followed in settle's result.rulesApplied.",
+            ReadOnly: true) { Features = McpCatalogFeatures.Rules },
+        new(McpToolNames.RulesPropose, typeof(RulesProposeInput), typeof(RuleProposalResult), "Propose a rule change",
+            "Propose a change to the workspace rule book when you learned something the next agent should know: `action` add (give `rule` {kind, title, text, scope?, tags?}), " +
+            "edit (one id in ruleIds and the new rule), retire (ruleIds) or merge (ruleIds and the rule that replaces them), with a one-sentence `reason` and `jobId` when it came from a workflow job. " +
+            "A person approves it unless the workspace applies agent proposals at once; the result's state says which. Keep rules short and specific; search first so you don't add a duplicate.") { Features = McpCatalogFeatures.Rules },
     ];
 
     /// <summary>
@@ -177,7 +186,10 @@ public static class McpToolCatalog
     /// settle. Everything else is for orchestrating, and each listed tool costs tokens on every turn.
     /// </summary>
     public static IReadOnlyList<string> WorkerTools { get; } =
-        [McpToolNames.Inbox, McpToolNames.Progress, McpToolNames.Settle, McpToolNames.FetchAttachment];
+        [McpToolNames.Inbox, McpToolNames.Progress, McpToolNames.Settle, McpToolNames.FetchAttachment, McpToolNames.RulesSearch, McpToolNames.RulesPropose];
+
+    /// <summary>Features the local server lists a tool for only when the service supports them.</summary>
+    private const McpCatalogFeatures LocalGated = McpCatalogFeatures.Workflows | McpCatalogFeatures.Rules;
 
     private static readonly Dictionary<string, McpToolSpec> ByName = Specs.ToDictionary(s => s.Name, StringComparer.Ordinal);
 
@@ -200,13 +212,13 @@ public static class McpToolCatalog
     public static IList<Tool> Tools(bool local, IReadOnlySet<string>? only, McpCatalogFeatures features) =>
     [
         .. Specs.Where(s => (local
-            ? (s.Features & McpCatalogFeatures.Workflows & ~features) == 0
+            ? (s.Features & LocalGated & ~features) == 0
             : (features & s.Features) == s.Features) && (local ? !McpToolNames.ServiceOnly.Contains(s.Name) : !McpToolNames.LocalOnly.Contains(s.Name)) && (only is null || only.Contains(s.Name))).Select(s => new Tool
         {
             Name = s.Name,
             Title = s.Title,
             Description = !local && s.Name == McpToolNames.Settle
-                ? "Finish a task with result {status, summary, refs, frictionKinds?}. Give only fixed kind names in result.frictionKinds; plaintext friction notes are accepted only by the local mbus tool. Put an answer in reply or sealedReply. Never claim success you didn't verify."
+                ? "Finish a task with result {status, summary, refs, frictionKinds?, outputs?}. Give only fixed kind names in result.frictionKinds; plaintext friction notes are accepted only by the local mbus tool. A workflow step that asks for values: result.outputs {name: value, or null for a private value written in your reply}. Put an answer in reply or sealedReply. Never claim success you didn't verify."
                 : local && s.Name is McpToolNames.Send or McpToolNames.SendMany or McpToolNames.Settle
                     ? s.Description + " Each Git bundle can set expectedHead to check its advertised branch against a full commit SHA before upload."
                     : local && s.Name == McpToolNames.Directory
@@ -290,6 +302,13 @@ public static class McpToolCatalog
             }
             else settle.Remove("friction");
             settle.Remove("frictionOnly");
+        }
+        if (input == typeof(SettleInput) && node["properties"]?["result"]?["properties"] is JsonObject settled)
+        {
+            if ((features & McpCatalogFeatures.Rules) == 0) settled.Remove("rulesApplied");
+            else if (settled["rulesApplied"] is JsonObject applied) applied["description"] = "Ids of the workspace rules you followed.";
+            if (settled["outputs"] is JsonObject outputs)
+                outputs["description"] = "Only for a workflow step that asks for values: each name it gives, with text, a number or true/false, or null for a private value written in your reply.";
         }
         // The runner reports usage and the exit code from the CLI's own output; an agent doesn't know them.
         if (local && input == typeof(SettleInput) && node["properties"]?["result"]?["properties"] is JsonObject result)

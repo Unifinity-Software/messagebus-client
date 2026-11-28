@@ -546,7 +546,8 @@ its description and input schema. The catalog shared by the service's remote `/m
 
 `send`, `send_many`, `wait`, `watch`, `inbox`, `progress`, `settle`, `status`, `cancel`, `move`, `ensure_project`,
 `find_project`, `complete_project`, `directory`, `describe_role`, `subscribe`, `fetch_attachment`, `retry`,
-`request_approval`, `wait_approval`, `open_inbox`.
+`request_approval`, `wait_approval`, `open_inbox`. The local server also has the workflow and job tools and the
+rule book tools below, each when the service advertises it.
 
 Taking passive replies addressed to a session inbox can auto-complete them. The `inbox` result then
 reports `delivery.status` as `settled`, and the client can still fetch their attachments. Call `settle`
@@ -1098,6 +1099,15 @@ If the service does not advertise `workflows`, the inventory omits all
   configuration. A missing required browser fails the action with an error.
 - A `Ref` of kind `exhibit` carries an `exhibit` object with `name`,
   `mediaType`, `size` in bytes, and optional `caption`.
+- `SettleResult.outputs` is an optional object of a workflow step's named
+  values: each key the step declares, with text, a number or `true`/`false` for
+  a value shown on the job page, or `null` for a private value the agent wrote
+  in its reply. The service checks keys and values against the step and returns
+  `invalid-input` for `result.outputs.<key>`. The local `settle` tool forwards it
+  unchanged, and also accepts `outputs` beside `result` (as the service does).
+  For a runner task, the agent's reply-only settle carries it to the service
+  while the delivery is still held, and the runner's final `SettleResult`
+  repeats it for a succeeded run only.
 
 ### Local workflow and job tools
 
@@ -1128,6 +1138,29 @@ switched on for this workspace.”
   results and handlers as `find_project`, `ensure_project`, and
   `complete_project`, respectively. The project names stay available as
   aliases for one release, including on servers without the capability.
+
+### Rule book tools
+
+The service advertises `ruleBookV1` in the `GET /api/server` capabilities array
+when agents can read the workspace rule book and propose changes. Only then
+does the local MCP server list `rules_search` and `rules_propose` (also to
+runner-started workers) and the optional `result.rulesApplied` field of
+`settle`; without it a call returns `unsupported` after reading only
+`/api/server`. Both tools are local only and use routes scoped to
+`/api/w/{workspaceId}/agent-rules`, signed as the machine.
+
+- `rules_search {query?, tags?, kind?}` reads `GET search?q=&tags=&kind=`
+  (`tags` comma-separated; `kind` is `must`, `known-issue` or `tip`) and returns
+  `{rules}`, each with `id`, `version`, `kind`, `title`, `text`, `scope`
+  {workflow?, step?, role?, repo?}, `tags` and `replaces?`.
+- `rules_propose {action, ruleIds?, rule?, reason?, jobId?}` posts the
+  arguments unchanged to `POST proposals`. `action` is `add` (with `rule`),
+  `edit` (one id and `rule`), `retire` (`ruleIds`) or `merge` (`ruleIds` and
+  `rule`); `rule` is `{kind, title, text, scope?, tags?, replaces?}`. It returns
+  `{id, action, state}`, where `state` is `pending` or, when the workspace
+  applies agent proposals at once, `approved`.
+- `SettleResult.rulesApplied` is an optional list of the rule ids the agent
+  followed. The runner's final `SettleResult` keeps it whatever the status.
 
 ### Exhibits from workflow steps
 

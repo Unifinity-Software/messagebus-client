@@ -92,11 +92,12 @@ internal sealed partial class LocalTools
 
     private string JobUrl(string id) => $"{_o.Http.BaseAddress!.AbsoluteUri.TrimEnd('/')}/jobs/{Uri.EscapeDataString(id)}";
 
-    private async Task<T> SendWorkflowRequestAsync<T>(HttpRequestMessage request, JsonTypeInfo<T> type, CancellationToken ct)
+    private async Task<T> SendWorkflowRequestAsync<T>(HttpRequestMessage request, JsonTypeInfo<T> type, CancellationToken ct,
+        string unavailable = WorkflowsUnavailable, string endpoint = "workflow")
     {
         using var response = await _o.Http.SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
-            throw McpToolException.NotFound(WorkflowsUnavailable);
+            throw McpToolException.NotFound(unavailable);
         if (!response.IsSuccessStatusCode)
         {
             var code = response.StatusCode switch
@@ -110,13 +111,13 @@ internal sealed partial class LocalTools
             throw new McpToolException(new McpError
             {
                 Code = code,
-                Message = await ServiceMessageAsync(response, ct) ?? $"The workflow endpoint returned HTTP {(int)response.StatusCode}.",
+                Message = await ServiceMessageAsync(response, ct) ?? $"The {endpoint} endpoint returned HTTP {(int)response.StatusCode}.",
                 Retryable = response.StatusCode == HttpStatusCode.TooManyRequests
                     || request.Method == HttpMethod.Get && (int)response.StatusCode >= 500,
             });
         }
         return await response.Content.ReadFromJsonAsync(type, ct)
-            ?? throw new McpToolException(new McpError { Code = McpErrorCodes.Internal, Message = "The workflow endpoint returned an empty result." });
+            ?? throw new McpToolException(new McpError { Code = McpErrorCodes.Internal, Message = $"The {endpoint} endpoint returned an empty result." });
     }
 }
 
