@@ -227,6 +227,22 @@ internal static class ContractSamples
     Account = "max-2", AccountLabel = "Max 2", AccountKey = Sha[..32],
     };
 
+    public static readonly CentralAccountSeal AccountSeal = new()
+    {
+        AccountId = "acc_01", Version = 2, MachineId = Mch, Sealed = "e30.c2VhbGVk", SealedBy = Mch, SigningKeyId = "ek_01", Signature = "c2ln", CreatedAt = T,
+    };
+    public static readonly CentralAccount CentralAccountSample = new()
+    {
+        AccountId = "acc_01", Kind = AgentKind.Codex, Label = "Pro 1", Credential = CentralCredentialKinds.AuthFile, Exclusive = true, Version = 2,
+        AccountKey = Sha[..32], Machines = [Mch, "mch_2"], Sealed = [Mch], OwnerSubjectId = Subject, CreatedAt = T, UpdatedAt = T,
+    };
+    public static readonly CreateCentralAccountRequest CreateAccount = new()
+    {
+        Kind = AgentKind.ClaudeCode, Label = "Max 1", Credential = CentralCredentialKinds.OAuthToken, Exclusive = true, AccountKey = Sha[..32],
+        Machines = [Mch], Seals = [AccountSeal],
+    };
+    public static readonly CentralAccountSealsRequest AccountSeals = new() { Version = 2, Seals = [AccountSeal] };
+
     public static readonly ProjectTotals Totals = new()
     {
         Friction = new Dictionary<string, long> { ["missing-context"] = 1 },
@@ -400,7 +416,7 @@ internal static class ContractSamples
         Deployment,
         Inventory,
         Machine,
-        AgentRecord,
+        AgentRecord, AccountSeal, CentralAccountSample, CreateAccount, AccountSeals,
         CapacityWindowSample,
         CapacityHit,
         CapacitySample,

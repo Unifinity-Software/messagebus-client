@@ -114,6 +114,13 @@ public static class MessageBusJson
 // Machines
 [JsonSerializable(typeof(AcceptsWorkFrom))]
 [JsonSerializable(typeof(DetectedAgent))]
+[JsonSerializable(typeof(CentralAccount))]
+[JsonSerializable(typeof(IReadOnlyList<MachineInfo>))]
+[JsonSerializable(typeof(IReadOnlyList<CentralAccount>))]
+[JsonSerializable(typeof(CentralAccountSeal))]
+[JsonSerializable(typeof(IReadOnlyList<CentralAccountSeal>))]
+[JsonSerializable(typeof(CreateCentralAccountRequest))]
+[JsonSerializable(typeof(CentralAccountSealsRequest))]
 [JsonSerializable(typeof(MachineInventory))]
 [JsonSerializable(typeof(MachineInfo))]
 [JsonSerializable(typeof(RunIsolationReport))]

@@ -352,11 +352,14 @@ namespace MessageBus.Cli.Runner
             var keyProblem = await Readiness.WorkspaceKeyReadiness.CheckAsync(context, cancellationToken).ConfigureAwait(false);
             if (keyProblem.CouldNotCheck) await context.Host.Error.WriteLineAsync(keyProblem.Problem).ConfigureAwait(false);
             var inventory = await AgentScanner.BuildInventoryAsync(context.Host, MachineId, Location, cancellationToken).ConfigureAwait(false);
+            inventory = await CentralAccountVault.WithCentralAsync(context, inventory, cancellationToken).ConfigureAwait(false);
             inventory = Readiness.WorkspaceKeyReadiness.Apply(inventory with { Slots = slots }, keyProblem);
             return await MessageBus.Cli.Readiness.RoleKeyChecks.CheckAsync(context, inventory, cancellationToken).ConfigureAwait(false);
         }
 
         public string? GetEnvironmentVariable(string name) => context.Host.GetEnvironmentVariable(name);
+
+        ICentralCredentials? IRunnerHostContext.CentralCredentials => new CentralCredentials(context);
 
         public IReadOnlyDictionary<string, string> AgentEnvironment() => context.Store.AgentEnvironment.Load();
     }

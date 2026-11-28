@@ -813,7 +813,13 @@ public sealed class RunnerEngine : IAsyncDisposable
         }
         if (registered != default && !_host.AgentIds.ContainsKey(agentId)) kind = registered.Kind;
         AgentRunAccount? account = null;
-        if (accountId is not null)
+        if (accountId is not null && accountId.StartsWith(CentralAccounts.IdPrefix, StringComparison.Ordinal))
+        {
+            // A central account: its credential is opened for the run (AgentRun), not kept on this machine.
+            if (_host.CentralCredentials is not { } central) return null;
+            account = new AgentRunAccount(accountId, "", central);
+        }
+        else if (accountId is not null)
         {
             var accounts = _host.AgentAccounts;
             if (accounts.Find(accountId, kind) is not { } found || found.Id != accountId)
@@ -824,7 +830,7 @@ public sealed class RunnerEngine : IAsyncDisposable
             }
             account = new AgentRunAccount(found.Id, accounts.FolderOf(found));
         }
-        var adapter = _ext.Adapters is { } custom ? custom(kind) : DefaultAdapter(kind, account?.Folder);
+        var adapter = _ext.Adapters is { } custom ? custom(kind) : DefaultAdapter(kind, account is { Central: null } ? account.Folder : null);
         if (adapter is null)
         {
             return null;

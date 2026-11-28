@@ -75,6 +75,12 @@ public static class ApiRoutes
     public const string PublicKeys = "/api/w/{workspaceId}/keys";
     /// <summary>GET this machine's key grants (<see cref="Security.KeyGrant"/>) (the original issue).</summary>
     public const string KeyGrants = "/api/w/{workspaceId}/keys/grants";
+    /// <summary>GET the caller's central accounts (<see cref="Machines.CentralAccount"/> list); POST <see cref="Machines.CreateCentralAccountRequest"/>, signed by the capturing machine; <c>/{accountId}</c> PATCH (label, machines), DELETE.</summary>
+    public const string CentralAccounts = "/api/w/{workspaceId}/accounts";
+    /// <summary>GET <c>?machineId=</c>, signed as that machine: its current central account seals (<see cref="Machines.CentralAccountSeal"/> list).</summary>
+    public const string CentralAccountSealsForMachine = "/api/w/{workspaceId}/accounts/seals";
+    /// <summary>PUT <see cref="Machines.CentralAccountSealsRequest"/>, signed by a machine holding the account.</summary>
+    public const string CentralAccountSeals = "/api/w/{workspaceId}/accounts/{accountId}/seals";
     /// <summary>GET <c>?scope=role&amp;owner=developer</c>: whether keys must be replaced (<see cref="Security.KeyRotationState"/> list) (the original issue).</summary>
     public const string KeyRotation = "/api/w/{workspaceId}/keys/rotation";
     /// <summary>POST <see cref="Attachments.UploadLinkRequest"/>: get a short-lived upload link (the original issue).</summary>

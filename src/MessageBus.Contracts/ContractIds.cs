@@ -38,6 +38,8 @@ public static class ContractIds
     public const string EncryptionKey = "ek";
     /// <summary>A signed key grant giving a machine a role's private key (<c>grt_…</c>).</summary>
     public const string KeyGrant = "grt";
+    /// <summary>Central agent account.</summary>
+    public const string CentralAccount = "acc";
     /// <summary>A route ("when this happens, send that") (<c>rte_…</c>).</summary>
     public const string Route = "rte";
     /// <summary>An alert rule (<c>alr_…</c>).</summary>

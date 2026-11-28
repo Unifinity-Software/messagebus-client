@@ -85,6 +85,9 @@ public interface IRunnerHostContext
     /// <summary>The user's home directory.</summary>
     string HomeDirectory { get; }
 
+    /// <summary>Opens central accounts' credentials for runs (<c>acc_…</c> agents); null where the runner has no enrolled machine.</summary>
+    internal MessageBus.Cli.Agents.ICentralCredentials? CentralCredentials => null;
+
     /// <summary>Capacity observations in this runner settings scope.</summary>
     AgentCapacityStore CapacityStore => new Configuration.ConfigStore(GetEnvironmentVariable("MBUS_HOME") ?? Path.Combine(HomeDirectory, ".mbus")).AgentCapacity;
 }
