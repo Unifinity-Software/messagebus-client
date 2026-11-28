@@ -104,6 +104,18 @@ internal static class ContractSamples
     {
         Status = SettleStatus.Succeeded, Summary = "Added DueDate and tests.", Refs = [PrRef, new Ref { Kind = RefKinds.Exhibit, Exhibit = Exhibit }], Usage = RunUsage,
         Outcome = "approved", ExitCode = 0, FailureCategory = "refused", Error = "none", FrictionKinds = ["missing-context"],
+        Outputs = new Dictionary<string, JsonElement?> { ["pr-number"] = MessageBusJson.Deserialize<JsonElement>("42") },
+        RulesApplied = ["rul_example"],
+    };
+    public static readonly RuleSummary RuleExample = new()
+    {
+        Id = "rul_example", Version = 2, Kind = "known-issue", Title = "Flaky login test", Text = "Retry it once.",
+        Scope = new RuleScope { Workflow = "wf_feature", Step = "build", Role = "developer", Repo = "gh:owner/repo" },
+        Tags = ["tests"], Replaces = "rul_broader",
+    };
+    public static readonly RuleDraft RuleDraftExample = new()
+    {
+        Kind = "tip", Title = "Seed the database", Text = "Run the seed script first.", Scope = RuleExample.Scope, Tags = ["tests"], Replaces = "rul_example",
     };
     public static readonly JoinSpec Join = new() { Mode = WaitMode.All, ThreadIds = [Thr], To = RoleTo, TimeoutSeconds = 3600 };
 
@@ -584,6 +596,13 @@ internal static class ContractSamples
             Workflow = MessageBusJson.Deserialize<JsonElement>("""{"id":"wf_feature","name":"Feature","version":3}"""),
         },
         new JobStatusInput { JobId = "job_example" },
+        new RulesSearchInput { Query = "login test", Tags = ["tests"], Kind = "known-issue" },
+        new RulesSearchResult { Rules = [RuleExample] },
+        RuleExample.Scope!,
+        RuleExample,
+        RuleDraftExample,
+        new RulesProposeInput { Action = "merge", RuleIds = ["rul_example"], Rule = RuleDraftExample, Reason = "Two rules said the same.", JobId = "job_example" },
+        new RuleProposalResult { Id = "rpr_example", Action = "merge", State = "pending" },
         new JobStatusResult
         {
             JobId = "job_example", Url = "https://example.test/jobs/job_example", State = "needs-you", SpentUsd = 2.5m,
