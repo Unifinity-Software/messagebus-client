@@ -243,6 +243,8 @@ internal static class ContractSamples
     };
     public static readonly CentralAccountSealsRequest AccountSeals = new() { Version = 2, Seals = [AccountSeal] };
 
+    public static readonly CentralAccountLease AccountLease = new() { LeaseId = "lease-1", Until = T.AddHours(12) };
+
     public static readonly ProjectTotals Totals = new()
     {
         Friction = new Dictionary<string, long> { ["missing-context"] = 1 },
@@ -416,7 +418,7 @@ internal static class ContractSamples
         Deployment,
         Inventory,
         Machine,
-        AgentRecord, AccountSeal, CentralAccountSample, CreateAccount, AccountSeals,
+        AgentRecord, AccountSeal, CentralAccountSample, CreateAccount, AccountSeals, AccountLease,
         CapacityWindowSample,
         CapacityHit,
         CapacitySample,

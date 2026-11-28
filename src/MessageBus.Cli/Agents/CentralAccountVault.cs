@@ -110,16 +110,49 @@ internal sealed class CentralCredentials(CommandContext context) : ICentralCrede
         using var keys = opened.Keys;
         var account = (await keys.CentralAccountsAsync(ct).ConfigureAwait(false)).FirstOrDefault(a => a.AccountId == accountId)
                       ?? throw new CliException($"Account {accountId} was removed, or this machine is no longer assigned to it.");
-        var seal = (await keys.CentralSealsAsync(ct).ConfigureAwait(false)).FirstOrDefault(s => s.AccountId == accountId && s.Version == account.Version)
-                   ?? throw new CliException($"This machine has no copy of {account.Label}'s current sign-in yet.");
-        var credential = await keys.OpenCentralAsync(seal, ct).ConfigureAwait(false);
+        // An exclusive account (Codex's auth.json, which refreshes itself) runs one run at a time across its machines.
+        var lease = account.Exclusive
+            ? await keys.LeaseCentralAsync(accountId, ct).ConfigureAwait(false)
+              ?? throw new CliException($"{account.Label} is in use by another run; it runs one at a time.")
+            : null;
+        byte[]? credential = null;
         try
         {
-            return For(account, kind, credential);
+            // Read after taking the lease, so a version the last run sealed back is the one used.
+            var seal = (await keys.CentralSealsAsync(ct).ConfigureAwait(false)).FirstOrDefault(s => s.AccountId == accountId && s.Version >= account.Version)
+                       ?? throw new CliException($"This machine has no copy of {account.Label}'s current sign-in yet.");
+            credential = await keys.OpenCentralAsync(seal, ct).ConfigureAwait(false);
+            var run = For(account with { Version = seal.Version }, kind, credential);
+            return lease is null ? run : new CentralRunCredential(run.Variables, async () =>
+            {
+                try { await run.DisposeAsync().ConfigureAwait(false); }
+                finally { await ReleaseAsync(account, lease).ConfigureAwait(false); }
+            });
+        }
+        catch
+        {
+            if (lease is not null) await ReleaseAsync(account, lease).ConfigureAwait(false);
+            throw;
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(credential);
+            if (credential is not null) CryptographicOperations.ZeroMemory(credential);
+        }
+    }
+
+    private async Task ReleaseAsync(CentralAccount account, CentralAccountLease lease)
+    {
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            if (await CentralAccountVault.OpenAsync(context, cancel.Token).ConfigureAwait(false) is not { } opened) return;
+            using var http = opened.Http;
+            using var keys = opened.Keys;
+            await keys.ReleaseCentralAsync(account.AccountId, lease.LeaseId, cancel.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await context.Host.Error.WriteLineAsync($"Couldn't give {account.Label} back; it frees itself at {lease.Until:t}: {ex.Message}").ConfigureAwait(false);
         }
     }
 

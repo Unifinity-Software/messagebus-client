@@ -86,6 +86,22 @@ public sealed partial class MachineKeys
         await EnsureAsync(response, "store the account's seals", ct);
     }
 
+    /// <summary>Takes an exclusive account for one run; null while another run has it.</summary>
+    public async Task<CentralAccountLease?> LeaseCentralAsync(string accountId, CancellationToken ct)
+    {
+        using var response = await http.PostAsync(Route($"accounts/{Uri.EscapeDataString(accountId)}/lease"), content: null, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.Conflict) return null;
+        await EnsureAsync(response, "take the account for this run", ct);
+        return MessageBusJson.Deserialize<CentralAccountLease>(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    /// <summary>Gives back a lease from <see cref="LeaseCentralAsync"/>.</summary>
+    public async Task ReleaseCentralAsync(string accountId, string leaseId, CancellationToken ct)
+    {
+        using var response = await http.DeleteAsync(Route($"accounts/{Uri.EscapeDataString(accountId)}/lease/{Uri.EscapeDataString(leaseId)}"), ct);
+        if (response.StatusCode != System.Net.HttpStatusCode.NotFound) await EnsureAsync(response, "give the account back", ct);
+    }
+
     /// <summary>
     /// For each account this machine holds, seals the credential to assigned machines that don't have the current version
     /// yet (a machine assigned on the dashboard since). Returns how many seals were added.
