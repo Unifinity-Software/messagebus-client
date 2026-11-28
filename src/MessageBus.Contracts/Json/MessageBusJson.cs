@@ -121,6 +121,7 @@ public static class MessageBusJson
 [JsonSerializable(typeof(IReadOnlyList<CentralAccountSeal>))]
 [JsonSerializable(typeof(CreateCentralAccountRequest))]
 [JsonSerializable(typeof(CentralAccountSealsRequest))]
+[JsonSerializable(typeof(CentralAccountLease))]
 [JsonSerializable(typeof(MachineInventory))]
 [JsonSerializable(typeof(MachineInfo))]
 [JsonSerializable(typeof(RunIsolationReport))]

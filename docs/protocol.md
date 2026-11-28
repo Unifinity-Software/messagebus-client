@@ -863,7 +863,11 @@ sealed to machines' device keys, and can't read it. Without the capability the c
   variables are unset. `auth-file` runs Codex with `CODEX_HOME` set to a folder of the run's own under
   `~/.mbus-accounts/central` holding the file and copies of the machine's `config.toml` and `AGENTS.md`. If Codex
   refreshed the file, the runner seals it to every assigned machine as the next version (`PUT …/seals` with
-  `version` + 1) before deleting the folder. The service hands an `exclusive` account to one run at a time.
+  `version` + 1) before deleting the folder.
+- An `exclusive` account runs one run at a time. Before opening its seal the runner takes it with
+  `POST /api/w/{workspaceId}/accounts/{accountId}/lease`, signed by the machine, which returns `CentralAccountLease`
+  (`leaseId`, `until`), or 409 while another run has it. After the run, and after sealing a refreshed file back, the
+  runner gives it back with `DELETE …/lease/{leaseId}`. A lease that isn't given back ends at `until`.
 - A run that can't open its seal (removed, not yet sealed here) settles as abandoned, so the task can go to another
   machine.
 
