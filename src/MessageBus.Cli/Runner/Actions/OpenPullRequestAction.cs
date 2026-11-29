@@ -106,11 +106,12 @@ internal sealed class OpenPullRequestAction(
             operation = "Look up the open pull request";
             var found = await FindAsync(lookup, credential.Secret, cancellationToken).ConfigureAwait(false);
 
+            string? headSha = null;
             var alreadyMerged = false;
             if (found is null)
             {
                 operation = "Look up the merged pull request";
-                var headSha = await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
+                headSha = await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
                     .ConfigureAwait(false);
                 if (string.IsNullOrEmpty(headSha))
                     return Failed("Git could not read the source branch head.");
@@ -155,8 +156,12 @@ internal sealed class OpenPullRequestAction(
 
             if (parameters.AutoMerge is true
                 && (!found.Value.TryGetProperty("auto_merge", out var autoMerge) || autoMerge.ValueKind == JsonValueKind.Null))
-                return await EnableAutoMergeAsync(pulls, found.Value, reference, credential.Secret, cancellationToken)
+            {
+                headSha ??= await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
                     .ConfigureAwait(false);
+                return await EnableAutoMergeAsync(pulls, found.Value, reference, headSha, credential.Secret, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             return Opened(reference);
         }
@@ -171,7 +176,7 @@ internal sealed class OpenPullRequestAction(
     }
 
     private async Task<SettleResult> EnableAutoMergeAsync(string pulls, JsonElement pull, Ref reference,
-        string secret, CancellationToken ct)
+        string? headSha, string secret, CancellationToken ct)
     {
         var operation = "Request pull request auto-merge";
         HttpStatusCode? mergeStatus = null;
@@ -203,9 +208,8 @@ internal sealed class OpenPullRequestAction(
                 return AutoMergeOff(reference, note ?? "GitHub did not enable auto-merge.");
 
             operation = "Squash merge the pull request";
-            var headSha = pull.GetProperty("head").GetProperty("sha").GetString();
             if (string.IsNullOrWhiteSpace(headSha))
-                return AutoMergeOff(reference, "GitHub did not return the pull request head SHA.");
+                return AutoMergeOff(reference, "Git did not return the source branch head SHA.");
 
             using var merge = await SendAsync(HttpMethod.Put, $"{pullPath}/merge", secret,
                 new JsonObject { ["merge_method"] = "squash", ["sha"] = headSha }, ct).ConfigureAwait(false);

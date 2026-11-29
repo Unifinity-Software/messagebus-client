@@ -20,19 +20,21 @@ public sealed class OpenPullRequestActionTests
     [InlineData(false, true, "Pull request is in CLEAN status.")]
     [InlineData(false, true, "Pull request is in CLEAN status.", HttpStatusCode.MethodNotAllowed)]
     [InlineData(false, true, "Pull request Protected branch rules not configured for this branch")]
-    [InlineData(false, true, "Auto-merge unavailable.", HttpStatusCode.OK, true)]
+    [InlineData(false, true, "Auto-merge unavailable.", HttpStatusCode.OK, 1)]
+    [InlineData(false, true, "Auto-merge unavailable.", HttpStatusCode.OK, 3)]
+    [InlineData(true, true, "Pull request is in CLEAN status.")]
     [InlineData(false, true, "Auto-merge refused for " + Token)]
     [InlineData(false, true, "Auto-merge\n  is disabled.\u0000")]
     [InlineData(true, false)]
     public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge,
-        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK, bool cleanAfterRetry = false)
+        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
         using var log = new StringWriter();
         var context = CreateContext(harness, directory.Path, log, autoMerge);
         var remote = Path.Combine(directory.Path, "remote.git");
-        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus, cleanAfterRetry: cleanAfterRetry);
+        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus, nullReads: nullReads);
         using var http = new HttpClient(api);
         var credentials = new Credentials();
         var time = new RunnerTestTime(DateTimeOffset.UnixEpoch);
@@ -49,13 +51,15 @@ public sealed class OpenPullRequestActionTests
 
         var ct = TestContext.Current.CancellationToken;
         var run = action.RunAsync(context, ct);
-        if (cleanAfterRetry)
+        for (var retry = 0; retry < Math.Min(nullReads, 2); retry++)
         {
             var delay = time.Delays.Reader.ReadAsync(ct).AsTask();
             Assert.Same(delay, await Task.WhenAny(run, delay));
             Assert.Equal(TimeSpan.FromSeconds(2), await delay);
             time.Advance(TimeSpan.FromSeconds(2));
         }
+        var unexpectedDelay = time.Delays.Reader.WaitToReadAsync(ct).AsTask();
+        Assert.Same(run, await Task.WhenAny(run, unexpectedDelay));
         var result = await run;
 
         Assert.Equal(SettleStatus.Succeeded, result.Status);
@@ -64,20 +68,26 @@ public sealed class OpenPullRequestActionTests
         Assert.Equal("github.pr", reference.Kind);
         Assert.Equal(42, reference.Number);
         Assert.Equal("https://github.com/example/repo/pull/42", reference.Url);
-        Assert.Equal(await GitAsync(context.WorkDirectory, "rev-parse", "refs/heads/topic/reviewed"),
-            await GitAsync(remote, "rev-parse", "refs/heads/topic/reviewed"));
+        var pushedHead = await GitAsync(remote, "rev-parse", "refs/heads/topic/reviewed");
+        Assert.Equal(await GitAsync(context.WorkDirectory, "rev-parse", "refs/heads/topic/reviewed"), pushedHead);
+        if (api.Methods.Contains("PUT"))
+            Assert.Equal(pushedHead, api.MergeSha);
         Assert.Equal("refs/heads/topic/reviewed", await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
         Assert.True(credentials.Request?.CanPush);
         Assert.Equal("https://github.com/example/repo.git", credentials.Request?.Repository.AbsoluteUri);
         switch (refusal)
         {
+            case "Auto-merge unavailable." when nullReads == 3:
+                Assert.Equal(["GET", "GET", "POST", "POST", "GET", "GET", "GET"], api.Methods);
+                Assert.Equal("Pull request #42 is open. Auto-merge is off: Auto-merge unavailable.", result.Summary);
+                break;
             case "Auto-merge unavailable.":
                 Assert.Equal(["GET", "GET", "POST", "POST", "GET", "GET", "PUT"], api.Methods);
                 Assert.Contains("squash merged right away", result.Summary);
                 break;
             case "Pull request is in CLEAN status.":
             case "Pull request Protected branch rules not configured for this branch":
-                Assert.Equal(["GET", "GET", "POST", "POST", "PUT"], api.Methods);
+                Assert.Equal(existing ? ["GET", "POST", "PUT"] : ["GET", "GET", "POST", "POST", "PUT"], api.Methods);
                 if (squashStatus == HttpStatusCode.OK)
                     Assert.Contains("squash merged right away", result.Summary);
                 else
@@ -537,14 +547,16 @@ public sealed class OpenPullRequestActionTests
     }
 
     private sealed class FakeGitHub(bool existing, bool reject = false, string? refusal = null, string? mergedHead = null,
-        HttpStatusCode squashStatus = HttpStatusCode.OK, bool cleanAfterRetry = false)
+        HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0)
         : HttpMessageHandler
     {
-        private const string PullHeadSha = "0123456789abcdef0123456789abcdef01234567";
+        private const string StaleHeadSha = "0123456789abcdef0123456789abcdef01234567";
         private int _mergeabilityReads;
+        private static string PullWithStaleHead => Pull[..^1] + $$$""","head":{"sha":"{{{StaleHeadSha}}}"}}""";
 
         public List<string> Methods { get; } = [];
         public string Description { get; private set; } = "";
+        public string? MergeSha { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -558,8 +570,8 @@ public sealed class OpenPullRequestActionTests
                 {
                     Assert.NotNull(refusal);
                     Assert.Empty(request.RequestUri.Query);
-                    var mergeability = !cleanAfterRetry ? """{"mergeable":true,"mergeable_state":"blocked"}"""
-                        : ++_mergeabilityReads == 1 ? """{"mergeable":null}"""
+                    var mergeability = nullReads == 0 ? """{"mergeable":true,"mergeable_state":"blocked"}"""
+                        : ++_mergeabilityReads <= nullReads ? """{"mergeable":null}"""
                         : """{"mergeable":true,"mergeable_state":"clean"}""";
                     return Response(HttpStatusCode.OK, mergeability);
                 }
@@ -572,7 +584,7 @@ public sealed class OpenPullRequestActionTests
                 }
                 Assert.Equal("?state=open&head=example:topic/reviewed", query);
                 return reject ? Response(HttpStatusCode.Forbidden, Token)
-                    : Response(HttpStatusCode.OK, existing ? "[" + Pull + "]" : "[]");
+                    : Response(HttpStatusCode.OK, existing ? "[" + PullWithStaleHead + "]" : "[]");
             }
 
             var content = await request.Content!.ReadAsStringAsync(ct);
@@ -583,7 +595,7 @@ public sealed class OpenPullRequestActionTests
             {
                 Assert.Equal("/repos/example/repo/pulls/42/merge", request.RequestUri.AbsolutePath);
                 Assert.Equal("squash", body.GetProperty("merge_method").GetString());
-                Assert.Equal(PullHeadSha, body.GetProperty("sha").GetString());
+                MergeSha = body.GetProperty("sha").GetString();
                 return Response(squashStatus, squashStatus == HttpStatusCode.OK ? """{"merged":true}""" : Token);
             }
 
@@ -604,7 +616,7 @@ public sealed class OpenPullRequestActionTests
             Assert.Equal("main", body.GetProperty("base").GetString());
             Assert.Equal("Add due dates", body.GetProperty("title").GetString());
             Description = body.GetProperty("body").GetString()!;
-            return Response(HttpStatusCode.Created, Pull[..^1] + $$$""","head":{"sha":"{{{PullHeadSha}}}"}}""");
+            return Response(HttpStatusCode.Created, PullWithStaleHead);
         }
 
         private static HttpResponseMessage Response(HttpStatusCode status, string body) =>
