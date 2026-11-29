@@ -19,21 +19,24 @@ public sealed class OpenPullRequestActionTests
     [InlineData(false, true)]
     [InlineData(false, true, "Pull request is in CLEAN status.")]
     [InlineData(false, true, "Pull request is in CLEAN status.", HttpStatusCode.MethodNotAllowed)]
+    [InlineData(false, true, "Pull request Protected branch rules not configured for this branch")]
+    [InlineData(false, true, "Auto-merge unavailable.", HttpStatusCode.OK, true)]
     [InlineData(false, true, "Auto-merge refused for " + Token)]
     [InlineData(false, true, "Auto-merge\n  is disabled.\u0000")]
     [InlineData(true, false)]
     public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge,
-        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK)
+        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK, bool cleanAfterRetry = false)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
         using var log = new StringWriter();
         var context = CreateContext(harness, directory.Path, log, autoMerge);
         var remote = Path.Combine(directory.Path, "remote.git");
-        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus);
+        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus, cleanAfterRetry: cleanAfterRetry);
         using var http = new HttpClient(api);
         var credentials = new Credentials();
-        var action = new OpenPullRequestAction(credentials, http, remote);
+        var time = new RunnerTestTime(DateTimeOffset.UnixEpoch);
+        var action = new OpenPullRequestAction(credentials, http, remote, time: time);
 
         await PreparePushAsync(context, remote);
         var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
@@ -44,7 +47,16 @@ public sealed class OpenPullRequestActionTests
         var review = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "review")).FullName;
         await File.WriteAllTextAsync(Path.Combine(review, "summary.txt"), "Tests reviewed.", TestContext.Current.CancellationToken);
 
-        var result = await action.RunAsync(context, TestContext.Current.CancellationToken);
+        var ct = TestContext.Current.CancellationToken;
+        var run = action.RunAsync(context, ct);
+        if (cleanAfterRetry)
+        {
+            var delay = time.Delays.Reader.ReadAsync(ct).AsTask();
+            Assert.Same(delay, await Task.WhenAny(run, delay));
+            Assert.Equal(TimeSpan.FromSeconds(2), await delay);
+            time.Advance(TimeSpan.FromSeconds(2));
+        }
+        var result = await run;
 
         Assert.Equal(SettleStatus.Succeeded, result.Status);
         Assert.Equal("opened", result.Outcome);
@@ -59,7 +71,12 @@ public sealed class OpenPullRequestActionTests
         Assert.Equal("https://github.com/example/repo.git", credentials.Request?.Repository.AbsoluteUri);
         switch (refusal)
         {
+            case "Auto-merge unavailable.":
+                Assert.Equal(["GET", "GET", "POST", "POST", "GET", "GET", "PUT"], api.Methods);
+                Assert.Contains("squash merged right away", result.Summary);
+                break;
             case "Pull request is in CLEAN status.":
+            case "Pull request Protected branch rules not configured for this branch":
                 Assert.Equal(["GET", "GET", "POST", "POST", "PUT"], api.Methods);
                 if (squashStatus == HttpStatusCode.OK)
                     Assert.Contains("squash merged right away", result.Summary);
@@ -68,11 +85,11 @@ public sealed class OpenPullRequestActionTests
                         result.Summary);
                 break;
             case "Auto-merge refused for " + Token:
-                Assert.Equal(["GET", "GET", "POST", "POST"], api.Methods);
+                Assert.Equal(["GET", "GET", "POST", "POST", "GET"], api.Methods);
                 Assert.Equal("Pull request #42 is open. Auto-merge is off: GitHub did not enable auto-merge.", result.Summary);
                 break;
             case not null:
-                Assert.Equal(["GET", "GET", "POST", "POST"], api.Methods);
+                Assert.Equal(["GET", "GET", "POST", "POST", "GET"], api.Methods);
                 Assert.Equal("Pull request #42 is open. Auto-merge is off: Auto-merge is disabled.", result.Summary);
                 break;
             default:
@@ -520,10 +537,11 @@ public sealed class OpenPullRequestActionTests
     }
 
     private sealed class FakeGitHub(bool existing, bool reject = false, string? refusal = null, string? mergedHead = null,
-        HttpStatusCode squashStatus = HttpStatusCode.OK)
+        HttpStatusCode squashStatus = HttpStatusCode.OK, bool cleanAfterRetry = false)
         : HttpMessageHandler
     {
         private const string PullHeadSha = "0123456789abcdef0123456789abcdef01234567";
+        private int _mergeabilityReads;
 
         public List<string> Methods { get; } = [];
         public string Description { get; private set; } = "";
@@ -536,6 +554,15 @@ public sealed class OpenPullRequestActionTests
             Assert.Equal(Token, request.Headers.Authorization?.Parameter);
             if (request.Method == HttpMethod.Get)
             {
+                if (request.RequestUri.AbsolutePath == "/repos/example/repo/pulls/42")
+                {
+                    Assert.NotNull(refusal);
+                    Assert.Empty(request.RequestUri.Query);
+                    var mergeability = !cleanAfterRetry ? """{"mergeable":true,"mergeable_state":"blocked"}"""
+                        : ++_mergeabilityReads == 1 ? """{"mergeable":null}"""
+                        : """{"mergeable":true,"mergeable_state":"clean"}""";
+                    return Response(HttpStatusCode.OK, mergeability);
+                }
                 Assert.Equal("/repos/example/repo/pulls", request.RequestUri.AbsolutePath);
                 var query = Uri.UnescapeDataString(request.RequestUri.Query);
                 if (query == "?state=closed&head=example:topic/reviewed&base=main&per_page=100&page=1")
