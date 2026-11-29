@@ -118,9 +118,9 @@ internal static class SignInChecks
     {
         AgentKind.ClaudeCode => "Claude Code has no usable sign-in; run claude auth login or set CLAUDE_CODE_OAUTH_TOKEN where mbus runner starts, then mbus connect --rescan.",
         AgentKind.Codex => "Codex has no usable sign-in; run codex login or set CODEX_API_KEY where mbus runner starts, then mbus connect --rescan.",
-        AgentKind.Copilot => "GitHub Copilot CLI has no verifiable credential for a run; set COPILOT_GITHUB_TOKEN to a token with Copilot Requests permission where mbus runner starts, then mbus connect --rescan (a saved username or repository token is insufficient).",
+        AgentKind.Copilot => "GitHub Copilot CLI has no usable sign-in; run copilot login or set COPILOT_GITHUB_TOKEN to a supported token with Copilot access where mbus runner starts, then mbus connect --rescan.",
         AgentKind.OpenCode => "OpenCode has no usable provider credential or loaded local model; run opencode auth login, configure a provider API key or load a local model, then mbus connect --rescan.",
-        _ => "Antigravity CLI has no verifiable credential for a run; configure Gemini modelProvider with GEMINI_API_KEY or enable ADC with valid application-default credentials, then mbus connect --rescan (onboarding alone is insufficient).",
+        _ => "Antigravity CLI has no usable sign-in; complete agy onboarding, configure Gemini modelProvider with GEMINI_API_KEY or enable ADC, then mbus connect --rescan.",
     };
 
     /// <summary>The variable <c>claude setup-token</c>'s token goes in.</summary>

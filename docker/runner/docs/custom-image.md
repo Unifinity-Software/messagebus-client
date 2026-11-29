@@ -56,8 +56,10 @@ Everything is an environment variable. Secrets can also come from your secret st
 Configure credentials or supported sign-in state for the agents you intend to run.
 Installed agent commands alone do not make a runner ready: the runner checks sign-in with the
 same scan as `mbus doctor` and reports a reason and fix for each agent that cannot take work.
-Copilot's saved username and Antigravity's completed onboarding are not credentials. For headless
-runners, use the provider credentials above; a GitHub repository token does not grant Copilot access.
+Copilot accepts a saved `logged_in_users` sign-in or a fine-grained (`github_pat_`), OAuth (`gho_`)
+or GitHub App user (`ghu_`) token with Copilot access; classic (`ghp_`) and installation (`ghs_`)
+tokens alone do not make it ready. Antigravity accepts completed onboarding, enabled ADC, or the
+Gemini provider with `GEMINI_API_KEY`. For headless runners, use the provider credentials above.
 Run `mbus connect --rescan` after fixing credentials; the next runner scan also picks up the fix
 without a restart. Readiness checks never make a model call and cannot prove that a configured
 API key still has model access.
