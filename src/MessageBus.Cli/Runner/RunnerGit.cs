@@ -1,12 +1,16 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Messaging;
+using MessageBus.Crypto;
 
 namespace MessageBus.Cli.Runner;
 
 internal static class RunnerGit
 {
+    internal sealed class CredentialInOutputException : Exception;
+
     internal static Ref? RepositoryRef(IEnumerable<Ref> references)
     {
         var named = references.Where(r => RunWorkspace.RepositoryUrl(r) is not null).ToArray();
@@ -51,12 +55,29 @@ internal static class RunnerGit
     internal static Task<bool> IsValidRefAsync(string reference, CancellationToken ct) =>
         RunAsync(null, ["check-ref-format", reference], "", ct);
 
+    internal static async Task<(string Commits, string Size)?> DescribeChangesAsync(
+        string checkout, string baseBranch, string headBranch, CancellationToken ct)
+    {
+        foreach (var baseRef in new[] { "refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch })
+        {
+            var range = baseRef + "..refs/heads/" + headBranch;
+            var commits = new StringBuilder();
+            if (!await RunAsync(checkout, ["-c", "i18n.logOutputEncoding=UTF-8", "log", "--no-show-signature", "--no-notes", "--format=- %s%n%b",
+                range, "--"], "", ct, output: commits, scanForCredentials: true).ConfigureAwait(false)) continue;
+            var size = new StringBuilder();
+            if (!await RunAsync(checkout, ["diff", "--no-ext-diff", "--no-textconv", "--shortstat",
+                baseRef + "...refs/heads/" + headBranch, "--"], "", ct, output: size, scanForCredentials: true).ConfigureAwait(false)) continue;
+            return (commits.ToString().Trim(), size.Length == 0 ? "0 files changed." : size.ToString().Trim());
+        }
+        return null;
+    }
+
     internal static async Task<string?> ResolveCommitAsync(string checkout, string reference, CancellationToken ct)
     {
-        using var output = new MemoryStream();
+        var output = new StringBuilder();
         return await RunAsync(checkout, ["rev-parse", "--verify", "--end-of-options", reference + "^{commit}"], "", ct,
             output: output).ConfigureAwait(false)
-            ? System.Text.Encoding.ASCII.GetString(output.ToArray()).Trim()
+            ? output.ToString().Trim()
             : null;
     }
 
@@ -103,7 +124,7 @@ internal static class RunnerGit
     }
 
     private static async Task<bool> RunAsync(string? directory, string[] args, string protocol, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? credentials = null, Stream? output = null)
+        IReadOnlyDictionary<string, string>? credentials = null, StringBuilder? output = null, bool scanForCredentials = false)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -113,6 +134,7 @@ internal static class RunnerGit
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
+            StandardOutputEncoding = output is null ? null : Encoding.UTF8,
         };
         foreach (var arg in Arguments(args)) start.ArgumentList.Add(arg);
         foreach (var key in start.Environment.Keys.Where(key => key.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
@@ -135,8 +157,9 @@ internal static class RunnerGit
             process.StandardInput.Close();
             try
             {
-                // Drain both streams. Retain stdout only when a caller requests it.
-                await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(output ?? Stream.Null, ct),
+                // Capture only requested local metadata, bounded even for very large commit messages.
+                await Task.WhenAll(output is null ? process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct)
+                        : ReadOutputAsync(process.StandardOutput, output, scanForCredentials, ct),
                     process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct),
                     process.WaitForExitAsync(ct)).ConfigureAwait(false);
             }
@@ -152,5 +175,20 @@ internal static class RunnerGit
         {
             return false;
         }
+    }
+
+    private static async Task ReadOutputAsync(StreamReader reader, StringBuilder output, bool scanForCredentials, CancellationToken ct)
+    {
+        var containsCredential = false;
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+        {
+            // Credential patterns do not span lines. Scan every full line, including output beyond
+            // the capture cap, and keep draining the pipe so git can exit even after a match.
+            if (scanForCredentials && SecretScanner.Scan(line).Count > 0) containsCredential = true;
+            output.Append(line, 0, Math.Min(line.Length, 32768 - output.Length));
+            if (output.Length < 32768) output.Append('\n');
+        }
+        if (output.Length > 0 && char.IsHighSurrogate(output[^1])) output.Length--;
+        if (containsCredential) throw new CredentialInOutputException();
     }
 }
