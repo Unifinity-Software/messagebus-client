@@ -1261,7 +1261,9 @@ does the local MCP server list `rules_search` and `rules_propose` (also to
 runner-started workers) and the optional `result.rulesApplied` field of
 `settle`; without it a call returns `unsupported` after reading only
 `/api/server`. Both tools are local only and use routes scoped to
-`/api/w/{workspaceId}/agent-rules`, signed as the machine.
+`/api/w/{workspaceId}/agent-rules`, signed as the machine. Like role proposals,
+both requests include `X-Mbus-Agent` when the calling agent id is available.
+In a runner task, the id comes from the task delivery.
 
 - `rules_search {query?, tags?, kind?}` reads `GET search?q=&tags=&kind=`
   (`tags` comma-separated; `kind` is `must`, `known-issue` or `tip`) and returns

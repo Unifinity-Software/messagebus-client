@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Serialization.Metadata;
+using MessageBus.Contracts.Http;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Mcp;
 
@@ -18,6 +19,12 @@ internal sealed partial class LocalTools
 
     private string RulesRoute(string path) => $"api/w/{Uri.EscapeDataString(_ws)}/agent-rules/{path}";
 
+    private void AddRuleAgentHeader(HttpRequestMessage request)
+    {
+        if ((Delivery?.AgentId ?? _session?.AgentId) is { Length: > 0 } agentId)
+            request.Headers.TryAddWithoutValidation(MbusHeaders.Agent, agentId);
+    }
+
     private async Task<RulesSearchResult> RulesSearchAsync(RulesSearchInput input, CancellationToken ct)
     {
         if (input.Kind is { } kind && !RuleKinds.Contains(kind, StringComparer.Ordinal))
@@ -28,6 +35,7 @@ internal sealed partial class LocalTools
         if (tags.Count > 0) query.Add("tags=" + Uri.EscapeDataString(string.Join(',', tags)));
         if (input.Kind is not null) query.Add("kind=" + Uri.EscapeDataString(input.Kind));
         using var request = new HttpRequestMessage(HttpMethod.Get, RulesRoute("search") + (query.Count > 0 ? "?" + string.Join('&', query) : ""));
+        AddRuleAgentHeader(request);
         var type = (JsonTypeInfo<RuleSummary[]>)MessageBusJson.Options.GetTypeInfo(typeof(RuleSummary[]));
         return new() { Rules = await SendWorkflowRequestAsync(request, type, ct, RulesUnavailable, "rule book") };
     }
@@ -46,6 +54,7 @@ internal sealed partial class LocalTools
         {
             Content = new StringContent(MessageBusJson.Serialize(input), Encoding.UTF8, "application/json"),
         };
+        AddRuleAgentHeader(request);
         var type = (JsonTypeInfo<RuleProposalResult>)MessageBusJson.Options.GetTypeInfo(typeof(RuleProposalResult));
         return await SendWorkflowRequestAsync(request, type, ct, RulesUnavailable, "rule book");
     }
