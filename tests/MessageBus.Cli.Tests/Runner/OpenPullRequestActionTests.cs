@@ -16,8 +16,14 @@ public sealed class OpenPullRequestActionTests
     private const string Pull = """{"number":42,"html_url":"https://github.com/example/repo/pull/42","node_id":"PR_example"}""";
 
     [Theory]
-    [InlineData(null, "HOW-TESTED: ran X, passed\r\n- ran Y\r\nOther output: ignored\r\n**Docs impact:** none (internal)",
-        "Docs Impact: ignored", "ran X, passed\n- ran Y", "none (internal)")]
+    [InlineData(null, "HOW-TESTED: ran X, passed\r\n- ran Y\r\ndotnet test: passed\r\n**Docs impact:** none (internal)",
+        "Docs Impact: ignored", "ran X, passed\n- ran Y\ndotnet test: passed", "none (internal)")]
+    [InlineData(null, "how-tested:\n- dotnet build MessageBus.Client.slnx: passed\n- dotnet test --solution MessageBus.Client.slnx: 2,317 passed",
+        "", "- dotnet build MessageBus.Client.slnx: passed\n- dotnet test --solution MessageBus.Client.slnx: 2,317 passed", null)]
+    [InlineData(null, "how-tested:\n1. dotnet build: passed\n2) dotnet test: passed\n**outcome**: ready",
+        "", "1. dotnet build: passed\n2) dotnet test: passed", null)]
+    [InlineData(null, "how-tested: ran build\ndocs-impact: none (internal)",
+        "", "ran build", "none (internal)")]
     [InlineData(null, "## **How tested**\n\nFirst paragraph.\n\nSecond paragraph.\n## Docs-impact\nNone\n## Notes\nIgnored",
         "", "First paragraph.\n\nSecond paragraph.", "None")]
     [InlineData("""

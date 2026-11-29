@@ -15,7 +15,7 @@ internal sealed record PullRequestReport(string? HowTested = null, string? DocsI
         @"^(?:\*\*(?<key>" + Keys + @")\*\*|(?<key>" + Keys + @"))(?:[ \t]+#+)?$", KeyOptions);
     private static readonly Regex ReportLine = new(
         @"^(?:\*\*(?<key>" + Keys + @"):\*\*|\*\*(?<key>" + Keys + @")\*\*:|(?<key>" + Keys + @"):)", KeyOptions);
-    private static readonly Regex KeyLine = new(@"^(?:\*\*)?[\w-]+(?:[ \t]+[\w-]+)*(?:\*\*)?:");
+    private static readonly Regex KeyLine = new(@"^(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)*:|\*\*[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?::\*\*|\*\*:))");
     private static readonly Regex Fence = new(@"^(`{3,}|~{3,})");
 
     internal static PullRequestReport Read(MessageBody reply)
@@ -82,7 +82,7 @@ internal sealed record PullRequestReport(string? HowTested = null, string? DocsI
                 {
                     var next = lines[i + 1].TrimStart();
                     if (Heading.IsMatch(next)
-                        || (!heading.Success && (next.Length == 0 || KeyLine.IsMatch(next))))
+                        || (!heading.Success && (next.Length == 0 || KeyLine.IsMatch(next) || ReportLine.IsMatch(next))))
                         break;
                     if (value.Length > 0) value.Append('\n');
                     value.Append(lines[i + 1]);
