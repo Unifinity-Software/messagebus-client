@@ -17,16 +17,19 @@ public sealed class OpenPullRequestActionTests
     [Theory]
     [InlineData(false, true)]
     [InlineData(false, true, "Pull request is in CLEAN status.")]
+    [InlineData(false, true, "Pull request is in CLEAN status.", HttpStatusCode.MethodNotAllowed)]
+    [InlineData(false, true, "Auto-merge refused for " + Token)]
     [InlineData(false, true, "Auto-merge\n  is disabled.\u0000")]
     [InlineData(true, false)]
-    public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge, string? refusal = null)
+    public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge,
+        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
         using var log = new StringWriter();
         var context = CreateContext(harness, directory.Path, log, autoMerge);
         var remote = Path.Combine(directory.Path, "remote.git");
-        var api = new FakeGitHub(existing, refusal: refusal);
+        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus);
         using var http = new HttpClient(api);
         var credentials = new Credentials();
         var action = new OpenPullRequestAction(credentials, http, remote);
@@ -57,7 +60,15 @@ public sealed class OpenPullRequestActionTests
         {
             case "Pull request is in CLEAN status.":
                 Assert.Equal(["GET", "GET", "POST", "POST", "PUT"], api.Methods);
-                Assert.Contains("squash merged right away", result.Summary);
+                if (squashStatus == HttpStatusCode.OK)
+                    Assert.Contains("squash merged right away", result.Summary);
+                else
+                    Assert.Equal("Pull request #42 is open. Auto-merge is off: Squash merge the pull request failed (HTTP 405).",
+                        result.Summary);
+                break;
+            case "Auto-merge refused for " + Token:
+                Assert.Equal(["GET", "GET", "POST", "POST"], api.Methods);
+                Assert.Equal("Pull request #42 is open. Auto-merge is off: GitHub did not enable auto-merge.", result.Summary);
                 break;
             case not null:
                 Assert.Equal(["GET", "GET", "POST", "POST"], api.Methods);
@@ -68,7 +79,7 @@ public sealed class OpenPullRequestActionTests
                 break;
         }
         Assert.DoesNotContain(Token, log.ToString());
-        Assert.DoesNotContain(Token, result.Summary!);
+        Assert.DoesNotContain(Token, JsonSerializer.Serialize(result));
         Assert.DoesNotContain(Token, await File.ReadAllTextAsync(Path.Combine(remote, "config"), TestContext.Current.CancellationToken));
     }
 
@@ -126,6 +137,7 @@ public sealed class OpenPullRequestActionTests
 
     [Theory]
     [InlineData("create", "POST,PATCH", true)]
+    [InlineData("patch-reject", "POST,PATCH", false)]
     [InlineData("existing", "", false)]
     [InlineData("conflict", "POST,GET", false)]
     [InlineData("reject", "", false)]
@@ -197,7 +209,9 @@ public sealed class OpenPullRequestActionTests
             Assert.Equal("example-creator", body.GetProperty("autoCompleteSetBy").GetProperty("id").GetString());
             Assert.Equal("squash", body.GetProperty("completionOptions").GetProperty("mergeStrategy").GetString());
             Assert.Equal(2, body.EnumerateObject().Count());
-            return new(HttpStatusCode.OK);
+            return scenario == "patch-reject"
+                ? new(HttpStatusCode.Forbidden) { Content = new StringContent(secret) }
+                : new(HttpStatusCode.OK);
         })) { BaseAddress = new Uri("https://api.example.test/") };
 
         var result = await new OpenPullRequestAction(credentials, pushDestination: remote, azureDevOpsHttp: http)
@@ -224,6 +238,10 @@ public sealed class OpenPullRequestActionTests
         Assert.Equal(repo, reference.Repo);
         Assert.Equal(42, reference.Number);
         Assert.Equal(repositoryUrl + "/pullrequest/42", reference.Url);
+        if (scenario == "patch-reject")
+            Assert.Equal("Pull request #42 is open. Auto-complete is off: Request pull request auto-complete failed (HTTP 403).",
+                result.Summary);
+        Assert.DoesNotContain(secret, JsonSerializer.Serialize(result));
     }
 
     private static async Task PreparePushAsync(RunnerActionContext context, string remote)
@@ -309,9 +327,12 @@ public sealed class OpenPullRequestActionTests
             respond(request, ct);
     }
 
-    private sealed class FakeGitHub(bool existing, bool reject = false, string? refusal = null, string? mergedHead = null)
+    private sealed class FakeGitHub(bool existing, bool reject = false, string? refusal = null, string? mergedHead = null,
+        HttpStatusCode squashStatus = HttpStatusCode.OK)
         : HttpMessageHandler
     {
+        private const string PullHeadSha = "0123456789abcdef0123456789abcdef01234567";
+
         public List<string> Methods { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -342,7 +363,8 @@ public sealed class OpenPullRequestActionTests
             {
                 Assert.Equal("/repos/example/repo/pulls/42/merge", request.RequestUri.AbsolutePath);
                 Assert.Equal("squash", body.GetProperty("merge_method").GetString());
-                return Response(HttpStatusCode.OK, """{"merged":true}""");
+                Assert.Equal(PullHeadSha, body.GetProperty("sha").GetString());
+                return Response(squashStatus, squashStatus == HttpStatusCode.OK ? """{"merged":true}""" : Token);
             }
 
             Assert.Equal(HttpMethod.Post, request.Method);
@@ -367,7 +389,7 @@ public sealed class OpenPullRequestActionTests
             Assert.Contains("- preview.png — Due date editor", description);
             Assert.Contains("## review", description);
             Assert.Contains("Tests reviewed.", description);
-            return Response(HttpStatusCode.Created, Pull);
+            return Response(HttpStatusCode.Created, Pull[..^1] + $$$""","head":{"sha":"{{{PullHeadSha}}}"}}""");
         }
 
         private static HttpResponseMessage Response(HttpStatusCode status, string body) =>

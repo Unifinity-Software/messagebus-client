@@ -3,7 +3,6 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using MessageBus.Cli.Agents;
 using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Messaging;
@@ -106,14 +105,14 @@ internal sealed class OpenPullRequestAction(
             if (found is null)
             {
                 operation = "Look up the merged pull request";
-                var revision = await CommandRunner.RunAsync("git", RunnerGit.Arguments(
-                    ["-C", context.WorkDirectory, "rev-parse", "--verify", headRef]), cancellationToken).ConfigureAwait(false);
-                if (revision is not { ExitCode: 0 })
+                var headSha = await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
+                    .ConfigureAwait(false);
+                if (string.IsNullOrEmpty(headSha))
                     return Failed("Git could not read the source branch head.");
 
                 var closed = pulls + "?state=closed&head=" + Uri.EscapeDataString(owner + ":" + branch)
                     + "&base=" + Uri.EscapeDataString(parameters.Base);
-                found = await FindMergedAsync(closed, revision.Output.Trim(), credential.Secret, cancellationToken)
+                found = await FindMergedAsync(closed, headSha, credential.Secret, cancellationToken)
                     .ConfigureAwait(false);
                 alreadyMerged = found is not null;
             }
@@ -194,8 +193,12 @@ internal sealed class OpenPullRequestAction(
 
             operation = "Squash merge the pull request";
             var number = reference.Number!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var headSha = pull.GetProperty("head").GetProperty("sha").GetString();
+            if (string.IsNullOrWhiteSpace(headSha))
+                return AutoMergeOff(reference, "GitHub did not return the pull request head SHA.");
+
             using var merge = await SendAsync(HttpMethod.Put, $"{pulls}/{number}/merge", secret,
-                new JsonObject { ["merge_method"] = "squash" }, ct).ConfigureAwait(false);
+                new JsonObject { ["merge_method"] = "squash", ["sha"] = headSha }, ct).ConfigureAwait(false);
             mergeStatus = merge.StatusCode;
             var merged = await ReadJsonAsync(merge, ct).ConfigureAwait(false);
             return merged.TryGetProperty("merged", out var confirmed) && confirmed.ValueKind == JsonValueKind.True
@@ -343,7 +346,8 @@ internal sealed class OpenPullRequestAction(
     private async Task<JsonElement?> FindMergedAsync(string lookup, string headSha, string secret, CancellationToken ct)
     {
         const int pageSize = 100;
-        for (var page = 1; ; page++)
+        const int maxPages = 10;
+        for (var page = 1; page <= maxPages; page++)
         {
             using var response = await SendAsync(HttpMethod.Get, $"{lookup}&per_page={pageSize}&page={page}", secret, null, ct)
                 .ConfigureAwait(false);
@@ -354,8 +358,9 @@ internal sealed class OpenPullRequestAction(
                     && pull.GetProperty("head").GetProperty("sha").GetString()?.Equals(headSha, StringComparison.OrdinalIgnoreCase) == true)
                     return pull;
             }
-            if (results.GetArrayLength() < pageSize) return null;
+            if (results.GetArrayLength() < pageSize) break;
         }
+        return null;
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string secret, JsonObject? body, CancellationToken ct)
