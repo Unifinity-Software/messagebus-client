@@ -112,6 +112,14 @@ public static class RunnerRoutes
     /// or why it can't ask); the change happens only on a yes typed in the runner's own terminal, never silently.
     /// </summary>
     public const string Connect = "/connect";
+
+    /// <summary>
+    /// POST <see cref="AccountSignInRequest"/> → <see cref="AccountSignInResult"/>: the dashboard's "Add account", sent to the
+    /// owner's own computer. The runner opens a terminal window there that runs <c>mbus account add … --central</c>, so the
+    /// person signs in to the agent's account in their browser and nothing is copied or pasted. The runner answers at once;
+    /// the account appears when that window finishes. Runners without this route answer 404.
+    /// </summary>
+    public const string AccountSignIn = "/account-sign-in";
 }
 
 /// <summary>Routes on the service the runner calls over HTTPS (machine-authenticated).</summary>
@@ -527,6 +535,43 @@ public sealed record ConnectAgentResult
 {
     /// <summary>What happened.</summary>
     public required ConnectAgentStatus Status { get; init; }
+
+    /// <summary>One sentence for the person who asked.</summary>
+    public string? Message { get; init; }
+}
+
+/// <summary>Sign in to a new central account on this computer (<see cref="RunnerRoutes.AccountSignIn"/>).</summary>
+public sealed record AccountSignInRequest
+{
+    /// <summary>Which agent's account: Claude Code or Codex.</summary>
+    public required AgentKind Agent { get; init; }
+
+    /// <summary>What to call the account (1 to 80 characters, no control characters).</summary>
+    public required string Label { get; init; }
+
+    /// <summary>The machines to give it to, by machine id, besides this one; empty: only this one.</summary>
+    public IReadOnlyList<string>? Machines { get; init; }
+
+    /// <summary>Who asked, by name, shown in the window.</summary>
+    public string? RequestedBy { get; init; }
+}
+
+/// <summary>What the runner did with an <see cref="AccountSignInRequest"/>.</summary>
+public enum AccountSignInStatus
+{
+    /// <summary>A window opened on the computer; the person signs in there.</summary>
+    [JsonStringEnumMemberName("opened")] Opened,
+    /// <summary>The agent isn't installed on the computer.</summary>
+    [JsonStringEnumMemberName("not-installed")] NotInstalled,
+    /// <summary>The runner can't open a window here (an operating system it can't open one on), or the request isn't valid.</summary>
+    [JsonStringEnumMemberName("unsupported")] Unsupported,
+}
+
+/// <summary>The runner's answer to an <see cref="AccountSignInRequest"/>.</summary>
+public sealed record AccountSignInResult
+{
+    /// <summary>What happened.</summary>
+    public required AccountSignInStatus Status { get; init; }
 
     /// <summary>One sentence for the person who asked.</summary>
     public string? Message { get; init; }
