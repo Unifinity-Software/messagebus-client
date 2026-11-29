@@ -10,7 +10,12 @@ public sealed class ServerSendGate : IDisposable
     private readonly Func<string, string?> _environment;
     private readonly ConfigStore _store;
     private readonly HttpClient _discovery;
-    private sealed class SendGeneration { internal long Value; internal long LegacyValue; }
+    private sealed class SendGeneration
+    {
+        internal long Value;
+        internal long LastNonTransientInvalidation;
+        internal long LegacyValue;
+    }
     // Like the profile lock, invalidation spans clients in this process. A failure at any base path invalidates
     // outstanding contexts for the origin's common security floor. Nothing in this table grants a send.
     private static readonly ConcurrentDictionary<(string Profile, string Origin), SendGeneration> Generations = new();
@@ -59,7 +64,8 @@ public sealed class ServerSendGate : IDisposable
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             DemandDestination(destination);
             transaction?.DemandStore(_store);
-            var generation = Volatile.Read(ref _generation.Value);
+            long generation;
+            lock (_generation) generation = _generation.Value;
             var legacyGeneration = Volatile.Read(ref _generation.LegacyValue);
             var expectedJson = _environment(ServerBindingExpectation.EnvironmentVariable);
             ServerBindingExpectation? expected = null;
@@ -79,8 +85,22 @@ public sealed class ServerSendGate : IDisposable
                 : await _store.PrepareBindingForSendAsync(Endpoint, discovery, expected, ct).ConfigureAwait(false);
             if (transaction is null && snapshot is not null) Interlocked.Increment(ref _generation.LegacyValue);
             return new PreparedServerSend(_store, transaction, Endpoint, discovery, snapshot, expected,
-                () => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _generation.Value) == generation
-                    && (snapshot is not null || Volatile.Read(ref _generation.LegacyValue) == legacyGeneration));
+                DemandCurrent);
+
+            void DemandCurrent(string message)
+            {
+                lock (_generation)
+                {
+                    if (Volatile.Read(ref _disposed) != 0
+                        || snapshot is null && Volatile.Read(ref _generation.LegacyValue) != legacyGeneration)
+                        throw new ServerBindingException(message);
+                    if (_generation.Value != generation)
+                        throw new ServerBindingException(message)
+                        {
+                            IsTransientDiscoveryFailure = _generation.LastNonTransientInvalidation <= generation,
+                        };
+                }
+            }
 
             ServerBindingSnapshot? PrepareBinding(ConfigStore.ProfileSecurityTransaction tx)
             {
@@ -93,7 +113,13 @@ public sealed class ServerSendGate : IDisposable
         }
         catch (Exception ex)
         {
-            Interlocked.Increment(ref _generation.Value);
+            lock (_generation)
+            {
+                _generation.Value++;
+                // A later outage must not hide an earlier non-transient invalidation.
+                if (ex is not ServerBindingException { IsTransientDiscoveryFailure: true })
+                    _generation.LastNonTransientInvalidation = _generation.Value;
+            }
             if (ex is ServerBindingException || ex is OperationCanceledException && ct.IsCancellationRequested) throw;
             if (ex is HttpRequestException or IOException or UnauthorizedAccessException or OperationCanceledException or CliException)
                 throw new ServerBindingException("Current anonymous discovery or durable binding preparation failed; credentials refused.", ex);
@@ -140,14 +166,14 @@ public sealed class PreparedServerSend
     private readonly ConfigStore _store;
     private readonly ConfigStore.ProfileSecurityTransaction? _preparationTransaction;
     private readonly ServerBindingExpectation? _expected;
-    private readonly Func<bool> _isCurrent;
+    private readonly Action<string> _demandCurrent;
     private int _consumed;
     internal PreparedServerSend(ConfigStore store, ConfigStore.ProfileSecurityTransaction? transaction,
         ServerEndpoint endpoint, ServerDiscovery discovery, ServerBindingSnapshot? binding,
-        ServerBindingExpectation? expected, Func<bool> isCurrent)
+        ServerBindingExpectation? expected, Action<string> demandCurrent)
     {
         _store = store; _preparationTransaction = transaction; _expected = expected;
-        Endpoint = endpoint; Discovery = discovery; Binding = binding; _isCurrent = isCurrent;
+        Endpoint = endpoint; Discovery = discovery; Binding = binding; _demandCurrent = demandCurrent;
     }
     /// <summary>Exact selected endpoint, independent of the canonical signing authority.</summary>
     public ServerEndpoint Endpoint { get; }
@@ -187,12 +213,12 @@ public sealed class PreparedServerSend
         Task<T> ConsumeLocked(ConfigStore.ProfileSecurityTransaction tx) => tx.WithSendAsync(_store, async floor =>
         {
             ct.ThrowIfCancellationRequested();
-            if (!_isCurrent()) throw new ServerBindingException("The prepared send is stale.");
+            _demandCurrent("The prepared send is stale.");
             var decision = ServerBindingPolicy.Evaluate(Endpoint, Discovery, floor, _expected);
             if (decision.Binding != Binding?.Binding || Binding is { } snapshot
                 && !floor.Bindings.Any(b => b.TransportOrigin == Endpoint.Origin && b.Binding == snapshot.Binding))
                 throw new ServerBindingException("The prepared send no longer matches the durable floor.");
-            using var authorization = new ServerSendAuthorization(Endpoint, Binding, _isCurrent);
+            using var authorization = new ServerSendAuthorization(Endpoint, Binding, _demandCurrent);
             return await send(authorization).ConfigureAwait(false);
         }, requireEnrollmentTrust);
     }
@@ -202,17 +228,20 @@ public sealed class PreparedServerSend
 public sealed class ServerSendAuthorization : IDisposable
 {
     private readonly ServerEndpoint _endpoint;
-    private readonly Func<bool> _isCurrent;
+    private readonly Action<string> _demandCurrent;
     private int _used;
     private int _disposed;
-    internal ServerSendAuthorization(ServerEndpoint endpoint, ServerBindingSnapshot? binding, Func<bool> isCurrent)
-    { _endpoint = endpoint; Binding = binding; _isCurrent = isCurrent; }
+    internal ServerSendAuthorization(ServerEndpoint endpoint, ServerBindingSnapshot? binding, Action<string> demandCurrent)
+    { _endpoint = endpoint; Binding = binding; _demandCurrent = demandCurrent; }
     internal ServerBindingSnapshot? Binding { get; }
     internal void DemandSigning(Uri destination)
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_endpoint.Contains(destination) || !_isCurrent()
-            || Interlocked.Exchange(ref _used, 1) != 0)
-            throw new ServerBindingException("The send authorization is stale, already signed or outside its destination scope.");
+        const string message = "The send authorization is stale, already signed or outside its destination scope.";
+        if (Volatile.Read(ref _disposed) != 0 || !_endpoint.Contains(destination) || Volatile.Read(ref _used) != 0)
+            throw new ServerBindingException(message);
+        _demandCurrent(message);
+        if (Interlocked.Exchange(ref _used, 1) != 0)
+            throw new ServerBindingException(message);
     }
     /// <inheritdoc />
     public void Dispose() => Interlocked.Exchange(ref _disposed, 1);
