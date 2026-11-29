@@ -82,7 +82,10 @@ public sealed class RunCodeReturnTests
         await Git.RunAsync(repository, ["init", "--quiet", "--initial-branch=main"], ct);
         var checkout = await CommitAsync(repository, "Checkout");
         foreach (var run in new[] { first, second, third })
+        {
             await Git.RunAsync(repository, ["clone", "--quiet", "--no-local", "--", repository, run.WorkTree], ct);
+            await Git.RunAsync(run.WorkTree, ["remote", "set-url", "origin", task.Envelope.Refs[0].Url!], ct);
+        }
 
         var firstHead = await CommitAsync(first.WorkTree, "First step");
         var firstBundle = await AssertReturnAsync(h, first, task, "main", checkout);
