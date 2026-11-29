@@ -230,6 +230,123 @@ public sealed class StepInputsTests
     }
 
     [Theory]
+    [InlineData(null, true, false, true, 1)]
+    [InlineData("reviewer", true, false, true, 1)]
+    [InlineData("reviewer", false, false, true, 0)]
+    [InlineData("reviewer", true, true, true, 0)]
+    [InlineData("reviewer", true, false, false, 0)]
+    public async Task A_device_sign_in_recovers_a_workflow_key_only_when_an_admin_can_replace_it(
+        string? role, bool changedDevice, bool otherHolder, bool admin, int rotations)
+    {
+        const string workspace = "ws_test";
+        const string machine = "mch_test";
+        const string subject = "person_test";
+        var now = DateTimeOffset.UnixEpoch;
+        using var oldDevice = KeyPair.GenerateP256();
+        using var inputs = new InputServer(isolatedTrust: true, devicePem: changedDevice ? null : oldDevice.ExportPem);
+        await using var runner = new RunnerHarness(bundles: inputs.Source);
+        using var api = new HttpClient(inputs.Server, disposeHandler: false) { BaseAddress = new Uri(FakeServer.Url) };
+        using var otherDevice = KeyPair.GenerateP256();
+        using var oldPrivateKey = KeyPair.GenerateP256();
+        var oldDeviceInfo = Device("ek_old", machine, 1, oldDevice);
+        var otherInfo = Device("ek_other", "mch_other", 1, otherDevice);
+        var device = changedDevice ? inputs.DeviceKey with { Version = 2 } : oldDeviceInfo;
+        var scope = role is null ? KeyScope.Workspace : KeyScope.Role;
+        var current = new PublicKeyInfo
+        {
+            KeyId = "ek_v1", Scope = scope, Owner = role, Version = 1, Algorithm = oldPrivateKey.PublicKey.Algorithm,
+            PublicKey = oldPrivateKey.PublicKey.ToBase64(), Fingerprint = oldPrivateKey.PublicKey.Fingerprint, CreatedAt = now,
+            SigningKeyId = oldDeviceInfo.KeyId,
+            Signature = KeySignatures.Sign(workspace, scope, role, oldPrivateKey.PublicKey, oldDevice),
+        };
+        var keyHistory = new List<PublicKeyInfo> { current, device, otherInfo };
+        if (changedDevice) keyHistory.Add(oldDeviceInfo with { RetiredAt = now });
+        var grants = new List<KeyGrant>
+        {
+            GrantCrypto.Create(workspace, current, oldPrivateKey, oldDeviceInfo, oldDeviceInfo, oldDevice, subject, now),
+        };
+        if (otherHolder)
+            grants.Add(GrantCrypto.Create(workspace, current, oldPrivateKey, otherInfo, oldDeviceInfo, oldDevice, subject, now));
+        var publishCount = 0;
+        var config = inputs.Config;
+        var pins = new TrustedWorkspace();
+        KeyTrust.Accept(pins, current, oldDeviceInfo);
+        if (!admin) KeyTrust.AcceptSigner(pins, device);
+        KeyTrust.Save(config, workspace, pins, FakeServer.Url);
+        inputs.Server.On(HttpMethod.Get, "/api/caller", _ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                subjectId = subject, permissions = admin ? new[] { PermissionNames.KeysManage } : [],
+            })),
+        });
+        inputs.Server.On(HttpMethod.Get, "/api/w/ws_test/keys", _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>(keyHistory));
+        inputs.Server.On(HttpMethod.Get, "/api/w/ws_test/keys/rotation", _ => FakeServer.Json<IReadOnlyList<KeyRotationState>>(
+            [new() { Scope = scope, Owner = role, Key = current, Holders = [machine] }]));
+        inputs.Server.On(HttpMethod.Get, "/api/w/ws_test/keys/grants", request => FakeServer.Json<IReadOnlyList<KeyGrant>>(
+            [.. grants.Where(g => request.Uri.Query == "?machineId=" + g.MachineId)]));
+        inputs.Server.On(HttpMethod.Post, "/api/w/ws_test/keys", request =>
+        {
+            var published = MessageBusJson.Deserialize<PublishKeyRequest>(request.BodyText)!;
+            Assert.Equal(scope, published.Scope);
+            Assert.Equal(role, published.Owner);
+            Assert.Equal(device.KeyId, published.SigningKeyId);
+            keyHistory[0] = current with { RetiredAt = now };
+            current = current with
+            {
+                KeyId = "ek_v2", Version = 2, PublicKey = published.PublicKey,
+                Fingerprint = Convert.ToHexStringLower(SHA256.HashData(Convert.FromBase64String(published.PublicKey))),
+                SigningKeyId = published.SigningKeyId, Signature = published.Signature,
+            };
+            Assert.True(KeySignatures.Verify(current, workspace, device));
+            keyHistory.Add(current);
+            publishCount++;
+            return FakeServer.Json(current);
+        });
+        inputs.Server.On(HttpMethod.Post, "/api/w/ws_test/keys/grants", request =>
+        {
+            var grant = MessageBusJson.Deserialize<KeyGrant>(request.BodyText)!;
+            Assert.Equal(device.KeyId, GrantCrypto.SealedToKeyId(grant));
+            grants.Add(grant);
+            return new(HttpStatusCode.Created);
+        });
+
+        using var sender = new MachineKeys(api, workspace, machine, config, TextWriter.Null, runner.Time,
+            changedDevice ? inputs.DevicePem : oldDevice.ExportPem);
+        var target = role is null ? null : new RoleTarget { Role = role };
+        var recipient = await sender.RecipientAsync(target, Ct);
+        Assert.Equal(1 + rotations, recipient.Version);
+        Assert.Equal(recipient.KeyId, (await sender.RecipientAsync(target, Ct)).KeyId);
+        Assert.Equal(rotations, publishCount);
+
+        var delivery = runner.Task("dlv_rekey") with { StepContext = Context(new Input("code", "result")) };
+        inputs.Reply(delivery, "code", "Code summary", "Details", [], recipient: recipient);
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var settle = await runner.Service.SettledAsync(delivery.DeliveryId);
+        await runner.Engine.StopAsync();
+
+        if (changedDevice && rotations == 0)
+        {
+            Assert.Equal(SettleStatus.Failed, settle.Result.Status);
+            Assert.Equal("unreadable", settle.Result.FailureCategory);
+            Assert.Contains("Ask a workspace admin to run mbus keys rotate <workspace|role> on their computer.", settle.Result.Error);
+            if (!admin) Assert.Contains("Admin computer mch_test now shows a different key", settle.Result.Error);
+        }
+        else
+        {
+            Assert.True(settle.Result.Status == SettleStatus.Succeeded, settle.Result.Error);
+            Assert.Equal("Code summary", await File.ReadAllTextAsync(
+                Path.Combine(runner.WorkTreeOf(delivery.DeliveryId), ".mbus", "inputs", "code", "summary.txt"), Ct));
+        }
+
+        PublicKeyInfo Device(string id, string owner, int version, KeyPair pair) => new()
+        {
+            KeyId = id, Scope = KeyScope.Machine, Owner = owner, Version = version, Algorithm = pair.PublicKey.Algorithm,
+            PublicKey = pair.PublicKey.ToBase64(), Fingerprint = pair.PublicKey.Fingerprint, CreatedAt = now,
+        };
+    }
+
+    [Theory]
     [InlineData("body-key")]
     [InlineData("attachment-key")]
     [InlineData("missing-result")]
@@ -255,6 +372,7 @@ public sealed class StepInputsTests
         Assert.Equal(SettleStatus.Failed, settle.Result.Status);
         Assert.Equal("unreadable", settle.Result.FailureCategory);
         Assert.Contains("design", settle.Result.Error);
+        Assert.Equal(fault is "body-key" or "attachment-key", settle.Result.Error!.Contains("mbus keys rotate", StringComparison.Ordinal));
         Assert.Null(settle.Result.ExitCode);
         Assert.False(sandbox.ProcessStarted);
         Assert.False(File.Exists(Path.Combine(runner.WorkTreeOf(delivery.DeliveryId), "fake-agent.txt")));
@@ -305,18 +423,24 @@ public sealed class StepInputsTests
         private readonly KeyPair _missingKey = KeyPair.GenerateP256();
         private readonly HttpClient _api;
         private readonly MachineBundles _bundles;
+        private readonly bool _isolatedTrust;
         public FakeServer Server { get; } = new();
         public IBundleSource Source { get; }
+        public string Config { get; }
+        public PublicKeyInfo DeviceKey => Key();
+        public string DevicePem() => _key.ExportPem();
 
-        public InputServer()
+        public InputServer(bool isolatedTrust = false, Func<string?>? devicePem = null)
         {
+            _isolatedTrust = isolatedTrust;
+            Config = isolatedTrust ? Directory.CreateTempSubdirectory("mbus-step-keys-").FullName : Path.GetTempPath();
             Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(FakeServer.ConfiguredServerInfo with { Capabilities = [WorkflowCapabilities.Workflows] }));
             Server.On(HttpMethod.Get, "/api/caller", _ => new(HttpStatusCode.OK) { Content = new StringContent("{\"subjectId\":\"fixture\",\"permissions\":[]}") });
             Server.On(HttpMethod.Get, "/api/w/ws_test/keys", _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([Key()]));
             Server.On(HttpMethod.Get, "/api/w/ws_test/keys/grants", _ => FakeServer.Json<IReadOnlyList<KeyGrant>>([]));
             _api = new HttpClient(Server, disposeHandler: false) { BaseAddress = new Uri(FakeServer.Url) };
-            // No grants are written in this fixture; the existing machine-key loader holds the recipient key.
-            _bundles = new MachineBundles(_api, Server.Links, "ws_test", "mch_test", Path.GetTempPath(), TextWriter.Null, machineKeyPem: _key.ExportPem);
+            _bundles = new MachineBundles(_api, Server.Links, "ws_test", "mch_test", Config, TextWriter.Null,
+                machineKeyPem: devicePem ?? DevicePem);
             Source = new MachineBundleSource(_bundles);
         }
 
@@ -331,9 +455,9 @@ public sealed class StepInputsTests
         }
 
         public void Reply(TaskDelivery delivery, string step, string summary, string details, IReadOnlyList<AttachmentRef> attachments,
-            IReadOnlyList<Ref>? refs = null, bool stored = false, bool missingKey = false, bool corrupt = false)
+            IReadOnlyList<Ref>? refs = null, bool stored = false, bool missingKey = false, bool corrupt = false, PublicKeyInfo? recipient = null)
         {
-            var sealedBody = BodyCrypto.Seal(new MessageBody { Summary = summary, Details = details }, Key(missingKey)).ToSealedBody();
+            var sealedBody = BodyCrypto.Seal(new MessageBody { Summary = summary, Details = details }, recipient ?? Key(missingKey)).ToSealedBody();
             var reply = delivery.Envelope with
             {
                 Id = "msg_" + step, ThreadId = "thr_" + step, Type = "task.implement.reply",
@@ -376,6 +500,11 @@ public sealed class StepInputsTests
             Server.Dispose();
             _key.Dispose();
             _missingKey.Dispose();
+            if (_isolatedTrust)
+            {
+                File.Delete(Path.Combine(Config, KeyTrust.FileName));
+                Directory.Delete(Config);
+            }
         }
     }
 }
