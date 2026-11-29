@@ -1293,7 +1293,7 @@ context the runner does not create the folder, set the variable, or upload files
 
 ### Workflow and job CLI calls
 
-`mbus job start|list|show|stop|retry|open` and `mbus workflow list|show|export|import|check`
+`mbus job start|list|show|stop|retry|open` and `mbus workflow create|publish|list|show|export|import|check`
 use the authenticated HTTP client, with the configured server's API base path
 preserved. Before workflow requests the client checks `TargetCapabilities` for
 `workflows`. A missing capability or a 404 from the existing workflow and job
@@ -1312,6 +1312,18 @@ Routes below are relative to `/api/w/{workspaceId}/`:
   also returns optional `draft` and `published` paths. Settings include
   `startsWhen`, `runsOn`, optional `spendingLimitUsd`, `loopLimit`, `whoCanStart`,
   `asks` and `keepExhibitsLocked`. Paths have `schema`, `steps` and `arrows`.
+- `GET workflow-templates` returns a plain array of templates with `id` and `name`.
+  The CLI resolves `workflow create --template` by id first, then name, without regard
+  to case. `POST workflows` accepts `{name, templateId?, factoryId?}` and returns the
+  created draft workflow. `--factory` resolves a factory name or id through `GET factories`.
+  `POST workflows/{id}/publish` publishes the draft; the CLI resolves the workflow by
+  name or id through `GET workflows` and sends no request body. Both commands return
+  the service response with `--json`. Creation returns 409 for a taken name; publishing
+  can return 400 or 409 with `problems` and/or an error message, which the CLI reports.
+  Template listing, creation and publishing accept personal machines; shared runners
+  remain refused, and writes require the factory's workflow editor permission.
+  A 403 without an error message reports "This server doesn't let a machine create
+  or publish workflows yet; use the dashboard." Explicit permission errors are preserved.
 - `GET workflows/{id}/export[?version=<n>|draft]` returns UTF-8 YAML
   (`application/yaml`) with an attachment filename and a `messagebusWorkflow: 1`
   marker. Without a version, it returns the published version, or the draft
@@ -1324,7 +1336,13 @@ Routes below are relative to `/api/w/{workspaceId}/`:
   id selects the draft to replace, and an archived target returns 409.
   A successful import returns `{workflow, problems}` and saves the draft even
   when it has validation problems.
-- `POST workflows/check` accepts a path directly and returns `{ok, problems}`.
+- `POST workflows/check` accepts a JSON path directly, or `{content}` containing
+  UTF-8 workflow YAML or repository Markdown, and returns `{ok, problems}` without
+  saving a draft. Personal machines are allowed; workspace read permission is required.
+  The CLI detects a JSON object by content and sends it directly, preserving the
+  existing path contract; other content is sent as text. Files are limited to 64 KiB.
+  A 400 or 404 for a text check reports "This server can only check JSON workflow
+  paths; update the server or check a JSON path file."
   Problems have `kind`, `message`, optional `stepId` and optional `severity`;
   missing severity means error. The CLI prints errors before warnings and exits
   successfully only when there are no errors.
