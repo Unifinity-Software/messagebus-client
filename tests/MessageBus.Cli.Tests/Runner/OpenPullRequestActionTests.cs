@@ -16,6 +16,27 @@ public sealed class OpenPullRequestActionTests
     private const string Pull = """{"number":42,"html_url":"https://github.com/example/repo/pull/42","node_id":"PR_example"}""";
 
     [Theory]
+    [InlineData(null, "HOW-TESTED: ran X, passed\r\n- ran Y\r\nOther output: ignored\r\n**Docs impact:** none (internal)",
+        "Docs Impact: ignored", "ran X, passed\n- ran Y", "none (internal)")]
+    [InlineData(null, "## **How tested**\n\nFirst paragraph.\n\nSecond paragraph.\n## Docs-impact\nNone\n## Notes\nIgnored",
+        "", "First paragraph.\n\nSecond paragraph.", "None")]
+    [InlineData("""
+        {"outputs":{"How tested":" from outputs ","docs-impact":false},"docs impact":" from data "}
+        """, "**How-tested**: from details\nDocs impact: from details", "", "from outputs", "from data")]
+    [InlineData("""{"how-tested":" ", "docs-impact":null}""",
+        "````md\n```\nHow tested: ignored\n````\nDocs impact:   \n~~~\n## How tested\nIgnored\n~~~",
+        "How tested: from summary\nDocs impact: from summary", "from summary", "from summary")]
+    [InlineData(null, "Unrelated prose mentions how-tested: ignored.", "## Docs impact\n  ", null, null)]
+    public void Reads_reported_values_from_the_reply(string? data, string details, string summary,
+        string? howTested, string? docsImpact)
+    {
+        using var document = data is null ? null : JsonDocument.Parse(data);
+        var report = PullRequestReport.Read(new MessageBody { Summary = summary, Details = details, Data = document?.RootElement });
+
+        Assert.Equal(new PullRequestReport(howTested, docsImpact), report);
+    }
+
+    [Theory]
     [InlineData(false, true)]
     [InlineData(false, true, "Pull request is in CLEAN status.")]
     [InlineData(false, true, "Pull request is in CLEAN status.", HttpStatusCode.MethodNotAllowed)]
@@ -241,8 +262,10 @@ public sealed class OpenPullRequestActionTests
     [InlineData("ado.workitem", "acme/project/repo", "https://dev.azure.com/acme/project/_workitems/edit/17",
         "Work item: https://dev.azure.com/acme/project/_workitems/edit/17")]
     [InlineData(null, null, null, null)]
+    [InlineData(null, null, null, null, false, true)]
+    [InlineData(null, null, null, null, true, true)]
     public async Task Description_keeps_the_work_item_and_reported_metadata(string? kind, string? repo, string? url,
-        string? workItem, bool withReports = false)
+        string? workItem, bool withReports = false, bool withReply = false)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
@@ -256,7 +279,7 @@ public sealed class OpenPullRequestActionTests
                 {
                     OpenPullRequest = context.Delivery.RunnerAction!.OpenPullRequest! with
                     {
-                        DocsImpact = withReports ? "none (internal refactor)" : null,
+                        DocsImpact = withReports && !withReply ? "none (internal refactor)" : null,
                         HowTested = withReports ? "Unit tests passed." + new string('x', 1500) : null,
                     },
                 },
@@ -270,6 +293,23 @@ public sealed class OpenPullRequestActionTests
         };
         var remote = Path.Combine(directory.Path, "remote.git");
         await PreparePushAsync(context, remote, new string('x', 4500));
+        if (withReply)
+        {
+            using var inputs = new StepInputsTests.InputServer();
+            using var workspace = RunWorkspace.Create(directory.Path, "dlv_report", 1, context.WorkDirectory);
+            var ct = TestContext.Current.CancellationToken;
+            var bundlePath = Path.Combine(directory.Path, "code.bundle");
+            await GitAsync(context.WorkDirectory, "bundle", "create", bundlePath, "topic/reviewed");
+            var attachment = await inputs.AttachmentAsync("att_code", "code.bundle",
+                await File.ReadAllBytesAsync(bundlePath, ct), AttachmentFormat.GitBundle, "topic/reviewed");
+            inputs.Reply(context.Delivery, "implement", "Implemented due dates.",
+                "how-tested: ran X, passed\ndocs-impact: none (internal)", [attachment]);
+            inputs.Reply(context.Delivery, "review", "Reviewed the change.",
+                "how-tested: review only\ndocs-impact: review only", []);
+            var prepared = await StepInputs.PrepareAsync(context.Delivery, workspace, inputs.Source,
+                command => command, launch => launch, TestContext.Current.CancellationToken);
+            context = context with { BranchReport = prepared.BranchReport, InputBranches = prepared.InputBranches };
+        }
         var api = new FakeGitHub(false);
         using var http = new HttpClient(api);
 
@@ -278,10 +318,13 @@ public sealed class OpenPullRequestActionTests
 
         Assert.Equal(SettleStatus.Succeeded, result.Status);
         Assert.Equal(4000, api.Description.Length);
-        var docsLine = withReports ? "Docs impact: none (internal refactor)" : "Docs impact: not reported";
+        var docsLine = withReply ? "Docs impact: none (internal)"
+            : withReports ? "Docs impact: none (internal refactor)" : "Docs impact: not reported";
         Assert.EndsWith(workItem is null ? docsLine : workItem + "\n\n" + docsLine, api.Description);
         if (withReports)
             Assert.Contains("## How tested\n\nUnit tests passed." + new string('x', 981) + "…", api.Description);
+        else if (withReply)
+            Assert.Contains("## How tested\n\nran X, passed", api.Description);
         else
             Assert.DoesNotContain("## How tested", api.Description);
         if (workItem is null)
@@ -514,7 +557,7 @@ public sealed class OpenPullRequestActionTests
                     AllowedOutcomes = ["opened", "failed"],
                     Inputs =
                     [
-                        new StepInput { FromStep = "implement", What = "branch", ThreadId = "thr_code" },
+                        new StepInput { FromStep = "implement", What = "branch", ThreadId = "thr_implement" },
                         new StepInput { FromStep = "review", What = "result", ThreadId = "thr_review" },
                     ],
                 },

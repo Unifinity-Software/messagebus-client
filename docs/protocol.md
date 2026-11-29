@@ -1196,6 +1196,8 @@ If the service does not advertise `workflows`, the inventory omits all
   reported documentation impact and test summary. New pull request descriptions
   include a **How tested** section when `howTested` is nonblank and end with a
   `Docs impact: <value>` line, using `not reported` when `docsImpact` is absent or blank.
+  For each field the service omits, the runner looks for the corresponding
+  `how-tested` or `docs-impact` value in the decrypted branch step reply.
   Both fields are scanned for secrets and limited to fit the description.
   For Azure DevOps Services the task names it with an `ado.workitem` ref whose
   `repo` is `org/project/repo`. The runner uses the existing push credential
