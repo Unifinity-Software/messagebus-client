@@ -24,6 +24,38 @@ namespace MessageBus.Cli.Tests.Runner;
 public sealed class RunnerTaskTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_diagnostician_starts_only_with_an_existing_work_folder(bool blockCreation)
+    {
+        await using var h = new RunnerHarness();
+        const string id = "dlv_diagnosis";
+        var setup = OperatingSystem.IsWindows() ? "cd .. && rd work" : "cd .. && rmdir work";
+        if (blockCreation)
+            setup += OperatingSystem.IsWindows() ? " && echo blocked>work" : " && touch work";
+        var task = h.Task(id, environment: new RunEnvironment { Checkout = CheckoutMode.Empty, SetupCommand = setup });
+        task = task with
+        {
+            Role = "diagnostician",
+            Envelope = task.Envelope with { Target = new RoleTarget { Role = "diagnostician" } },
+        };
+
+        Assert.True((await h.DeliverAsync(task)).Accepted);
+        var result = (await h.Service.SettledAsync(id)).Result;
+
+        if (blockCreation)
+        {
+            Assert.Equal(SettleStatus.Failed, result.Status);
+            Assert.Contains("Couldn't create the task's working directory", result.Error);
+        }
+        else
+        {
+            Assert.Equal(SettleStatus.Succeeded, result.Status);
+            Assert.True(File.Exists(Path.Combine(h.WorkTreeOf(id), "fake-agent-args.txt")));
+        }
+    }
+
+    [Theory]
     [InlineData(false, false, null, false)]
     [InlineData(false, false, "ignored", false)]
     [InlineData(true, false, "changes-needed", false)]
