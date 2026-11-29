@@ -495,6 +495,7 @@ public sealed class AgentLaunchTests : IDisposable
         Assert.Contains("mcp(github/*)", devDeny);
         Assert.DoesNotContain("mcp(context7/*)", devDeny);
         Assert.Contains("command(*)", devAllow);
+        Assert.Contains($"read_file({devCtx.WorkingDirectory})", devAllow);
         Assert.Contains("read_url(api.github.com)", devAllow);
         Assert.Contains("command(gh pr merge)", devDeny);
         Assert.Contains("command(git push)", devDeny);

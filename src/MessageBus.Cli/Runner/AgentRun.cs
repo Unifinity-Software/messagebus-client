@@ -828,10 +828,6 @@ internal sealed class AgentRun
         {
             return Result(f.Status, f.Error) with { FailureCategory = "not-started" };
         }
-        if (claimed is null && answerExpected && outcome?.UnsettledRetryError is { } retryError)
-        {
-            return Result(SettleStatus.Abandoned, retryError);
-        }
         // Never raw output: the agent's own words when it settled (its error, else its summary for a failure), else one
         // readable line from the CLI (its error, else the agent's last message, else the last lines that aren't JSON events).
         // The agent's own words keep their lines and length (within reason); text taken from the CLI becomes one short line.
@@ -862,8 +858,9 @@ internal sealed class AgentRun
             var kept = workTree is null ? "" : $" Its work is kept on this machine in {workTree} for 24 hours.";
             if (AgentsOwn(refusal) is { } refused)
                 return Result(SettleStatus.Failed, $"{ResultNotReceived}: the agent's answer was refused: {refused}{kept}");
-            return Result(SettleStatus.Failed,
-                $"{ResultNotReceived}: the agent exited without its mbus settle call reaching the runner, so its answer and any code it sent back are missing.{kept}");
+            var detail = outcome?.UnsettledDiagnostic
+                ?? "the agent exited without its mbus settle call reaching the runner, so its answer and any code it sent back are missing.";
+            return Result(SettleStatus.Failed, $"{ResultNotReceived}: {detail}{kept}");
         }
         var status = claimed.Status;
         return Result(status, status == SettleStatus.Succeeded ? null : errorText);

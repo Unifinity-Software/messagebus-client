@@ -277,19 +277,33 @@ public sealed class AgentOutputParserTests
     [InlineData("""["command"]""")]
     [InlineData("\"command\"")]
     [InlineData("""[{"action":"command","target":"some private command\nargument"}]""")]
-    public void Antigravity_denial_requeues_only_when_the_agent_did_not_settle(string deniedActions)
+    public void Antigravity_denial_explains_why_the_agent_did_not_settle(string deniedActions)
     {
         var parser = new AntigravityOutputParser();
         parser.Observe($$"""{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":{{deniedActions}} } }""");
         var outcome = parser.Complete();
 
-        var retry = AgentRun.Compose(StopReason.None, null, null, 0, outcome, null, [], TimeSpan.Zero);
-        Assert.Equal(SettleStatus.Abandoned, retry.Status);
-        Assert.Equal("Antigravity CLI stopped after a denied command: command", retry.Error);
+        var failed = AgentRun.Compose(StopReason.None, null, null, 0, outcome, null, [], TimeSpan.Zero, workTree: "work");
+        Assert.Equal(SettleStatus.Failed, failed.Status);
+        Assert.Null(failed.FailureCategory);
+        Assert.Equal("Agent result not received: Antigravity CLI had a shell command blocked (this role can't run it) and ended without settling. Its work is kept on this machine in work for 24 hours.", failed.Error);
 
         var settle = new SettleInput { ThreadId = "thr_review", Result = new SettleResult { Status = SettleStatus.Succeeded } };
         var completed = AgentRun.Compose(StopReason.None, null, null, 0, outcome, settle, [], TimeSpan.Zero);
         Assert.Equal(SettleStatus.Succeeded, completed.Status);
         Assert.Null(completed.Error);
+    }
+
+    [Fact]
+    public void Antigravity_denial_does_not_override_a_settle_refusal()
+    {
+        var parser = new AntigravityOutputParser();
+        parser.Observe("""{"event":"result","result":{"status":"SUCCESS","denied_actions":["command"]}}""");
+
+        var result = AgentRun.Compose(StopReason.None, null, null, 0, parser.Complete(), null, [], TimeSpan.Zero,
+            refusal: "The delivery is no longer held.");
+
+        Assert.Equal(SettleStatus.Failed, result.Status);
+        Assert.Equal("Agent result not received: the agent's answer was refused: The delivery is no longer held.", result.Error);
     }
 }
