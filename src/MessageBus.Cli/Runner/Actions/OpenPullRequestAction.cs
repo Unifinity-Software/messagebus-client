@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Messaging;
@@ -78,7 +79,9 @@ internal sealed class OpenPullRequestAction(
                 || !await RunnerGit.IsValidRefAsync(baseRef, cancellationToken).ConfigureAwait(false))
                 return Failed("Invalid source or destination branch.");
 
-            var description = await DescriptionAsync(context, inputSteps, cancellationToken).ConfigureAwait(false);
+            var repositoryName = github ? parts[0] + "/" + parts[1] : string.Join("/", parts[0], parts[1], parts[3]);
+            var description = await DescriptionAsync(context, inputSteps, branch, repositoryName, github, cancellationToken)
+                .ConfigureAwait(false);
             operation = "Request repository credential";
             var credential = await credentials.IssueAsync(new RepoCredentialRequest
             {
@@ -156,6 +159,10 @@ internal sealed class OpenPullRequestAction(
             }
 
             return Opened(reference);
+        }
+        catch (RunnerGit.CredentialInOutputException)
+        {
+            return Failed("The branch's commit messages, change summary or evidence appear to contain a credential; remove it and run the step again.");
         }
         catch (Exception ex) when (IsOperationFailure(ex, cancellationToken))
         {
@@ -283,48 +290,53 @@ internal sealed class OpenPullRequestAction(
         return json.RootElement.Clone();
     }
 
-    private static async Task<string> DescriptionAsync(RunnerActionContext context, string[] steps, CancellationToken ct)
+    private static async Task<string> DescriptionAsync(RunnerActionContext context, string[] steps, string branch,
+        string repositoryName, bool github, CancellationToken ct)
     {
         var parameters = context.Delivery.RunnerAction!.OpenPullRequest!;
-        var branch = context.InputBranches.GetValueOrDefault(parameters.BranchFrom)
-            ?? await ReadInputAsync(context, parameters.BranchFrom, "branch.txt", ct).ConfigureAwait(false);
-        var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, parameters.Base, branch!.Trim(), ct)
+        var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, parameters.Base, branch, ct)
             .ConfigureAwait(false);
         var evidence = new StringBuilder();
         foreach (var step in steps)
         {
             var exhibits = await ReadInputAsync(context, step, "exhibits.json", ct).ConfigureAwait(false);
             if (exhibits is null) continue;
+            if (SecretScanner.Scan(exhibits).Count > 0) throw new RunnerGit.CredentialInOutputException();
             using var json = JsonDocument.Parse(exhibits);
             foreach (var entry in json.RootElement.EnumerateArray())
             {
                 var exhibit = MessageBusJson.Deserialize<ExhibitRef>(entry.GetRawText())!;
-                if (evidence.Length >= 1000) break;
+                if (SecretScanner.Scan(exhibit.Name).Count > 0 || SecretScanner.Scan(exhibit.Caption).Count > 0)
+                    throw new RunnerGit.CredentialInOutputException();
+                if (evidence.Length >= 1000) continue;
                 evidence.Append("- ").Append(LimitText(exhibit.Name.ReplaceLineEndings(" "), 200));
                 if (!string.IsNullOrWhiteSpace(exhibit.Caption))
                     evidence.Append(" — ").Append(LimitText(exhibit.Caption.ReplaceLineEndings(" "), 500));
-                evidence.AppendLine();
+                evidence.Append('\n');
             }
         }
 
         // StepContext supplies pointers, not commands or outcomes. Prepared inputs contain only
-        // free-text reports and exhibits; neither is a reliable record that a test passed.
-        var tail = new StringBuilder().AppendLine().AppendLine().AppendLine("## How it was tested")
-            .AppendLine().Append("No test step ran in this workflow.");
+        // free-text reports and exhibits; neither is a reliable record of testing. Omit that section.
+        var tail = new StringBuilder();
         if (evidence.Length > 0)
-            tail.AppendLine().AppendLine().AppendLine("## Evidence").AppendLine().Append(evidence.ToString().TrimEnd());
-        if (WorkItemLine(context) is { } workItem)
-            tail.AppendLine().AppendLine().Append(workItem);
+            tail.Append("\n\n## Evidence\n\n").Append(evidence.ToString().TrimEnd());
+        if (WorkItemLine(context, repositoryName, github) is { } workItem)
+            tail.Append("\n\n").Append(workItem);
 
         var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
-        var ending = Environment.NewLine + Environment.NewLine + size + tail;
+        var ending = "\n\n" + size.ReplaceLineEndings("\n") + tail;
         const string heading = "## What changed and why\n\n";
         var commits = changes is null ? "Commit history unavailable (base or head history is missing)."
             : string.IsNullOrWhiteSpace(changes.Value.Commits) ? "No commits since the base branch." : changes.Value.Commits;
-        // Reserve space for testing, evidence and the closing reference, including for Azure DevOps.
+        commits = string.Join('\n', commits.ReplaceLineEndings("\n").Split('\n').Where(line =>
+            !line.TrimStart().StartsWith("Co-Authored-By:", StringComparison.OrdinalIgnoreCase)
+            && !line.TrimStart().StartsWith("Signed-off-by:", StringComparison.OrdinalIgnoreCase)));
+        commits = Regex.Replace(commits, @"@[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)?", "`$0`");
+        // Reserve space for evidence and the closing reference, including for Azure DevOps.
         var description = heading + LimitText(commits, 4000 - heading.Length - ending.Length) + ending;
         if (SecretScanner.Scan(description).Count > 0)
-            throw new InvalidOperationException("Pull request descriptions must not contain credentials.");
+            throw new RunnerGit.CredentialInOutputException();
         return description;
     }
 
@@ -336,10 +348,9 @@ internal sealed class OpenPullRequestAction(
         return text[..end] + "…";
     }
 
-    private static string? WorkItemLine(RunnerActionContext context)
+    private static string? WorkItemLine(RunnerActionContext context, string repositoryName, bool github)
     {
         var references = context.Delivery.Envelope.Refs;
-        var repository = references.Select(RunWorkspace.RepositoryUrl).FirstOrDefault(url => url is not null);
         foreach (var reference in references)
         {
             var url = Uri.TryCreate(reference.Url, UriKind.Absolute, out var parsed)
@@ -355,11 +366,10 @@ internal sealed class OpenPullRequestAction(
                 if (number <= 0 || repo is null || repo.Length > 200 || repo.Split('/') is not [var user, var project]
                     || user.Length == 0 || project.Length == 0
                     || !repo.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')) continue;
-                var sameRepo = Uri.TryCreate(repository, UriKind.Absolute, out var target) && target.Host == "github.com"
-                    && string.Equals(target.AbsolutePath.Trim('/'), repo, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(repository, "https://github.com/" + repo + ".git", StringComparison.OrdinalIgnoreCase);
-                return "Fixes " + (sameRepo ? "#" : repo + "#")
-                    + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var issueNumber = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (!github) return "Work item: https://github.com/" + repo + "/issues/" + issueNumber;
+                return "Fixes " + (string.Equals(repositoryName, repo, StringComparison.OrdinalIgnoreCase) ? "#" : repo + "#")
+                    + issueNumber;
             }
             if (reference.Kind == RefKinds.AdoWorkItem)
             {

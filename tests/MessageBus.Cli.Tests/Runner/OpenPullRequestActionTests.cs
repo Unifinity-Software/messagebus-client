@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using MessageBus.Cli.Agents;
+using MessageBus.Cli.Runner;
 using MessageBus.Cli.Runner.Actions;
 using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Messaging;
@@ -60,7 +61,9 @@ public sealed class OpenPullRequestActionTests
             Assert.Contains("- Reviewed work", api.Description);
             Assert.Contains("Support due dates in the editor.", api.Description);
             Assert.Contains("1 file changed", api.Description);
-            Assert.Contains("No test step ran in this workflow.", api.Description);
+            Assert.DoesNotContain("How it was tested", api.Description);
+            Assert.DoesNotContain("No test step ran", api.Description);
+            Assert.DoesNotContain('\r', api.Description);
             Assert.Contains("## Evidence", api.Description);
             Assert.Contains("- preview.png — Due date editor", api.Description);
             Assert.EndsWith("Fixes #17", api.Description);
@@ -69,6 +72,113 @@ public sealed class OpenPullRequestActionTests
             Assert.DoesNotContain("Implemented due dates.", api.Description);
             Assert.DoesNotContain("Tests reviewed.", api.Description);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Credential_in_commit_body_fails_before_credentials_push_or_post(bool beyondCaptureCap)
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        var token = "ghp_" + new string('a', 36);
+        await PreparePushAsync(context, remote, new string('x', beyondCaptureCap ? 34000 : 4500) + "\n" + token);
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+        var credentials = new Credentials();
+
+        var result = await new OpenPullRequestAction(credentials, http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Failed, result.Status);
+        Assert.Equal("The branch's commit messages, change summary or evidence appear to contain a credential; remove it and run the step again.", result.Summary);
+        Assert.Equal(result.Summary, result.Error);
+        Assert.Null(credentials.Request);
+        Assert.Empty(api.Methods);
+        Assert.Empty(await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
+        Assert.DoesNotContain(token, result.Summary);
+        Assert.DoesNotContain(token, log.ToString());
+    }
+
+    [Fact]
+    public async Task Description_preserves_unicode_and_removes_trailers_and_notification_mentions()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote,
+            "Réglage 🚀 requested by @example and @example/team.\n\nCo-Authored-By: Example <dev@example.test>\nSigned-off-by: Example <dev@example.test>");
+        await GitAsync(context.WorkDirectory, "config", "i18n.logOutputEncoding", "ISO-8859-1");
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+
+        var result = await new OpenPullRequestAction(new Credentials(), http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.Contains("Réglage 🚀 requested by `@example` and `@example/team`.", api.Description);
+        Assert.DoesNotContain("Co-Authored-By:", api.Description);
+        Assert.DoesNotContain("Signed-off-by:", api.Description);
+        Assert.DoesNotContain('\r', api.Description);
+    }
+
+    [Fact]
+    public async Task Git_capture_keeps_surrogate_pairs_intact_at_the_cap()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false);
+        await PreparePushAsync(context, Path.Combine(directory.Path, "remote.git"),
+            new string('x', 32768 - "- Reviewed work\n".Length - 1) + "🚀more text");
+
+        var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, "main", "topic/reviewed",
+            TestContext.Current.CancellationToken);
+
+        Assert.NotNull(changes);
+        Assert.Equal(32767, changes.Value.Commits.Length);
+        Assert.EndsWith("x", changes.Value.Commits);
+    }
+
+    [Fact]
+    public async Task Credential_in_exhibit_text_is_checked_before_shortening()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote);
+        var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(input, "exhibits.json"),
+            $$"""[{"name":"preview.png","caption":"{{new string('x', 1000)}} ghp_{{new string('a', 36)}}","mediaType":"image/png","size":12}]""",
+            TestContext.Current.CancellationToken);
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+        var credentials = new Credentials();
+
+        var result = await new OpenPullRequestAction(credentials, http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Failed, result.Status);
+        Assert.Contains("appear to contain a credential", result.Summary!);
+        Assert.Null(credentials.Request);
+        Assert.Empty(api.Methods);
+        Assert.Empty(await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
     }
 
     [Theory]
@@ -156,6 +266,17 @@ public sealed class OpenPullRequestActionTests
         {
             InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
         };
+        context = context with
+        {
+            Delivery = context.Delivery with
+            {
+                Envelope = context.Delivery.Envelope with
+                {
+                    Refs = [.. context.Delivery.Envelope.Refs,
+                        new Ref { Kind = "github.issue", Repo = "example/repo", Number = 17 }],
+                },
+            },
+        };
         var remote = Path.Combine(directory.Path, "remote.git");
         await PreparePushAsync(context, remote, new string('x', 4000));
         var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
@@ -198,7 +319,11 @@ public sealed class OpenPullRequestActionTests
                 var description = body.GetProperty("description").GetString()!;
                 Assert.Equal(4000, description.Length);
                 Assert.Contains("- Reviewed work", description);
-                Assert.Contains("No test step ran in this workflow.", description);
+                Assert.DoesNotContain("How it was tested", description);
+                Assert.DoesNotContain("No test step ran", description);
+                Assert.DoesNotContain('\r', description);
+                Assert.DoesNotContain("Fixes ", description);
+                Assert.EndsWith("Work item: https://github.com/example/repo/issues/17", description);
                 Assert.DoesNotContain(summary, description);
                 return scenario == "conflict" ? new(HttpStatusCode.Conflict)
                     : new(HttpStatusCode.Created) { Content = new StringContent(azurePull) };
@@ -249,9 +374,11 @@ public sealed class OpenPullRequestActionTests
         await GitAsync(context.WorkDirectory, "switch", "-c", "topic/reviewed");
         await File.WriteAllTextAsync(Path.Combine(context.WorkDirectory, "due-dates.txt"), "Due dates", TestContext.Current.CancellationToken);
         await GitAsync(context.WorkDirectory, "add", "due-dates.txt");
+        var messageFile = Path.Combine(context.RunDirectory, "commit-message.txt");
+        await File.WriteAllTextAsync(messageFile, "Reviewed work\n\n" + commitBody, TestContext.Current.CancellationToken);
         await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
             "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
-            "commit", "-m", "Reviewed work", "-m", commitBody);
+            "commit", "-F", messageFile);
         await GitAsync(context.WorkDirectory, "switch", "-c", "unrelated");
         await GitAsync(context.RunDirectory, "init", "--bare", remote);
     }
