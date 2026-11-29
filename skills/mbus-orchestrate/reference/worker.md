@@ -10,8 +10,9 @@ A workflow's `orchestrate` agent step runs a coordinator on a fleet machine. Its
 (pointers to earlier results and branches). Read the task once with `inbox`, fetch its code and
 the supplied inputs, and keep its delivery alive with `progress` while coordinating.
 
-Plan as the skill's **Plan for parallel work first** says and post the plan as your first
-`progress` message. Then use its **Orchestrate it here** procedure to send tasks to roles, inspect
+Plan as the skill's **Plan for parallel work first** section says, including **In a workflow's
+Orchestrate step** (judge the scope, combine the pieces, return one branch), and post the plan as
+your first `progress` message. Then use its **Orchestrate it here** procedure to send tasks to roles, inspect
 replies, integrate returned branches and verify the result. Work inside the supplied job and its runner
 scope: use the assigned `projectId` for sends. Skip workflow selection, `start_job`, creating or
 claiming another job, and `complete_job`/`complete_project`; this delivery completes one step,

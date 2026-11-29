@@ -40,19 +40,44 @@ the next is slower than doing the work itself.
    are done, not when its whole wave is.
 5. **Each brief names the files the task owns** and tells the worker to change no others (and to
    say so in its summary if it must). Two tasks never own the same file.
-6. **Verify in parallel.** Check returned bundles side by side, one worktree each, not one branch
-   after another. Resolve a conflict several branches share (fixtures, snapshots) once, in one
-   change the others rebase on. If the user's or the repository's rules have you ship pull
-   requests, rebase each branch, push it and open its pull request as soon as it passes, and merge
-   by those rules (with a merge queue, queue it then). Never hold a verified branch back to ship
-   branches in order.
+6. **Verification is fleet work too.** Send each returned branch's checks (rebase, typecheck,
+   affected or full test suites, browser specs, and fixing failures inside that branch's files) as
+   a `task.test` to `role:tester`, all in parallel, and integrate only what comes back green.
+   Resolve a conflict several branches share (fixtures, snapshots) once, in one change the others
+   rebase on. Your own work is planning, briefing, integrating, queueing and reporting. If the
+   user's or the repository's rules have you ship pull requests, rebase each branch, push it and
+   open its pull request as soon as it passes, and merge by those rules (with a merge queue, queue
+   it then). Never hold a verified branch back to ship branches in order.
 7. **Check utilisation every time you wait.** If a task is ready to start (everything it waits for
    is done) and its role still has free slots, the plan is wrong: re-plan and send more. Every
    progress line says tasks running against free slots (`6 running, 10 slots free`).
 
-**Don't:** send one task at a time; wait for merges before starting unrelated work; verify
-branches one at a time; write the code yourself instead of sending it; send a brief without file
-ownership (workers then change the same files and collide).
+**Don't:** send one task at a time; wait for merges before starting unrelated work; do the checks
+yourself (builds, tests or browser checks in your own session, one branch at a time); write the
+code yourself instead of sending it; send a brief without file ownership (workers then change the
+same files and collide).
+
+### In a workflow's Orchestrate step
+
+The step's coordinator decides the split itself.
+
+- **Judge the scope first.** Read the work item, the design (if the step received one) and the code
+  it touches. If the change is small or tightly coupled, don't split: send it as one
+  `role:developer` task. Split only when the pieces are file-disjoint and splitting clearly saves
+  time. Say which you chose and why in the first `progress` note, with the plan.
+- **When you split,** write the plan as above and size waves to the free slots, but leave room for
+  other jobs: at most 6 tasks in flight from this job unless the work item asks for more.
+- **Combine the pieces.** When they are back, send one `role:developer` task with each piece branch
+  attached as its own git bundle: merge them in dependency order, run the repository's tests and
+  return one branch.
+- **Return that branch as this step's branch.** `fetch_attachment` the developer's bundle into your
+  checkout, move your step branch to it (`git merge --ff-only refs/remotes/mbus/<combined branch>`),
+  then `settle` with a `reply`, `result.refs` naming the branch (`git.branch`) and head
+  (`git.commit`), and `attach: [{"format": "git-bundle", "path": ".", "branch": "<step branch>",
+  "expectedHead": "<its full SHA>"}]`. Later steps take the first git bundle of this step's latest
+  reply as its branch. Leave `base` out: for a workflow step the settle tool sends the whole history.
+- **Send-backs.** When a later review sends the work back to this step, re-plan only the pieces its
+  findings touch, then combine and return again.
 
 ## Choose how to drive the job
 
