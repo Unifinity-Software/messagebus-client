@@ -18,9 +18,10 @@ internal sealed partial class LocalTools
 
     private string WorkflowRoute(string path) => $"api/w/{Uri.EscapeDataString(_ws)}/{path}";
 
-    private async Task<ListWorkflowsResult> ListWorkflowsAsync(CancellationToken ct)
+    private async Task<ListWorkflowsResult> ListWorkflowsAsync(CancellationToken ct, string? workItem = null)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, WorkflowRoute("workflows"));
+        using var request = new HttpRequestMessage(HttpMethod.Get, WorkflowRoute("workflows"
+            + (workItem is null ? "" : "?workItem=" + Uri.EscapeDataString(workItem))));
         var type = (JsonTypeInfo<WorkflowSummary[]>)MessageBusJson.Options.GetTypeInfo(typeof(WorkflowSummary[]));
         return new() { Workflows = await SendWorkflowRequestAsync(request, type, ct) };
     }
@@ -34,16 +35,9 @@ internal sealed partial class LocalTools
         if (input.RunsOn is not (null or "workspace" or "owner-runners"))
             throw McpToolException.Invalid("runsOn", "Use workspace or owner-runners.");
 
-        var workflows = (await ListWorkflowsAsync(ct)).Workflows;
-        var workflow = workflows.FirstOrDefault(w => w.Id.Equals(input.Workflow, StringComparison.OrdinalIgnoreCase));
-        if (workflow is null)
-        {
-            var matches = workflows.Where(w => w.Name.Equals(input.Workflow, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-            if (matches.Length > 1)
-                throw McpToolException.Invalid("workflow", "More than one workflow has that name. Give its id.");
-            workflow = matches.FirstOrDefault()
-                ?? throw McpToolException.NotFound("No workflow matches that id or name.");
-        }
+        var workflow = FindWorkflow((await ListWorkflowsAsync(ct, input.WorkItem)).Workflows)
+            ?? FindWorkflow((await ListWorkflowsAsync(ct)).Workflows)
+            ?? throw McpToolException.NotFound("No workflow matches that id or name.");
 
         var issue = await GitHubWorkItem.ReadAsync(input.WorkItem, _o.Time, _o.RunWorkItemCommand, ct);
         using var request = new HttpRequestMessage(HttpMethod.Post, WorkflowRoute("jobs"))
@@ -56,6 +50,16 @@ internal sealed partial class LocalTools
         };
         var job = await SendWorkflowRequestAsync(request, WorkflowHttpJson.Default.WorkflowJobView, ct);
         return new() { JobId = job.Id, Url = JobUrl(job.Id), State = job.State, Workflow = job.Workflow };
+
+        WorkflowSummary? FindWorkflow(IReadOnlyList<WorkflowSummary> workflows)
+        {
+            var byId = workflows.FirstOrDefault(w => w.Id.Equals(input.Workflow, StringComparison.OrdinalIgnoreCase));
+            if (byId is not null) return byId;
+            var matches = workflows.Where(w => w.Name.Equals(input.Workflow, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (matches.Length > 1)
+                throw McpToolException.Invalid("workflow", "More than one workflow has that name. Give its id.");
+            return matches.FirstOrDefault();
+        }
     }
 
     private async Task<JobStatusResult> JobStatusAsync(JobStatusInput input, CancellationToken ct)

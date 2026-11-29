@@ -21,15 +21,25 @@ public sealed class JobWorkflowCommandTests
          {"id":"wf_draft","name":"Draft","state":"draft"}]
         """;
 
-    [Fact]
-    public async Task Start_resolves_a_published_workflow_sends_overrides_and_returns_the_link_without_following()
+    [Theory]
+    [InlineData("preferred", false)]
+    [InlineData("preferred", true)]
+    [InlineData("fallback", false)]
+    [InlineData("legacy", false)]
+    public async Task Start_resolves_a_published_workflow_sends_overrides_and_returns_the_link_without_following(string lookup, bool factory)
     {
         using var machine = Machine();
-        machine.Server.On(HttpMethod.Get, Root + "workflows", _ => Json(Workflows))
+        var allWorkflows = JsonNode.Parse(Workflows)!.AsArray();
+        allWorkflows.Insert(0, JsonNode.Parse("""{"id":"wf_other","name":"Feature","state":"published","publishedVersion":1,"factoryId":"fac_other"}"""));
+        machine.Server.On(HttpMethod.Get, Root + "workflows", request =>
+            request.Uri.Query.Contains("workItem=", StringComparison.Ordinal)
+                ? Json(lookup == "fallback" ? "[]" : Workflows)
+                : Json(lookup == "preferred" ? allWorkflows.ToJsonString() : Workflows))
+            .On(HttpMethod.Get, Root + "factories", _ => Json("""[{"id":"fac_platform","name":"Platform"}]"""))
             .On(HttpMethod.Post, Root + "jobs", _ => Json("""{"id":"job_test","state":"running"}"""));
 
-        var run = await machine.RunAsync("job", "start", "gh:acme/app#42", "--workflow", "fEaTuRe", "--instructions", "Keep it small",
-            "--limit", "12.50", "--runs-on", "owner-runners");
+        var run = await machine.RunAsync(["job", "start", "gh:acme/app#42", "--workflow", "fEaTuRe", "--instructions", "Keep it small",
+            "--limit", "12.50", "--runs-on", "owner-runners", .. (factory ? new[] { "--factory", "Platform" } : [])]);
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(FakeServer.Url + "/jobs/job_test", run.Output.Trim());
@@ -41,6 +51,9 @@ public sealed class JobWorkflowCommandTests
         Assert.Equal(12.5m, body["limitUsd"]!.GetValue<decimal>());
         Assert.Equal("owner-runners", (string?)body["runsOn"]);
         Assert.Equal("MbusKey mbk_test", request.Header("Authorization"));
+        var lookups = machine.Server.Requests.Where(r => r.Uri.AbsolutePath == Root + "workflows").ToArray();
+        Assert.Equal((factory ? "?factory=fac_platform&" : "?") + "workItem=gh%3Aacme%2Fapp%2342", lookups[0].Uri.Query);
+        Assert.Equal(lookup == "fallback" ? 2 : 1, lookups.Length);
         Assert.DoesNotContain(machine.Server.Requests, r => r.Uri.AbsolutePath.StartsWith(Root + "jobs/", StringComparison.Ordinal));
 
         foreach (var name in new[] { "Draft", "Missing" })
