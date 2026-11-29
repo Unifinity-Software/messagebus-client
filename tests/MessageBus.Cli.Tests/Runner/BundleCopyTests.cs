@@ -467,6 +467,19 @@ public sealed class BundleCopyTests(BundleCopyTests.Code code) : IClassFixture<B
     }
 
     [Fact]
+    public async Task Local_mbus_branch_takes_precedence_over_a_fetched_branch()
+    {
+        Assert.SkipWhen(code.Git is null, "git isn't installed.");
+        var repo = Path.Combine(code.Root, "local-mbus-branch");
+        var ct = TestContext.Current.CancellationToken;
+        await GitBundles.FetchAsync(code.History, repo, "main", "refs/remotes/mbus/topic", ct);
+        await Git.RunAsync(repo, ["update-ref", "refs/heads/mbus/topic", code.C], ct);
+
+        Assert.Equal("refs/heads/mbus/topic", await GitBundles.ResolveBranchAsync(repo, "mbus/topic", ct));
+        Assert.Equal("refs/remotes/mbus/topic", await GitBundles.ResolveBranchAsync(repo, "refs/remotes/mbus/topic", ct));
+    }
+
+    [Fact]
     public async Task Behind_fetched_copy_notice_explains_how_to_send_new_code()
     {
         Assert.SkipWhen(code.Git is null, "git isn't installed.");
