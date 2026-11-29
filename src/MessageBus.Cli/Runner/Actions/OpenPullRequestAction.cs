@@ -429,6 +429,9 @@ internal sealed class OpenPullRequestAction(
         string repositoryName, bool github, CancellationToken ct)
     {
         var parameters = context.Delivery.RunnerAction!.OpenPullRequest!;
+        if (SecretScanner.Scan(parameters.HowTested).Count > 0 || SecretScanner.Scan(parameters.DocsImpact).Count > 0)
+            throw new RunnerGit.CredentialInOutputException();
+
         var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, parameters.Base, branch, ct)
             .ConfigureAwait(false);
         var evidence = new StringBuilder();
@@ -451,25 +454,33 @@ internal sealed class OpenPullRequestAction(
             }
         }
 
-        // StepContext supplies pointers, not commands or outcomes. Prepared inputs contain only
-        // free-text reports and exhibits; neither is a reliable record of testing. Omit that section.
-        var tail = new StringBuilder();
-        if (evidence.Length > 0)
-            tail.Append("\n\n## Evidence\n\n").Append(evidence.ToString().TrimEnd());
-        if (WorkItemLine(context, repositoryName, github) is { } workItem)
-            tail.Append("\n\n").Append(workItem);
-
-        var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
-        var ending = "\n\n" + size.ReplaceLineEndings("\n") + tail;
+        const int descriptionLimit = 4000;
         const string heading = "## What changed and why\n\n";
+        var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
+        var ending = "\n\n" + size.ReplaceLineEndings("\n");
+        if (!string.IsNullOrWhiteSpace(parameters.HowTested))
+            ending += "\n\n## How tested\n\n" + LimitText(parameters.HowTested.Trim().ReplaceLineEndings("\n"), 1000);
+
+        var footer = new StringBuilder();
+        if (WorkItemLine(context, repositoryName, github) is { } workItem)
+            footer.Append("\n\n").Append(workItem);
+        var docsImpact = string.IsNullOrWhiteSpace(parameters.DocsImpact)
+            ? "not reported"
+            : LimitText(parameters.DocsImpact.Trim().ReplaceLineEndings(" "), 200);
+        footer.Append("\n\nDocs impact: ").Append(docsImpact);
+
+        const string evidenceHeading = "\n\n## Evidence\n\n";
+        var evidenceBudget = descriptionLimit - heading.Length - ending.Length - footer.Length - evidenceHeading.Length - 1;
+        if (evidence.Length > 0 && evidenceBudget > 0)
+            ending += evidenceHeading + LimitText(evidence.ToString().TrimEnd(), evidenceBudget);
+        ending += footer;
         var commits = changes is null ? "Commit history unavailable (base or head history is missing)."
             : string.IsNullOrWhiteSpace(changes.Value.Commits) ? "No commits since the base branch." : changes.Value.Commits;
         commits = string.Join('\n', commits.ReplaceLineEndings("\n").Split('\n').Where(line =>
             !line.TrimStart().StartsWith("Co-Authored-By:", StringComparison.OrdinalIgnoreCase)
             && !line.TrimStart().StartsWith("Signed-off-by:", StringComparison.OrdinalIgnoreCase)));
         commits = Regex.Replace(commits, @"@[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)?", "`$0`");
-        // Reserve space for evidence and the closing reference, including for Azure DevOps.
-        var description = heading + LimitText(commits, 4000 - heading.Length - ending.Length) + ending;
+        var description = heading + LimitText(commits, descriptionLimit - heading.Length - ending.Length) + ending;
         if (SecretScanner.Scan(description).Count > 0)
             throw new RunnerGit.CredentialInOutputException();
         return description;

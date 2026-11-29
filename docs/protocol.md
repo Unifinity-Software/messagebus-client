@@ -1186,12 +1186,17 @@ If the service does not advertise `workflows`, the inventory omits all
 - `TaskDelivery.runnerAction` is an optional request to the runner. Its `kind`
   identifies the corresponding parameters object:
   `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), and optional `timeLimitMinutes` (defaults to 30);
-  `open-pull-request` uses `openPullRequest` with `branchFrom`, `base`, and optional `autoMerge`;
+  `open-pull-request` uses `openPullRequest` with `branchFrom`, `base`, and optional `autoMerge`, `docsImpact`, and `howTested`;
   `record-walkthrough` uses `recordWalkthrough` with `url`;
   `roll-back` uses `rollBack` with `deploymentId`.
   For an unsupported kind, the runner accepts the delivery and settles it as
   failed with `failureCategory: "refused"`, without starting an agent.
 - The `open-pull-request` runner action uses the repository named by the task.
+  The optional text fields `docsImpact` and `howTested` carry the Code step's
+  reported documentation impact and test summary. New pull request descriptions
+  include a **How tested** section when `howTested` is nonblank and end with a
+  `Docs impact: <value>` line, using `not reported` when `docsImpact` is absent or blank.
+  Both fields are scanned for secrets and limited to fit the description.
   For Azure DevOps Services the task names it with an `ado.workitem` ref whose
   `repo` is `org/project/repo`. The runner uses the existing push credential
   request, pushes the source branch, and reuses or creates an active pull
