@@ -82,7 +82,7 @@ public sealed partial class RunWorkspace : IDisposable
     internal async Task<string?> ImportStepBranchAsync(string git, TaskDelivery delivery, string file, BundleHeader header, string branch,
         Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken ct)
     {
-        Directory.CreateDirectory(WorkTree);
+        EnsureWorkTree();
         var repoRef = RunnerGit.RepositoryRef(delivery.Envelope.Refs);
         var repository = WorkingCopyDescription;
         string? repositoryError = null;
@@ -264,6 +264,32 @@ public sealed partial class RunWorkspace : IDisposable
     /// <summary>The agent's working directory.</summary>
     public string WorkTree => SessionFolder ?? Path.Combine(Root, "work");
 
+    internal void EnsureWorkTree()
+    {
+        if (SessionFolder is not null)
+        {
+            if (!Directory.Exists(SessionFolder))
+                throw new WorkingDirectoryException("The resumed session's working directory is unavailable.");
+            return;
+        }
+        CreateWorkingDirectory(WorkTree);
+    }
+
+    private static void CreateWorkingDirectory(string path)
+    {
+        try
+        {
+            Directory.CreateDirectory(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            var detail = RunnerGit.DescribePath(ex.Message, path, WorkingCopyDescription);
+            throw new WorkingDirectoryException($"Couldn't create the task's working directory. {detail}", ex);
+        }
+    }
+
+    internal sealed class WorkingDirectoryException(string message, Exception? innerException = null) : IOException(message, innerException);
+
     /// <summary>The prompt, as given to the agent.</summary>
     public string PromptFile => Path.Combine(Root, "prompt.md");
 
@@ -295,7 +321,7 @@ public sealed partial class RunWorkspace : IDisposable
         InProgress[workspace.Root] = 0;
         try
         {
-            Directory.CreateDirectory(workspace.Root);
+            CreateWorkingDirectory(workspace.Root);
             // Locked under another name, then renamed: the lock file is never there unlocked, even for a moment (on macOS
             // and Linux .NET locks a file just after creating it), so a sweep can't take a starting run for a finished one.
             var starting = Path.Combine(workspace.Root, LockFileName + ".new");
@@ -405,7 +431,7 @@ public sealed partial class RunWorkspace : IDisposable
         var mode = delivery.RunEnvironment.Checkout;
         if (mode == CheckoutMode.Empty)
         {
-            Directory.CreateDirectory(WorkTree);
+            EnsureWorkTree();
             return null;
         }
 
@@ -439,6 +465,7 @@ public sealed partial class RunWorkspace : IDisposable
                 }
 
                 // A bundle the runner couldn't get is still available to the agent through the mbus tools.
+                EnsureWorkTree();
                 return await GitAsync(git, ["init", "--quiet", WorkTree], wrap, cancellationToken).ConfigureAwait(false);
             }
             return await CheckOutBundleAsync(git, delivery, bundle!, file, bundles!, wrap, ask, historyWait ?? DefaultHistoryWait, cancellationToken).ConfigureAwait(false);
@@ -459,7 +486,7 @@ public sealed partial class RunWorkspace : IDisposable
             return $"Couldn't remove the incomplete repository checkout. {cloneError}";
 
         GitLog?.Invoke($"Repository checkout failed. Starting with an empty folder for step inputs. {cloneError}");
-        Directory.CreateDirectory(WorkTree);
+        EnsureWorkTree();
         return null;
     }
 

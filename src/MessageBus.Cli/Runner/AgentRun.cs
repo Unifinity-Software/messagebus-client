@@ -283,6 +283,10 @@ internal sealed class AgentRun
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
         {
         }
+        catch (RunWorkspace.WorkingDirectoryException ex)
+        {
+            failure = (SettleStatus.Failed, ex.Message);
+        }
         catch (Exception ex)
         {
             // Every run settles, whatever went wrong on this machine (missing executable, disk full).
@@ -454,6 +458,8 @@ internal sealed class AgentRun
 
             if (failure is null && !_stop.IsCancellationRequested)
             {
+                // Checkout and setup are finished. Every sandbox needs a real directory for the agent's cwd.
+                workspace.EnsureWorkTree();
                 // the original issue: a role that may run the repository's tests but no other commands gets those test commands.
                 var profile = TestCommands.Apply(Profile, workspace.WorkTree);
                 if (_account?.Central is { } central)
