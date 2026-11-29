@@ -1222,7 +1222,7 @@ public sealed class RunnerEngine : IAsyncDisposable
         if (holders.Count != _holderCount)
         {
             _holderCount = holders.Count;
-            _log.WriteLine($"Waiting for {holders.Count} install holders: " + string.Join(", ", holders.Select(h => $"{h.Pid} {h.Name}")));
+            _log.WriteLine(ToolInstallHolders.DescribeWait(request.Version, holders, automatic: true));
             ReportUpdate(Contracts.Releases.RunnerUpdateStage.WaitingForSessions, request.Version, blockedBy: holders.Count);
         }
         // Only the local process table is rescanned: there is no process-created event across platforms.

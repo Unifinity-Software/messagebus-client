@@ -20,6 +20,8 @@ public sealed class DotnetToolUpdater(DotnetToolInstall install, string director
     internal const string PrivateCommand = "__runner-update";
     private const string ServiceExtension = ".service";
     internal string? MinimumServiceVersion { get; init; }
+    internal Action? MigrateAgentLaunches { get; init; }
+    internal IReadOnlyList<ToolInstallHolder> BlockingHolders { get; private set; } = [];
     private string Root => Path.Combine(directory, "update");
     private ProcessTable Processes => processes?.Invoke() ?? ProcessTable.ForThisMachine();
     public RunnerUpdateReport? LastResult { get; private set; }
@@ -28,7 +30,11 @@ public sealed class DotnetToolUpdater(DotnetToolInstall install, string director
         ? ToolInstallHolders.FinalCheck(install, Processes, Environment.ProcessId, new HashSet<int> { Environment.ProcessId })
         : ToolInstallHolders.WhileWaiting(install, Processes, Environment.ProcessId);
 
-    public void KeepWaiting(UpdateRequest request) => Write(Path.Combine(Root, "waiting.json"), request);
+    public void KeepWaiting(UpdateRequest request)
+    {
+        Write(Path.Combine(Root, "waiting.json"), request);
+        MigrateAgentLaunches?.Invoke();
+    }
     public UpdateRequest? Waiting => Read<UpdateRequest>(Path.Combine(Root, "waiting.json"));
     public void ClearWaiting() => File.Delete(Path.Combine(Root, "waiting.json"));
 
@@ -43,7 +49,7 @@ public sealed class DotnetToolUpdater(DotnetToolInstall install, string director
             if (install.ToolsPath is null) throw new IOException("Local manifest tools cannot update through the runner service.");
             var package = install.Package ?? throw new IOException(DotnetToolPackage.IdentityUnknown);
             var shim = install.Shim ?? throw new IOException("The installed dotnet tool's mbus launcher is missing.");
-            if (Holders(final: true).Count > 0)
+            if ((BlockingHolders = Holders(final: true)).Count > 0)
             {
                 WaitingAgain = true;
                 KeepWaiting(request);
@@ -96,7 +102,7 @@ public sealed class DotnetToolUpdater(DotnetToolInstall install, string director
                 WriteText(Path.Combine(Root, windows ? "wrapper.cmd" : "wrapper.sh"), Script(windows, dotnet, assembly!, Root, "start"));
                 WriteText(pending, Script(windows, dotnet, assembly!, Root, "apply"));
             }
-            if (Holders(final: true).Count > 0)
+            if ((BlockingHolders = Holders(final: true)).Count > 0)
             {
                 File.Delete(pending);
                 Write(Path.Combine(Root, "attempt.json"), attempt with { RetryPending = true });

@@ -4,7 +4,10 @@ using MessageBus.Cli.Runner.Service;
 namespace MessageBus.Cli.Update;
 
 /// <summary>A process holding a dotnet-tool install; safe to include in the local update log.</summary>
-public sealed record ToolInstallHolder(int Pid, string Name);
+public sealed record ToolInstallHolder(int Pid, string Name)
+{
+    internal bool DirectMcp { get; init; }
+}
 
 /// <summary>
 /// Finds install holders from a process snapshot without inspecting or ending real processes.
@@ -41,6 +44,18 @@ public static class ToolInstallHolders
     public static IReadOnlyList<ToolInstallHolder> FinalCheck(DotnetToolInstall install, ProcessTable table, int runnerPid,
         IReadOnlySet<int> excludedProcessIds) => Find(install, table.All(), table.Get(runnerPid)?.Owner, excludedProcessIds);
 
+    internal static string DescribeWait(string version, IReadOnlyList<ToolInstallHolder> holders, bool automatic)
+    {
+        var update = version == RunnerUpdates.Latest ? "The mbus update" : $"Update to mbus {version}";
+        var blockers = holders.All(h => h.DirectMcp)
+            ? (holders.Count == 1 ? "1 open agent session that started mbus directly" : $"{holders.Count} open agent sessions that started mbus directly")
+            : (holders.Count == 1 ? "1 process still using this mbus install" : $"{holders.Count} processes still using this mbus install");
+        var next = automatic ? "The runner will install it once they exit."
+            : "Run mbus update again once they exit.";
+        return $"{update} is waiting for {blockers}. {next}\n"
+            + string.Join(", ", holders.Select(h => $"{h.Pid} {h.Name}"));
+    }
+
     private static IReadOnlyList<ToolInstallHolder> Find(DotnetToolInstall install, IReadOnlyList<ProcessRecord> records,
         string? owner, IReadOnlySet<int> excluded)
     {
@@ -50,12 +65,24 @@ public static class ToolInstallHolders
         var shim = Path.Combine(tools, OperatingSystem.IsWindows() ? "mbus.exe" : "mbus");
         var store = Path.Combine(tools, ".store", "messagebus.ai.cli") + Path.DirectorySeparatorChar;
         bool InStore(string? path) => Canonical(path) is { } full && full.StartsWith(store, comparison);
-        return records.Where(p => !excluded.Contains(p.Pid) && string.Equals(p.Owner, owner, StringComparison.Ordinal)
-                && Canonical(p.ExecutablePath) is { } image
-                && (string.Equals(image, shim, comparison) || InStore(image)
-                    || (string.Equals(Path.GetFileName(image), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet", comparison)
-                        && InStore(AssemblyArgument(p.CommandLine)))))
-            .Select(p => new ToolInstallHolder(p.Pid, p.Name)).ToArray();
+        var holders = new List<ToolInstallHolder>();
+        foreach (var p in records)
+        {
+            if (excluded.Contains(p.Pid) || !string.Equals(p.Owner, owner, StringComparison.Ordinal)
+                || Canonical(p.ExecutablePath) is not { } image) continue;
+            if (string.Equals(image, shim, comparison) || InStore(image))
+            {
+                holders.Add(new(p.Pid, p.Name) { DirectMcp = Arguments(p.CommandLine) is [_, "mcp"] });
+            }
+            else if (string.Equals(Path.GetFileName(image), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet", comparison))
+            {
+                var args = Arguments(p.CommandLine);
+                var index = AssemblyIndex(args);
+                if (index >= 0 && InStore(args[index]))
+                    holders.Add(new(p.Pid, p.Name) { DirectMcp = args.Count == index + 2 && args[^1] == "mcp" });
+            }
+        }
+        return holders;
     }
 
     private static string? Canonical(string? path)
@@ -73,10 +100,10 @@ public static class ToolInstallHolders
         }
     }
 
-    private static string? AssemblyArgument(string? line)
+    private static List<string> Arguments(string? line)
     {
         if (line is null)
-            return null;
+            return [];
         var args = new List<string>();
         var token = new StringBuilder();
         bool quoted = false, started = false;
@@ -121,18 +148,23 @@ public static class ToolInstallHolders
                 started = true;
             }
         }
-        if (quoted) return null;
+        if (quoted) return [];
         if (started) args.Add(token.ToString());
+        return args;
+    }
+
+    private static int AssemblyIndex(List<string> args)
+    {
         var valueOptions = new HashSet<string>(StringComparer.Ordinal)
         { "--roll-forward-on-no-candidate-fx", "--roll-forward", "--runtimeconfig", "--depsfile", "--additionalprobingpath", "--fx-version", "--additional-deps" };
         for (var i = 1; i < args.Count; i++)
         {
             var arg = args[i];
             if (i == 1 && arg == "exec") continue;
-            if (valueOptions.Contains(arg)) { if (++i >= args.Count) return null; continue; }
+            if (valueOptions.Contains(arg)) { if (++i >= args.Count) return -1; continue; }
             if (arg.StartsWith('-')) continue;
-            return arg;
+            return i;
         }
-        return null;
+        return -1;
     }
 }
