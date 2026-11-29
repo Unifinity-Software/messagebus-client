@@ -56,7 +56,10 @@ internal static class ContractSamples
         AllowedOutcomes = ["approved", "changes-needed"], Inputs = [ReviewInput], KeepExhibitsLocked = true,
     };
     private static readonly RunCommandParameters CommandAction = new() { Command = "dotnet build", Folder = "src", TimeLimitMinutes = 10 };
-    private static readonly OpenPullRequestParameters PullRequestAction = new() { BranchFrom = "code", Base = "main", AutoMerge = true };
+    private static readonly OpenPullRequestParameters PullRequestAction = new()
+    {
+        BranchFrom = "code", Base = "main", AutoMerge = true, DocsImpact = "none (internal refactor)", HowTested = "Unit tests passed.",
+    };
     private static readonly RecordWalkthroughParameters WalkthroughAction = new() { Url = "https://example.com/demo" };
     private static readonly RollBackParameters RollBackAction = new() { DeploymentId = "deployment_demo" };
     private static readonly RunnerAction Action = new()
@@ -116,7 +119,7 @@ internal static class ContractSamples
     public static readonly RuleSummary RuleExample = new()
     {
         Id = "rul_example", Version = 2, Kind = "known-issue", Title = "Flaky login test", Text = "Retry it once.",
-        Scope = new RuleScope { Workflow = "wf_feature", Step = "build", Role = "developer", Repo = "gh:owner/repo" },
+        Scope = new RuleScope { Workflow = "wf_feature", Step = "build", Role = "developer", Repo = "gh:owner/repo", Factory = "fac_example" },
         Tags = ["tests"], Replaces = "rul_broader",
     };
     public static readonly RuleDraft RuleDraftExample = new()

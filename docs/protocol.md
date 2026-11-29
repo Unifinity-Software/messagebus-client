@@ -1186,12 +1186,17 @@ If the service does not advertise `workflows`, the inventory omits all
 - `TaskDelivery.runnerAction` is an optional request to the runner. Its `kind`
   identifies the corresponding parameters object:
   `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), and optional `timeLimitMinutes` (defaults to 30);
-  `open-pull-request` uses `openPullRequest` with `branchFrom`, `base`, and optional `autoMerge`;
+  `open-pull-request` uses `openPullRequest` with `branchFrom`, `base`, and optional `autoMerge`, `docsImpact`, and `howTested`;
   `record-walkthrough` uses `recordWalkthrough` with `url`;
   `roll-back` uses `rollBack` with `deploymentId`.
   For an unsupported kind, the runner accepts the delivery and settles it as
   failed with `failureCategory: "refused"`, without starting an agent.
 - The `open-pull-request` runner action uses the repository named by the task.
+  The optional text fields `docsImpact` and `howTested` carry the Code step's
+  reported documentation impact and test summary. New pull request descriptions
+  include a **How tested** section when `howTested` is nonblank and end with a
+  `Docs impact: <value>` line, using `not reported` when `docsImpact` is absent or blank.
+  Both fields are scanned for secrets and limited to fit the description.
   For Azure DevOps Services the task names it with an `ado.workitem` ref whose
   `repo` is `org/project/repo`. The runner uses the existing push credential
   request, pushes the source branch, and reuses or creates an active pull
@@ -1261,11 +1266,14 @@ runner-started workers) and the optional `result.rulesApplied` field of
 - `rules_search {query?, tags?, kind?}` reads `GET search?q=&tags=&kind=`
   (`tags` comma-separated; `kind` is `must`, `known-issue` or `tip`) and returns
   `{rules}`, each with `id`, `version`, `kind`, `title`, `text`, `scope`
-  {workflow?, step?, role?, repo?}, `tags` and `replaces?`.
+  {workflow?, step?, role?, repo?, factory?}, `tags` and `replaces?`.
 - `rules_propose {action, ruleIds?, rule?, reason?, jobId?}` posts the
   arguments unchanged to `POST proposals`. `action` is `add` (with `rule`),
   `edit` (one id and `rule`), `retire` (`ruleIds`) or `merge` (`ruleIds` and
-  `rule`); `rule` is `{kind, title, text, scope?, tags?, replaces?}`. It returns
+  `rule`); `rule` is `{kind, title, text, scope?, tags?, replaces?}`.
+  During tidy-up, set `rule.scope.factory` to the factory id shown for the rules
+  being tidied when proposing an add or merge. For Learn proposals, supply
+  `jobId` so the service uses the job's factory. It returns
   `{id, action, state}`, where `state` is `pending` or, when the workspace
   applies agent proposals at once, `approved`.
 - `SettleResult.rulesApplied` is an optional list of the rule ids the agent

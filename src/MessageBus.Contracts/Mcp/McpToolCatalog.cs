@@ -181,6 +181,7 @@ public static class McpToolCatalog
         new(McpToolNames.RulesPropose, typeof(RulesProposeInput), typeof(RuleProposalResult), "Propose a rule change",
             "Propose a change to the workspace rule book when you learned something the next agent should know: `action` add (give `rule` {kind, title, text, scope?, tags?}), " +
             "edit (one id in ruleIds and the new rule), retire (ruleIds) or merge (ruleIds and the rule that replaces them), with a one-sentence `reason` and `jobId` when it came from a workflow job. " +
+            "For a tidy-up add or merge, set `rule.scope.factory` to the factory id shown for the rules you are tidying. Learn proposals use the factory of the supplied `jobId`. " +
             "A person approves it unless the workspace applies agent proposals at once; the result's state says which. Keep rules short and specific; search first so you don't add a duplicate.") { Features = McpCatalogFeatures.Rules },
         new(McpToolNames.ListFactories, typeof(ListFactoriesInput), typeof(ListFactoriesResult), "List factories",
             "List the factories you can see: each one's id, name, repositories and whether you can start work in it. " +

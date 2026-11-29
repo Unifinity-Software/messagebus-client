@@ -59,6 +59,12 @@ public sealed record OpenPullRequestParameters
 
     /// <summary>Whether the published workflow requests auto-merge.</summary>
     public bool? AutoMerge { get; init; }
+
+    /// <summary>The Code step's reported documentation impact, as the value of the Docs impact line.</summary>
+    public string? DocsImpact { get; init; }
+
+    /// <summary>The Code step's reported test summary.</summary>
+    public string? HowTested { get; init; }
 }
 
 /// <summary>Parameters for recording a walkthrough.</summary>
