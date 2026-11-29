@@ -123,7 +123,7 @@ send {
 
 1. **Goal** and **Behaviour**: the work item's own words for this task.
 2. **Repository**: the attached bundle, the branch to work on, the commit it starts from
-   (`git rev-parse HEAD`), and the paths this task may change.
+   (`git rev-parse HEAD`), and the files this task owns: it changes no others.
 3. **Acceptance checks**: the exact commands to run and what must pass.
 4. **Out of scope**: the work item's list, plus "anything outside the paths above".
 5. **Return**: "If something got in the way (missing context, code that didn't match the brief, a build or test problem, a refusal, a merge conflict), add it to settle's `friction`: one kind and one sentence per note. Commit on branch `<branch>`. Run the checks. Settle with a one-paragraph summary,
@@ -134,8 +134,8 @@ send {
 returns: "git-bundle"}`.
 For verification-only tasks, use the return instructions below and omit `returns: "git-bundle"`.
 
-- `type`: `task.plan` (to the architect: reply with the approach, the tasks in order and which can
-  run in parallel, and the risks; no code), `task.implement`, `task.test`, `task.docs`,
+- `type`: `task.plan` (to the architect: reply with the approach, the tasks, the files each one
+  changes, which can run in parallel, and the risks; no code), `task.implement`, `task.test`, `task.docs`,
   `task.build`, `task.review.design`, `task.review.code`, `task.fix`.
 - `labels.role`: the role responsible for this work, matching the role target. Preserve it on
   fixes and machine checks. A direct `task.*` send returns a `notice` when the labelled role
