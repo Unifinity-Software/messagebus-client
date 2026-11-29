@@ -608,11 +608,18 @@ internal sealed class AgentRun
             if (commits is not null && await commits.MustKeepAsync().ConfigureAwait(false))
             {
                 var returned = false;
-                if (result.Status == SettleStatus.Succeeded && _s.ReturnCommits is { } send && await commits.BranchAsync().ConfigureAwait(false) is { } branch)
+                if (result.Status == SettleStatus.Succeeded)
                 {
+                    string? returnError = null;
                     try
                     {
-                        if (!await commits.HasOtherNewAsync(branch).ConfigureAwait(false))
+                        if (_s.ReturnCommits is not { } send)
+                            returnError = "Commit return is unavailable.";
+                        else if (await commits.BranchAsync().ConfigureAwait(false) is not { } branch)
+                            returnError = "The runner couldn't identify a local branch to return.";
+                        else if (await commits.HasOtherNewAsync(branch).ConfigureAwait(false))
+                            returnError = "The runner couldn't confirm that the current branch contains all new commits.";
+                        else
                             returned = await send(workspace!, Delivery, branch,
                                 commits.BaseCommit, _s.Stopping).ConfigureAwait(false);
                         if (returned && workspace!.FullBundleFriction is { } note
@@ -622,8 +629,16 @@ internal sealed class AgentRun
                     }
                     catch (Exception ex)
                     {
+                        returnError = ex.Message;
                         await _s.Log.WriteLineAsync($"{DeliveryId}: couldn't return commits: {ex.Message}").ConfigureAwait(false);
                     }
+                    if (!returned && Delivery.StepContext is not null)
+                        result = result with
+                        {
+                            Status = SettleStatus.Failed,
+                            Outcome = null,
+                            Error = "Couldn't return commits: " + (returnError ?? "The runner couldn't confirm delivery of the code bundle."),
+                        };
                 }
                 if (!returned) keptBecause ??= "commits may not have been returned";
             }

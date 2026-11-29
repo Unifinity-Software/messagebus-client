@@ -1232,9 +1232,11 @@ public sealed class RunnerTaskTests
     [InlineData(true, true, false)]
     [InlineData(true, false, false)]
     [InlineData(true, false, true)]
+    [InlineData(true, false, true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(false, true, false, true)]
-    public async Task New_commits_are_returned_before_cleanup_or_the_worktree_is_kept(bool commit, bool canReturn, bool uploadThrows, bool fails = false)
+    public async Task New_commits_are_returned_before_cleanup_or_the_worktree_is_kept(
+        bool commit, bool canReturn, bool uploadThrows, bool fails = false, bool workflow = true)
     {
         await WindowsRunCapabilities.RequireGitShellAsync();
         // the original issue: otherwise the run's folder goes, succeeded or failed, and only its log stays.
@@ -1250,7 +1252,7 @@ public sealed class RunnerTaskTests
             ReturnCommits = async (run, delivery, branch, baseCommit, ct) =>
             {
                 calls++;
-                Assert.Equal("main", branch);
+                Assert.Equal("mbus/task-change", branch);
                 Assert.NotNull(baseCommit);
                 sentBase = baseCommit;
                 if (uploadThrows) throw new IOException("Upload failed");
@@ -1265,15 +1267,31 @@ public sealed class RunnerTaskTests
         var task = h.Task("dlv_return", environment: new RunEnvironment { Checkout = CheckoutMode.Bundle, Logs = LogCapture.Local },
             attachments: [bundle], directives: d =>
             {
-                if (commit) d["commit"] = "Task change";
+                if (commit)
+                {
+                    d["run"] = "git switch -c mbus/task-change";
+                    d["commit"] = "Task change";
+                }
                 if (fails) d["mode"] = "settle-failed";
             });
+        if (workflow)
+            task = task with
+            {
+                StepContext = new StepContext
+                {
+                    JobId = "job_test", StepId = "code", StepName = "Code", Round = 1, AllowedOutcomes = [], Inputs = [],
+                },
+            };
         Assert.True((await h.DeliverAsync(task)).Accepted);
-        Assert.Equal(fails ? SettleStatus.Failed : SettleStatus.Succeeded, (await h.Service.SettledAsync(task.DeliveryId)).Result.Status);
+        var result = (await h.Service.SettledAsync(task.DeliveryId)).Result;
+        var kept = commit && (!canReturn || uploadThrows);
+        Assert.Equal(fails || (workflow && kept) ? SettleStatus.Failed : SettleStatus.Succeeded, result.Status);
+        if (workflow && kept)
+            Assert.Equal(uploadThrows ? "Couldn't return commits: Upload failed"
+                : "Couldn't return commits: The runner couldn't confirm delivery of the code bundle.", result.Error);
         await h.Engine.StopAsync(); // completion includes cleanup
 
         Assert.Equal(commit ? 1 : 0, calls);
-        var kept = commit && (!canReturn || uploadThrows);
         var runFolder = Path.GetDirectoryName(h.WorkTreeOf(task.DeliveryId))!;
         if (!kept) Assert.Equal([Path.Combine(runFolder, "agent.log")], Directory.GetFileSystemEntries(runFolder));
         Assert.Equal(kept, Directory.Exists(h.WorkTreeOf(task.DeliveryId)));
@@ -1282,7 +1300,8 @@ public sealed class RunnerTaskTests
             Assert.True(File.Exists(sentBundle));
             var receiver = Directory.CreateDirectory(Path.Combine(h.Scratch, "receiver")).FullName;
             Git(git!, receiver, "clone", "--quiet", source.File!, ".");
-            await MessageBus.Attachments.Client.GitBundles.FetchAsync(sentBundle!, receiver, "main", "returned", TestContext.Current.CancellationToken);
+            var head = await MessageBus.Attachments.Client.GitBundles.FetchAsync(sentBundle!, receiver, "mbus/task-change", "returned", TestContext.Current.CancellationToken);
+            Assert.Equal("Task change", GitOutput(git!, receiver, "show", "-s", "--format=%s", head));
             Assert.NotNull(sentBase);
             Assert.Contains("returned the task branch", log.ToString());
         }

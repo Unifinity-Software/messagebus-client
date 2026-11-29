@@ -296,8 +296,9 @@ public static class GitBundles
         var explicitRef = branch?.StartsWith("refs/", StringComparison.Ordinal) == true ? branch : null;
         branch = await BranchAsync(repository, branch, ct);
         branch = explicitRef ?? branch;
-        var candidates = branch.StartsWith("refs/", StringComparison.Ordinal)
-            ? new[] { branch } : branch.StartsWith("mbus/", StringComparison.Ordinal) ? new[] { $"refs/remotes/{branch}" } : new[] { $"refs/heads/{branch}" };
+        string[] candidates = branch.StartsWith("refs/", StringComparison.Ordinal) ? [branch]
+            : branch.StartsWith("mbus/", StringComparison.Ordinal) ? [$"refs/heads/{branch}", $"refs/remotes/{branch}"]
+            : [$"refs/heads/{branch}"];
         foreach (var candidate in candidates)
         {
             if (candidate == "HEAD" || IsRemoteHead(candidate)) continue;
