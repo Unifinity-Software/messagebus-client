@@ -62,8 +62,10 @@ public sealed class RunCodeReturnTests
         await AssertReturnAsync(h, run, task, "main", baseCommit, roleReply, rotationNeeded, supportsAttempt, staleAttempt);
     }
 
-    [Fact]
-    public async Task Chained_step_return_imports_both_steps_into_a_fresh_checkout()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Chained_step_return_imports_both_steps_into_a_fresh_checkout(bool importStepInput)
     {
         var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
         Assert.SkipWhen(git is null, "git isn't installed.");
@@ -73,10 +75,18 @@ public sealed class RunCodeReturnTests
         using var second = RunWorkspace.Create(h.WorkRoot, "dlv_second", 1);
         using var third = RunWorkspace.Create(h.WorkRoot, "dlv_third", 1);
         var task = h.Task("dlv_code");
-        task = task with { Envelope = task.Envelope with
+        task = task with
         {
-            Refs = [new Ref { Kind = "git.repository", Url = "https://git.example.test/team/source.git" }],
-        } };
+            Envelope = task.Envelope with
+            {
+                Refs = [new Ref { Kind = "git.repository", Url = "https://git.example.test/team/source.git" }],
+            },
+            StepContext = new StepContext
+            {
+                JobId = "job_example", StepId = "code", StepName = "Code", Round = 1,
+                AllowedOutcomes = [], Inputs = [],
+            },
+        };
 
         var repository = Directory.CreateDirectory(Path.Combine(h.Scratch, "repository")).FullName;
         await Git.RunAsync(repository, ["init", "--quiet", "--initial-branch=main"], ct);
@@ -87,13 +97,27 @@ public sealed class RunCodeReturnTests
             await Git.RunAsync(run.WorkTree, ["remote", "set-url", "origin", task.Envelope.Refs[0].Url!], ct);
         }
 
+        await first.CaptureWorkflowReturnExclusionsAsync(git, task, launch => launch, ct);
         var firstHead = await CommitAsync(first.WorkTree, "First step");
         var firstBundle = await AssertReturnAsync(h, first, task, "main", checkout);
         var firstHeader = GitBundles.ReadHeader(firstBundle!);
         Assert.Equal(checkout, Assert.Single(firstHeader.Prerequisites));
-        Assert.Null(await second.ImportStepBranchAsync(git!, task, firstBundle!, firstHeader, "main", launch => launch, ct));
+        if (importStepInput)
+        {
+            Assert.Null(await second.ImportStepBranchAsync(git!, task, firstBundle!, firstHeader, "main", launch => launch, ct));
+        }
+        else
+        {
+            // The local copy already has the first step's head, as when checkout selects a
+            // commit available in the runner's mirror. No step bundle is imported.
+            await Git.RunAsync(second.WorkTree, ["fetch", "--quiet", "--", first.WorkTree, "refs/heads/main"], ct);
+            await Git.RunAsync(second.WorkTree, ["checkout", "--quiet", "-B", "main", "FETCH_HEAD"], ct);
+        }
         Assert.Equal(firstHead, await Git.CommitIdAsync(second.WorkTree, "HEAD", ct));
 
+        await second.CaptureWorkflowReturnExclusionsAsync(git, task, launch => launch, ct);
+        // Agent changes to remote-tracking refs must not make unpublished commits prerequisites.
+        await Git.RunAsync(second.WorkTree, ["update-ref", "refs/remotes/origin/main", firstHead], ct);
         var secondHead = await CommitAsync(second.WorkTree, "Second step");
         var secondBundle = await AssertReturnAsync(h, second, task, "main", firstHead);
         var secondHeader = GitBundles.ReadHeader(secondBundle!);

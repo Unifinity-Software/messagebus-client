@@ -426,7 +426,11 @@ internal sealed class AgentRun
 
             if (verifier is null)
             {
-                commits = new RunCommits(_s.Host.LocateCommand("git"), workspace);
+                var git = _s.Host.LocateCommand("git");
+                if (failure is null && Resume is null)
+                    await workspace.CaptureWorkflowReturnExclusionsAsync(git, Delivery, Sandboxed, _stop.Token).ConfigureAwait(false);
+
+                commits = new RunCommits(git, workspace);
                 await commits.CaptureAsync().ConfigureAwait(false);
             }
 
