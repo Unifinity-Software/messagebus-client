@@ -20,7 +20,7 @@ internal static class WorkflowCommand
 
     internal static Command Create(CliHost host, CommonOptions options)
     {
-        var command = new Command("workflow", "List, inspect, export, import and check workflows.");
+        var command = new Command("workflow", "Create, publish, list, inspect, export, import and check workflows.");
         var json = ScriptRunner.JsonOption();
         var factory = ScriptCommands.FactoryOption();
         factory.Description = "Only this factory's workflows, by name or id (see mbus factory list).";
@@ -50,18 +50,23 @@ internal static class WorkflowCommand
         }, ct));
         command.Subcommands.Add(show);
 
+        command.Subcommands.Add(CreateDraft(host, options));
+        command.Subcommands.Add(CreatePublish(host, options));
         command.Subcommands.Add(CreateExport(host, options));
         command.Subcommands.Add(CreateImport(host, options));
 
-        var file = new Argument<string>("file") { Description = "A workflow path JSON file." };
+        var file = new Argument<string>("file") { Description = "A workflow YAML, repository Markdown or JSON path file." };
         var checkJson = ScriptRunner.JsonOption();
         var check = new Command("check", "Check a workflow path for errors and warnings.") { file, checkJson };
         check.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(checkJson), async api =>
         {
             var path = Path.GetFullPath(parse.GetValue(file)!, host.CurrentDirectory);
-            var definition = JsonNode.Parse(await File.ReadAllTextAsync(path, ct));
-            if (definition is not JsonObject) throw new CliException("The workflow path file must hold a JSON object.", ScriptExitCodes.InvalidInput);
-            var result = await api.SendAsync(HttpMethod.Post, "workflows/check", definition, ct);
+            var content = await ReadWorkflowFileAsync(path, ct);
+            JsonObject? definition = null;
+            try { definition = JsonNode.Parse(content) as JsonObject; }
+            catch (JsonException) { }
+            var result = await api.SendAsync(HttpMethod.Post, "workflows/check",
+                definition ?? new JsonObject { ["content"] = content }, ct, fileCheck: definition is null);
             var problems = result?["problems"]?.AsArray() ?? [];
             var errors = problems.Any(p => p?["severity"]?.ToString() != "warning");
             api.Write(result, () =>
@@ -72,6 +77,49 @@ internal static class WorkflowCommand
             return errors ? ScriptExitCodes.InvalidInput : 0;
         }, ct));
         command.Subcommands.Add(check);
+        return command;
+    }
+
+    private static Command CreateDraft(CliHost host, CommonOptions options)
+    {
+        var name = new Argument<string>("name") { Description = "The new workflow's name." };
+        var template = new Option<string?>("--template") { Description = "Start from this template, by name or id." };
+        var factory = ScriptCommands.FactoryOption();
+        factory.Description = "Create the workflow in this factory, by name or id (see mbus factory list).";
+        var json = ScriptRunner.JsonOption();
+        var command = new Command("create", "Create a draft workflow.") { name, template, factory, json };
+        command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
+        {
+            var body = new JsonObject { ["name"] = parse.GetValue(name) };
+            if (parse.GetValue(template) is { } selected)
+            {
+                var templates = (await api.SendAsync(HttpMethod.Get, "workflow-templates", null, ct, machineWrite: true))!.AsArray();
+                var match = templates.FirstOrDefault(t => string.Equals(t?["id"]?.ToString(), selected, StringComparison.OrdinalIgnoreCase))
+                    ?? templates.FirstOrDefault(t => string.Equals(t?["name"]?.ToString(), selected.Trim(), StringComparison.OrdinalIgnoreCase));
+                body["templateId"] = match?["id"]?.ToString()
+                    ?? throw new CliException($"No workflow template is called '{selected}'. Available templates: {string.Join(", ", templates.Select(t => t!["name"]!.ToString()))}.", ScriptExitCodes.InvalidInput);
+            }
+            if (await api.ResolveFactoryAsync(parse.GetValue(factory), ct) is { } factoryId) body["factoryId"] = factoryId;
+            var workflow = await api.SendAsync(HttpMethod.Post, "workflows", body, ct, machineWrite: true);
+            api.Write(workflow, () => host.Out.WriteLine($"Created draft {workflow!["name"]}: {api.Link("workflows", workflow["id"]!.ToString())}/edit"));
+            return 0;
+        }, ct));
+        return command;
+    }
+
+    private static Command CreatePublish(CliHost host, CommonOptions options)
+    {
+        var name = new Argument<string>("name") { Description = "The workflow's name or id." };
+        var json = ScriptRunner.JsonOption();
+        var command = new Command("publish", "Publish a workflow's draft.") { name, json };
+        command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
+        {
+            var workflow = await api.ResolveWorkflowAsync(parse.GetValue(name)!, false, ct);
+            var id = workflow["id"]!.ToString();
+            var result = await api.SendAsync(HttpMethod.Post, $"workflows/{WorkflowHttp.Escape(id)}/publish", null, ct, machineWrite: true);
+            api.Write(result, () => host.Out.WriteLine($"Published {workflow["name"]}: {api.Link("workflows", id)}"));
+            return 0;
+        }, ct));
         return command;
     }
 
@@ -120,7 +168,7 @@ internal static class WorkflowCommand
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
             var path = Path.GetFullPath(parse.GetValue(file)!, host.CurrentDirectory);
-            var body = new JsonObject { ["content"] = await ReadImportFileAsync(path, ct) };
+            var body = new JsonObject { ["content"] = await ReadWorkflowFileAsync(path, ct) };
             if (parse.GetValue(name) is { } title) body["name"] = title;
             if (parse.GetValue(into) is { } target)
             {
@@ -141,7 +189,7 @@ internal static class WorkflowCommand
         return command;
     }
 
-    private static async Task<string> ReadImportFileAsync(string path, CancellationToken ct)
+    private static async Task<string> ReadWorkflowFileAsync(string path, CancellationToken ct)
     {
         await using var stream = File.OpenRead(path);
         var bytes = new byte[MaxFileBytes + 1];
@@ -160,7 +208,7 @@ internal static class WorkflowCommand
         }
     }
 
-    private static void WriteProblems(TextWriter output, JsonArray problems)
+    internal static void WriteProblems(TextWriter output, JsonArray problems)
     {
         foreach (var problem in problems.OrderBy(p => p?["severity"]?.ToString() == "warning"))
             output.WriteLine($"{problem?["severity"] ?? JsonValue.Create("error")}: {problem?["stepId"] ?? JsonValue.Create("path")}: {problem?["message"]}");
@@ -199,6 +247,9 @@ internal static class WorkflowCommand
 internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool json)
 {
     internal const string Disabled = "Workflows are not switched on for this workspace.";
+    private const string MachineWriteUnavailable = "This server doesn't let a machine create or publish workflows yet; use the dashboard.";
+    private const string OldPathRefusal = "Supply a path with steps and arrows.";
+    private const string FileCheckUnavailable = "This server can only check JSON workflow paths; update the server or check a JSON path file.";
     internal CommandContext Context => context;
     internal HttpClient Http => http;
     private string Workspace => context.Settings.Stored.WorkspaceId!;
@@ -210,7 +261,7 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
     internal Task<JsonNode?> GetAsync(string path, CancellationToken ct) => SendAsync(HttpMethod.Get, path, null, ct);
 
     internal async Task<HttpResponseMessage> RequestAsync(HttpMethod method, string path, JsonNode? body, CancellationToken ct,
-        string notFoundMessage = Disabled)
+        string notFoundMessage = Disabled, bool machineWrite = false, bool fileCheck = false)
     {
         if (!await TargetCapabilities.SupportsWorkflowsAsync(http, ct)) throw new CliException(Disabled);
         using var request = new HttpRequestMessage(method, Route(path));
@@ -218,6 +269,16 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
         var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         try
         {
+            // An older service reads {content} as an empty path and refuses it; a newer one names what is wrong with the file.
+            if (fileCheck && response.StatusCode == HttpStatusCode.NotFound)
+                throw new CliException(FileCheckUnavailable, ScriptExitCodes.InvalidInput);
+            if (fileCheck && response.StatusCode == HttpStatusCode.BadRequest)
+                throw new CliException(await ErrorMessageAsync(response, ct) is { } reason && reason != OldPathRefusal ? reason : FileCheckUnavailable,
+                    ScriptExitCodes.InvalidInput);
+            if (machineWrite && response.StatusCode == HttpStatusCode.Forbidden && await ErrorMessageAsync(response, ct) is null)
+                throw new CliException(MachineWriteUnavailable, ScriptExitCodes.Forbidden);
+            if (machineWrite && path == "workflows" && response.StatusCode == HttpStatusCode.Conflict && await ErrorMessageAsync(response, ct) is null)
+                throw new CliException("A workflow with this name already exists.", ScriptExitCodes.Conflict);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 // A file route that exists answers an unknown workflow or version with its own message; a missing route has none.
@@ -232,9 +293,9 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
     }
 
     internal async Task<JsonNode?> SendAsync(HttpMethod method, string path, JsonNode? body, CancellationToken ct,
-        string notFoundMessage = Disabled)
+        string notFoundMessage = Disabled, bool machineWrite = false, bool fileCheck = false)
     {
-        using var response = await RequestAsync(method, path, body, ct, notFoundMessage);
+        using var response = await RequestAsync(method, path, body, ct, notFoundMessage, machineWrite, fileCheck);
         var text = await response.Content.ReadAsStringAsync(ct);
         return string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
     }
@@ -244,12 +305,22 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
         try
         {
             if (JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) is JsonObject error)
-                return error["message"]?.ToString() ?? (error["error"] switch
+            {
+                var message = error["message"]?.ToString() ?? (error["error"] switch
                 {
                     JsonObject nested => nested["message"]?.ToString(),
                     JsonValue value when value.TryGetValue<string>(out var detail) => detail,
                     _ => null,
                 });
+                if (error["problems"] is JsonArray { Count: > 0 } problems)
+                {
+                    using var output = new StringWriter();
+                    if (!string.IsNullOrWhiteSpace(message)) output.WriteLine(message);
+                    WorkflowCommand.WriteProblems(output, problems);
+                    return output.ToString().TrimEnd();
+                }
+                return string.IsNullOrWhiteSpace(message) ? null : message;
+            }
         }
         catch (JsonException) { }
         return null;

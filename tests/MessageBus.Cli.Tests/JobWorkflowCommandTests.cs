@@ -385,10 +385,112 @@ public sealed class JobWorkflowCommandTests
     }
 
     [Fact]
+    public async Task Workflow_create_resolves_template_and_factory_names_and_publishes_the_draft()
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "workflow-templates", _ => Json("""[{"id":"tpl_bug","name":"Bug fix"}]"""))
+            .On(HttpMethod.Get, Root + "factories", _ => Json("""[{"id":"fac_shop","name":"Shop"}]"""))
+            .On(HttpMethod.Post, Root + "workflows", _ => Json("""{"id":"wf_draft","name":"Bug fix 2","state":"draft"}"""))
+            .On(HttpMethod.Get, Root + "workflows", _ => Json("""[{"id":"wf_draft","name":"Bug fix 2","state":"draft"}]"""))
+            .On(HttpMethod.Post, Root + "workflows/wf_draft/publish", _ => Json("""{"id":"wf_draft","state":"published","publishedVersion":1}"""));
+
+        var created = await machine.RunAsync("workflow", "create", "Bug fix 2", "--template", "bUg FiX", "--factory", "shop");
+
+        Assert.True(created.ExitCode == 0, created.Error);
+        Assert.Contains($"Created draft Bug fix 2: {FakeServer.Url}/workflows/wf_draft/edit", created.Output);
+        var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, Root + "workflows").BodyText)!;
+        Assert.Equal("Bug fix 2", (string?)body["name"]);
+        Assert.Equal("tpl_bug", (string?)body["templateId"]);
+        Assert.Equal("fac_shop", (string?)body["factoryId"]);
+
+        var published = await machine.RunAsync("workflow", "publish", "BUG FIX 2");
+
+        Assert.True(published.ExitCode == 0, published.Error);
+        Assert.Equal($"Published Bug fix 2: {FakeServer.Url}/workflows/wf_draft", published.Output.Trim());
+        Assert.Empty(machine.Server.Single(HttpMethod.Post, Root + "workflows/wf_draft/publish").Body);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("tpl_bug")]
+    public async Task Workflow_create_accepts_a_template_id_or_no_template_and_returns_json(string? template)
+    {
+        using var machine = Machine();
+        const string response = """{"id":"wf_new","name":"New","state":"draft"}""";
+        machine.Server.On(HttpMethod.Get, Root + "workflow-templates", _ => Json("""[{"id":"tpl_bug","name":"Bug fix"}]"""))
+            .On(HttpMethod.Post, Root + "workflows", _ => Json(response));
+        var args = new List<string> { "workflow", "create", "New", "--json" };
+        if (template is not null) args.AddRange(["--template", template]);
+
+        var run = await machine.RunAsync(args.ToArray());
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(response), JsonNode.Parse(run.Output)));
+        var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, Root + "workflows").BodyText)!.AsObject();
+        Assert.Equal("New", (string?)body["name"]);
+        Assert.False(body.ContainsKey("factoryId"));
+        Assert.Equal(template is not null, body.ContainsKey("templateId"));
+        if (template is not null) Assert.Equal(template, (string?)body["templateId"]);
+        else Assert.DoesNotContain(machine.Server.Requests, r => r.Uri.AbsolutePath == Root + "workflow-templates");
+    }
+
+    [Fact]
+    public async Task Workflow_create_reports_available_templates_without_creating_an_unintended_blank_workflow()
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "workflow-templates", _ => Json("""[{"id":"tpl_bug","name":"Bug fix"}]"""));
+
+        var run = await machine.RunAsync("workflow", "create", "New", "--template", "Missing");
+
+        Assert.Equal(ScriptExitCodes.InvalidInput, run.ExitCode);
+        Assert.Contains("Available templates: Bug fix.", run.Error);
+        Assert.DoesNotContain(machine.Server.Requests, r => r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Workflow_publish_resolves_an_id_and_returns_the_server_json()
+    {
+        using var machine = Machine();
+        const string response = """{"id":"wf_draft","state":"published","publishedVersion":1}""";
+        machine.Server.On(HttpMethod.Get, Root + "workflows", _ => Json(Workflows))
+            .On(HttpMethod.Post, Root + "workflows/wf_draft/publish", _ => Json(response));
+
+        var run = await machine.RunAsync("workflow", "publish", "wf_draft", "--json");
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(response), JsonNode.Parse(run.Output)));
+    }
+
+    [Theory]
+    [InlineData("create", HttpStatusCode.Conflict, "{\"error\":\"A workflow with this name already exists.\"}", ScriptExitCodes.Conflict, "A workflow with this name already exists.")]
+    [InlineData("create", HttpStatusCode.Conflict, "", ScriptExitCodes.Conflict, "A workflow with this name already exists.")]
+    [InlineData("create", HttpStatusCode.Forbidden, "{\"error\":\"You need workflow editor permission in this factory.\"}", ScriptExitCodes.Forbidden, "workflow editor permission")]
+    [InlineData("publish", HttpStatusCode.Forbidden, "{\"error\":{\"message\":\"Shared runners cannot publish workflows.\"}}", ScriptExitCodes.Forbidden, "Shared runners cannot publish")]
+    [InlineData("publish", HttpStatusCode.BadRequest, "{\"problems\":[{\"message\":\"Add an end step.\"}]}", ScriptExitCodes.InvalidInput, "error: path: Add an end step.")]
+    [InlineData("publish", HttpStatusCode.Conflict, "{\"error\":\"Fix the draft.\",\"problems\":[{\"severity\":\"warning\",\"message\":\"Review the role.\"},{\"stepId\":\"code\",\"message\":\"Add an outcome.\"}]}", ScriptExitCodes.Conflict, "Fix the draft.\nerror: code: Add an outcome.\nwarning: path: Review the role.")]
+    [InlineData("create", HttpStatusCode.Forbidden, "", ScriptExitCodes.Forbidden, "This server doesn't let a machine create or publish workflows yet; use the dashboard.")]
+    [InlineData("publish", HttpStatusCode.Forbidden, "", ScriptExitCodes.Forbidden, "This server doesn't let a machine create or publish workflows yet; use the dashboard.")]
+    public async Task Workflow_writes_report_conflicts_permissions_and_publish_problems(string command, HttpStatusCode status, string response, int exitCode, string message)
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "workflows", _ => Json(Workflows))
+            .On(HttpMethod.Post, Root + (command == "create" ? "workflows" : "workflows/wf_draft/publish"), _ => new(status)
+            {
+                Content = new StringContent(response, Encoding.UTF8, "application/json"),
+            });
+
+        var run = await machine.RunAsync("workflow", command, "Draft", "--json");
+
+        Assert.Equal(exitCode, run.ExitCode);
+        Assert.Contains(message, run.Error.Replace("\r\n", "\n", StringComparison.Ordinal));
+        Assert.Equal(run.Error.Trim(), (string?)JsonNode.Parse(run.Output)!["error"]!["message"]);
+    }
+
+    [Fact]
     public async Task Workflow_check_posts_the_path_and_sorts_errors_before_warnings_with_missing_severity_as_error()
     {
         using var machine = Machine();
-        var file = machine.WriteHomeFile("path.json", "{\"schema\":1,\"steps\":[],\"arrows\":[]}");
+        var file = machine.WriteHomeFile("path.yaml", "{\"schema\":1,\"steps\":[],\"arrows\":[]}");
         machine.Server.On(HttpMethod.Post, Root + "workflows/check", _ => Json("""
             {"ok":false,"problems":[{"kind":"unknown-role","message":"Review the role.","stepId":"code","severity":"warning"},
              {"kind":"no-end","message":"Add an end step."}]}
@@ -401,6 +503,48 @@ public sealed class JobWorkflowCommandTests
 
         machine.Server.On(HttpMethod.Post, Root + "workflows/check", _ => Json("""{"ok":true,"problems":[{"severity":"warning","message":"Review."}]}"""));
         Assert.Equal(0, (await machine.RunAsync("workflow", "check", file, "--json")).ExitCode);
+    }
+
+    [Theory]
+    [InlineData("messagebusWorkflow: 1\r\nname: Fonctionnalité\r\n", false)]
+    [InlineData("messagebusWorkflow: 1\nname: Broken\n", true)]
+    [InlineData("# Feature\n\n## Required steps\n", true)]
+    public async Task Workflow_check_sends_file_text_without_saving_and_reports_problems(string content, bool broken)
+    {
+        using var machine = Machine();
+        // The extension is deliberately unrelated: detection uses content, including JSON in the existing test.
+        var file = machine.WriteHomeFile("workflow.json", content);
+        var response = broken ? """{"problems":[{"message":"Add an end step."}]}"""
+            : """{"problems":[]}""";
+        machine.Server.On(HttpMethod.Post, Root + "workflows/check", _ => Json(response));
+
+        var run = await machine.RunAsync("workflow", "check", file);
+
+        Assert.Equal(broken ? ScriptExitCodes.InvalidInput : 0, run.ExitCode);
+        Assert.Contains(broken ? "error: path: Add an end step." : "The workflow path has no problems.", run.Output);
+        var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, Root + "workflows/check").BodyText)!.AsObject();
+        Assert.Single(body);
+        Assert.Equal(content, (string?)body["content"]);
+        Assert.DoesNotContain(machine.Server.Requests, r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath != Root + "workflows/check");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"Supply a path with steps and arrows.\"}", "This server can only check JSON workflow paths; update the server or check a JSON path file.")]
+    [InlineData(HttpStatusCode.NotFound, "", "This server can only check JSON workflow paths; update the server or check a JSON path file.")]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"Line 2: name is missing.\"}", "Line 2: name is missing.")]
+    public async Task Workflow_check_explains_an_older_server_and_reports_file_errors(HttpStatusCode status, string response, string message)
+    {
+        using var machine = Machine();
+        var file = machine.WriteHomeFile("workflow.yaml", "messagebusWorkflow: 1\n");
+        machine.Server.On(HttpMethod.Post, Root + "workflows/check", _ => new(status)
+        {
+            Content = new StringContent(response, Encoding.UTF8, "application/json"),
+        });
+
+        var run = await machine.RunAsync("workflow", "check", file);
+
+        Assert.Equal(ScriptExitCodes.InvalidInput, run.ExitCode);
+        Assert.Equal(message, run.Error.Trim());
     }
 
     [Theory]
