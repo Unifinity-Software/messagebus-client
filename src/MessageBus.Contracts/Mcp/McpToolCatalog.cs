@@ -40,6 +40,9 @@ public static class McpToolCatalog
         "not-found, forbidden (don't retry), conflict (re-read with status), too-large (attach large content instead), " +
         "limit-reached (wait retryAfterSeconds), unavailable (retry with backoff).";
 
+    private const string FactoryArgument =
+        "Optional `factory` (a name the person gave) picks the factory; on an error with field factory, ask the person to choose from its factories and call again.";
+
     private const string VerificationSendDescription =
         "Required checks for a role task: `verification` {environment, requiredChecks: [test|typecheck|build|browser]}. The service must support verified sends. ";
 
@@ -109,11 +112,11 @@ public static class McpToolCatalog
             "includeSubtasks defaults to true; reason explains why; dryRun previews without changing anything. Returns thread ids and from/to projects. " +
             "Machines may only move tasks sent from this machine/session’s agent. Finished projects refuse tasks; a project at its budget cap refuses running tasks."),
         new(McpToolNames.FindProject, typeof(FindProjectInput), typeof(FindProjectResult), "Find existing work",
-            "Read-only lookup by project key or explicitly claimed tracker item (including HTTPS URLs). Returns a visible project or null; never starts work. Use status for its tasks.", ReadOnly: true),
+            "Read-only lookup by project key or explicitly claimed tracker item (including HTTPS URLs). Returns a visible project or null; never starts work. Use status for its tasks. " + FactoryArgument, ReadOnly: true),
         new(McpToolNames.EnsureProject, typeof(EnsureProjectInput), typeof(EnsureProjectResult), "Find or create the project",
             "executionScope is workspace (default) or owner-runners (only approved personal machines registered to the authenticated creator); it is immutable, and omission on resume preserves it. Ownership is mbus registration identity, not OS or provider credentials. " +
             "Call first for a work item: returns the project for `key` (gh:owner/repo#42, ado:org/project#123 or file:path/to/item.md), creating it with `title` the first time; " +
-            "For coordination, supply claimedWorkItems (1–50 tracker keys/URLs): all are atomically claimed for this session inbox. Only coordinationAcquired:true permits dispatch; on conflict stop. Same inbox and same list resumes; no expiry takeover. Cancel interrupted work before a new attempt. Ordinary refs and no-claim callers do not acquire ownership. Tasks sent with its projectId add to its time, tokens and cost."),
+            "For coordination, supply claimedWorkItems (1–50 tracker keys/URLs): all are atomically claimed for this session inbox. Only coordinationAcquired:true permits dispatch; on conflict stop. Same inbox and same list resumes; no expiry takeover. Cancel interrupted work before a new attempt. Ordinary refs and no-claim callers do not acquire ownership. Tasks sent with its projectId add to its time, tokens and cost. " + FactoryArgument),
         new(McpToolNames.CompleteProject, typeof(CompleteProjectInput), typeof(CompleteProjectResult), "Mark the project finished",
             "When the work is done (or failed): summary for the dashboard, status completed|failed, refs (PRs, branches), and `usage` {model, tokensIn, tokensOut, activeSeconds, estimatedCostUsd?} " +
             "for your own session (its own line in the totals; leave it out when unknown: under Claude Code and Codex the local server reads only usage not yet assigned to another project from this session's log, with a persisted checkpoint; unavailable usage is omitted with a notice). " +
@@ -179,6 +182,10 @@ public static class McpToolCatalog
             "Propose a change to the workspace rule book when you learned something the next agent should know: `action` add (give `rule` {kind, title, text, scope?, tags?}), " +
             "edit (one id in ruleIds and the new rule), retire (ruleIds) or merge (ruleIds and the rule that replaces them), with a one-sentence `reason` and `jobId` when it came from a workflow job. " +
             "A person approves it unless the workspace applies agent proposals at once; the result's state says which. Keep rules short and specific; search first so you don't add a duplicate.") { Features = McpCatalogFeatures.Rules },
+        new(McpToolNames.ListFactories, typeof(ListFactoriesInput), typeof(ListFactoriesResult), "List factories",
+            "List the factories you can see: each one's id, name, repositories and whether you can start work in it. " +
+            "When find_project or ensure_project fails with field factory and a factories list, show the person those names, ask which one, and call again with `factory` set to their choice.",
+            ReadOnly: true) { Features = McpCatalogFeatures.Factories },
     ];
 
     /// <summary>
@@ -189,7 +196,7 @@ public static class McpToolCatalog
         [McpToolNames.Inbox, McpToolNames.Progress, McpToolNames.Settle, McpToolNames.FetchAttachment, McpToolNames.RulesSearch, McpToolNames.RulesPropose];
 
     /// <summary>Features the local server lists a tool for only when the service supports them.</summary>
-    private const McpCatalogFeatures LocalGated = McpCatalogFeatures.Workflows | McpCatalogFeatures.Rules;
+    private const McpCatalogFeatures LocalGated = McpCatalogFeatures.Workflows | McpCatalogFeatures.Rules | McpCatalogFeatures.Factories;
 
     private static readonly Dictionary<string, McpToolSpec> ByName = Specs.ToDictionary(s => s.Name, StringComparer.Ordinal);
 

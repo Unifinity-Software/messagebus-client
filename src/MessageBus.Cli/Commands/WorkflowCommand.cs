@@ -22,10 +22,13 @@ internal static class WorkflowCommand
     {
         var command = new Command("workflow", "List, inspect, export, import and check workflows.");
         var json = ScriptRunner.JsonOption();
-        var list = new Command("list", "List the workspace's workflows.") { json };
+        var factory = ScriptCommands.FactoryOption();
+        factory.Description = "Only this factory's workflows, by name or id (see mbus factory list).";
+        var list = new Command("list", "List the workspace's workflows.") { factory, json };
         list.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
-            var workflows = await api.GetAsync("workflows", ct);
+            var factoryId = await api.ResolveFactoryAsync(parse.GetValue(factory), ct);
+            var workflows = await api.GetAsync("workflows" + (factoryId is null ? "" : "?factory=" + WorkflowHttp.Escape(factoryId)), ct);
             api.Write(workflows, () =>
             {
                 foreach (var workflow in workflows!.AsArray())
@@ -265,9 +268,26 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
         });
     }
 
-    internal async Task<JsonNode> ResolveWorkflowAsync(string name, bool publishedOnly, CancellationToken ct)
+    internal const string NoFactories = "This server has no factories yet.";
+
+    /// <summary>The factories the caller can see (<c>GET factories</c>).</summary>
+    internal async Task<JsonArray> FactoriesAsync(CancellationToken ct) =>
+        (await SendAsync(HttpMethod.Get, "factories", null, ct, NoFactories))?.AsArray() ?? [];
+
+    /// <summary>A factory's id from its id or name (either case); null when none was given.</summary>
+    internal async Task<string?> ResolveFactoryAsync(string? nameOrId, CancellationToken ct)
     {
-        var workflows = (await GetAsync("workflows", ct))!.AsArray();
+        if (string.IsNullOrWhiteSpace(nameOrId)) return null;
+        var factories = await FactoriesAsync(ct);
+        var match = factories.FirstOrDefault(f => string.Equals(f?["id"]?.ToString(), nameOrId, StringComparison.OrdinalIgnoreCase))
+            ?? factories.FirstOrDefault(f => string.Equals(f?["name"]?.ToString(), nameOrId.Trim(), StringComparison.OrdinalIgnoreCase));
+        return match?["id"]?.ToString()
+            ?? throw new CliException($"No factory is called '{nameOrId}'. Your factories: {string.Join(", ", factories.Select(f => f!["name"]!.ToString()))}.", ScriptExitCodes.InvalidInput);
+    }
+
+    internal async Task<JsonNode> ResolveWorkflowAsync(string name, bool publishedOnly, CancellationToken ct, string? factoryId = null)
+    {
+        var workflows = (await GetAsync("workflows" + (factoryId is null ? "" : "?factory=" + Escape(factoryId)), ct))!.AsArray();
         var match = workflows.FirstOrDefault(w => string.Equals(w?["id"]?.ToString(), name, StringComparison.OrdinalIgnoreCase)
             || string.Equals(w?["name"]?.ToString(), name, StringComparison.OrdinalIgnoreCase));
         if (match is not null && (!publishedOnly || match["state"]?.ToString() == "published" && match["publishedVersion"] is not null)) return match;

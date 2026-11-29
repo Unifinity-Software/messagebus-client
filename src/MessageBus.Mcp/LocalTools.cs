@@ -108,6 +108,9 @@ internal sealed partial class LocalTools : IAsyncDisposable
             if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Rules
                 && !await RulesSupportedAsync(ct))
                 return McpToolCatalog.Error(new McpError { Code = McpErrorCodes.Unsupported, Message = RulesUnavailable });
+            if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Factories
+                && !await FactoriesSupportedAsync(ct))
+                return McpToolCatalog.Error(new McpError { Code = McpErrorCodes.Unsupported, Message = FactoriesUnavailable });
             using var git = Git.PrepareWith(_o.PrepareGit);
             _clientKind ??= AgentKindOf(clientName);
             _agent ??= _o.Agent ?? _o.Session?.AgentId ?? Delivery?.AgentId ?? _clientKind;
@@ -128,6 +131,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 McpToolNames.JobStatus => Ok(await JobStatusAsync(Read<JobStatusInput>(arguments), ct)),
                 McpToolNames.RulesSearch => Ok(await RulesSearchAsync(Read<RulesSearchInput>(arguments), ct)),
                 McpToolNames.RulesPropose => Ok(await RulesProposeAsync(Read<RulesProposeInput>(arguments), ct)),
+                McpToolNames.ListFactories => Ok(await ListFactoriesAsync(ct)),
                 McpToolNames.FindJob => await PassThroughAsync(McpToolNames.FindProject, arguments, ct),
                 McpToolNames.EnsureProject or McpToolNames.EnsureJob => Ok(await EnsureProjectAsync(Read<EnsureProjectInput>(arguments), ct)),
                 McpToolNames.FetchAttachment => Ok(await FetchAttachmentAsync(Read<FetchAttachmentInput>(arguments), ct)),

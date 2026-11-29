@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using MessageBus.Cli.Configuration;
+using MessageBus.Cli.Scripts;
 using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Mcp;
@@ -244,6 +245,79 @@ public sealed class JobWorkflowCommandTests
         }
         machine.Server.Single(HttpMethod.Post, Root + "jobs/job_test/stop");
         machine.Server.Single(HttpMethod.Post, Root + "jobs/job_test/steps/code/retry");
+    }
+
+    [Fact]
+    public async Task Factory_list_and_the_factory_filter_resolve_names_to_ids()
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "factories", _ => Json("""
+                [{"id":"fac_default","name":"Main","isDefault":true,"repositories":[],"role":"factory-admin"},
+                 {"id":"fac_shop","name":"Shop","isDefault":false,"repositories":[{"platform":"github","repository":"acme/shop","kind":"app"}],"role":"viewer"}]
+                """))
+            .On(HttpMethod.Get, Root + "jobs", _ => Json("[]"));
+
+        var list = await machine.RunAsync("factory", "list");
+        Assert.True(list.ExitCode == 0, list.Error);
+        Assert.Contains("Shop (fac_shop)  viewer", list.Output);
+        Assert.Contains("  acme/shop  github  app", list.Output);
+
+        var jobs = await machine.RunAsync("job", "list", "--factory", "shop", "--json");
+        Assert.True(jobs.ExitCode == 0, jobs.Error);
+        Assert.Contains("factory=fac_shop", machine.Server.Single(HttpMethod.Get, Root + "jobs").Uri.Query);
+
+        var unknown = await machine.RunAsync("job", "list", "--factory", "Warehouse");
+        Assert.Equal(ScriptExitCodes.InvalidInput, unknown.ExitCode);
+        Assert.Contains("Main, Shop", unknown.Error);
+    }
+
+    [Fact]
+    public async Task Factory_list_says_when_the_server_has_no_factories()
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "factories", _ => new HttpResponseMessage(HttpStatusCode.NotFound));
+
+        var run = await machine.RunAsync("factory", "list");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("This server has no factories yet.", run.Error);
+    }
+
+    [Fact]
+    public async Task Job_ensure_sends_the_factory_and_shows_the_choices_when_the_server_asks()
+    {
+        using var machine = Machine(false);
+        JsonNode? arguments = null;
+        machine.Server.On(HttpMethod.Post, "/mcp", request =>
+        {
+            var message = JsonNode.Parse(request.BodyText)!;
+            if (message["id"] is not { } id) return new(HttpStatusCode.Accepted);
+            if (message["method"]!.ToString() is not ("initialize" or "tools/call"))
+                return Json(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(),
+                    ["error"] = new JsonObject { ["code"] = -32601, ["message"] = "Method not found" },
+                }.ToJsonString());
+            JsonNode result;
+            if (message["method"]!.ToString() == "initialize")
+            {
+                result = JsonNode.Parse("""{"capabilities":{"tools":{}},"serverInfo":{"name":"test","version":"1"}}""")!;
+                result["protocolVersion"] = message["params"]!["protocolVersion"]!.DeepClone();
+            }
+            else
+            {
+                arguments = message["params"]!["arguments"]!.DeepClone();
+                const string choose = """{"code":"invalid-input","message":"Choose a factory.","field":"factory","factories":[{"id":"fac_a","name":"Shop"},{"id":"fac_b","name":"Warehouse"}]}""";
+                result = new JsonObject { ["isError"] = true, ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = choose }) };
+            }
+            return Json(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = result }.ToJsonString());
+        });
+
+        var run = await machine.RunAsync("job", "ensure", "gh:acme/shop#7", "--title", "Checkout", "--factory", "Shop");
+
+        Assert.Equal(ScriptExitCodes.InvalidInput, run.ExitCode);
+        Assert.Equal("Shop", (string?)arguments!["factory"]);
+        Assert.Contains("Choose one with --factory: Shop, Warehouse.", run.Error);
     }
 
     [Fact]

@@ -73,6 +73,98 @@ public sealed class CheckoutAuthenticationTests
         finally { isolation.Ended(run); }
     }
 
+    [Fact]
+    public async Task Other_repositories_are_checked_out_beside_the_main_one_each_with_its_own_credential()
+    {
+        await WindowsRunCapabilities.RequireGitShellAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
+        Assert.SkipWhen(git is null, "git isn't installed.");
+        await using var h = new RunnerHarness();
+        const string main = "https://git.example.test/team/app.git", tests = "https://git.example.test/team/app-tests.git",
+            missing = "https://git.example.test/team/gone.git";
+        var sources = new Dictionary<string, string>();
+        foreach (var (url, text) in new[] { (main, "App"), (tests, "Tests") })
+        {
+            var source = Directory.CreateDirectory(Path.Combine(h.Scratch, Path.GetFileNameWithoutExtension(url))).FullName;
+            await Git.RunAsync(source, ["init", "--quiet"], ct);
+            await File.WriteAllTextAsync(Path.Combine(source, "README.md"), text, ct);
+            await Git.RunAsync(source, ["add", "."], ct);
+            await Git.RunAsync(source, ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false",
+                "commit", "--quiet", "-m", "Initial"], ct);
+            sources[url] = source;
+        }
+        sources[missing] = Path.Combine(h.Scratch, "no-such-repository");
+        using var run = RunWorkspace.Create(h.WorkRoot, "dlv_multi", 1);
+        var task = h.Task("dlv_multi", environment: new RunEnvironment { Checkout = CheckoutMode.Clone });
+        task = task with
+        {
+            Envelope = task.Envelope with
+            {
+                Refs =
+                [
+                    new Ref { Kind = RefKinds.Repository, Repo = "team/app-tests", Url = tests },
+                    new Ref { Kind = "git.repo", Url = main },
+                    new Ref { Kind = RefKinds.Repository, Url = main },
+                    new Ref { Kind = RefKinds.Repository, Repo = "team/gone", Url = missing },
+                ],
+            },
+        };
+        var profile = new PermissionProfile { Name = "worker" };
+        var isolation = RunIsolation.Create(new RunIsolationOptions
+        {
+            WorkRoot = h.WorkRoot, HomeDirectory = h.Home, Requested = IsolationLevel.Basic, Credentials = new PerRepositoryCredential(),
+        }, TextWriter.Null);
+        await isolation.PrepareAsync(run, task, profile, ct);
+        var passwords = new Dictionary<string, string>();
+        try
+        {
+            var error = await run.CheckOutAsync(task, _ => git, null, ct, launch =>
+            {
+                launch = isolation.Wrap(launch, run, profile);
+                if (launch.Arguments.Contains("clone") && launch.Arguments.FirstOrDefault(a => a.StartsWith("https://", StringComparison.Ordinal)) is { } url)
+                {
+                    var answer = new List<string>();
+                    using var probe = AgentProcess.Start(launch with { Arguments = ["credential", "fill"], StandardInput = $"url={url}\n\n" }, answer.Add);
+                    Assert.Equal(0, probe.WaitForExitAsync().GetAwaiter().GetResult());
+                    passwords[url] = answer.Single(l => l.StartsWith("password=", StringComparison.Ordinal));
+                }
+                foreach (var (remote, source) in sources) launch = TestRepositoryRemote.Map(launch, remote, source);
+                return launch;
+            });
+
+            Assert.True(error is null, error);
+            Assert.Equal("App", await File.ReadAllTextAsync(Path.Combine(run.WorkTree, "README.md"), ct));
+            Assert.Collection(run.OtherRepositories,
+                tested =>
+                {
+                    Assert.Equal(("team/app-tests", null), (tested.Repository, tested.Error));
+                    Assert.Equal(Path.Combine(Path.GetDirectoryName(run.WorkTree)!, "app-tests"), tested.Folder);
+                    Assert.Equal("Tests", File.ReadAllText(Path.Combine(tested.Folder, "README.md")));
+                },
+                gone =>
+                {
+                    Assert.Equal("team/gone", gone.Repository);
+                    Assert.NotNull(gone.Error);
+                    Assert.False(Directory.Exists(gone.Folder));
+                });
+            Assert.Equal("password=secret-for-team/app", passwords[main]);
+            Assert.Equal("password=secret-for-team/app-tests", passwords[tests]);
+            Assert.Contains("- `team/app-tests`: `../app-tests`", TaskPrompt.OtherRepositories(run));
+        }
+        finally { isolation.Ended(run); }
+    }
+
+    private sealed class PerRepositoryCredential : IRepoCredentialSource
+    {
+        public string Description => "One fixture credential per repository";
+        public Task<RepoCredential?> IssueAsync(RepoCredentialRequest request, CancellationToken cancellationToken) =>
+            Task.FromResult<RepoCredential?>(new RepoCredential
+            {
+                UserName = "fixture", Secret = "secret-for-" + request.Repository.AbsolutePath.Trim('/')[..^4], ExpiresAt = DateTimeOffset.MaxValue,
+            });
+    }
+
     internal sealed class FixtureCredential : IRepoCredentialSource
     {
         public string Description => "Fixture repository credential";
