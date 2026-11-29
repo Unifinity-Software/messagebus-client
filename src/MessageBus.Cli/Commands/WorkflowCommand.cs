@@ -356,13 +356,25 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
             ?? throw new CliException($"No factory is called '{nameOrId}'. Your factories: {string.Join(", ", factories.Select(f => f!["name"]!.ToString()))}.", ScriptExitCodes.InvalidInput);
     }
 
-    internal async Task<JsonNode> ResolveWorkflowAsync(string name, bool publishedOnly, CancellationToken ct, string? factoryId = null)
+    internal async Task<JsonNode> ResolveWorkflowAsync(string name, bool publishedOnly, CancellationToken ct, string? factoryId = null, string? workItem = null)
     {
-        var workflows = (await GetAsync("workflows" + (factoryId is null ? "" : "?factory=" + Escape(factoryId)), ct))!.AsArray();
-        var match = workflows.FirstOrDefault(w => string.Equals(w?["id"]?.ToString(), name, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(w?["name"]?.ToString(), name, StringComparison.OrdinalIgnoreCase));
-        if (match is not null && (!publishedOnly || match["state"]?.ToString() == "published" && match["publishedVersion"] is not null)) return match;
+        var route = "workflows" + (factoryId is null ? "" : "?factory=" + Escape(factoryId));
+        if (workItem is not null)
+        {
+            var preferred = (await GetAsync(route + (factoryId is null ? "?" : "&") + "workItem=" + Escape(workItem), ct))!.AsArray();
+            if (FindMatch(preferred) is { } selected) return selected;
+        }
+        var workflows = (await GetAsync(route, ct))!.AsArray();
+        if (FindMatch(workflows) is { } match) return match;
         throw new CliException($"Workflow '{name}' is unknown or unpublished. Available workflows: {string.Join(", ", workflows.Select(w => w!["name"]!.ToString()))}.", ScriptExitCodes.InvalidInput);
+
+        JsonNode? FindMatch(JsonArray list)
+        {
+            var match = list.FirstOrDefault(w => string.Equals(w?["id"]?.ToString(), name, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(w?["name"]?.ToString(), name, StringComparison.OrdinalIgnoreCase));
+            return match is not null && (!publishedOnly || match["state"]?.ToString() == "published" && match["publishedVersion"] is not null)
+                ? match : null;
+        }
     }
 
     internal void Write(JsonNode? value, Action text)

@@ -44,7 +44,7 @@ internal static class JobCommand
         {
             if (parse.GetValue(limit) is < 0) throw new CliException("The spending limit cannot be negative.", ScriptExitCodes.InvalidInput);
             var factoryId = await api.ResolveFactoryAsync(parse.GetValue(factory), ct);
-            var selected = await api.ResolveWorkflowAsync(parse.GetValue(workflow)!, true, ct, factoryId);
+            var selected = await api.ResolveWorkflowAsync(parse.GetValue(workflow)!, true, ct, factoryId, parse.GetValue(item));
             var issue = await GitHubWorkItem.ReadAsync(parse.GetValue(item)!, host.Time, host.RunWorkItemCommand, ct);
             var body = JsonNode.Parse(MessageBusJson.Serialize(new StartJobRequest
             {

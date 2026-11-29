@@ -1236,7 +1236,8 @@ switched on for this workspace.”
   each workflow's `id`, `name`, `description`, `state`, optional
   `publishedVersion`, and `settings`.
 - `start_job {workItem, workflow, instructions?, limitUsd?, runsOn?}` resolves
-  `workflow` as a case-insensitive id or name using `GET workflows` and
+  `workflow` as a case-insensitive id or name using `GET workflows?workItem=<key>`,
+  falling back to `GET workflows` if no match is found, and
   posts the resolved `workflowId` with the other fields to `POST jobs`.
   For GitHub items, the local tool also tries the starter's own `gh` to supply
   the optional `workItemTitle` and `workItemBody` described below.
@@ -1324,6 +1325,12 @@ Routes below are relative to `/api/w/{workspaceId}/`:
   also returns optional `draft` and `published` paths. Settings include
   `startsWhen`, `runsOn`, optional `spendingLimitUsd`, `loopLimit`, `whoCanStart`,
   `asks` and `keepExhibitsLocked`. Paths have `schema`, `steps` and `arrows`.
+  The optional `workItem=<key>` query filters workflows to the factory owning
+  the work item's repository; it leaves the list unfiltered when no factory owns
+  that repository and combines with `factory=<id>`. Older servers ignore `workItem`.
+  Both job start paths try this list first, then their usual lookup if no match
+  is found (or no published match for the CLI). CLI `--factory` applies to both
+  lookups. MCP name ambiguity is checked within the list being used.
 - `GET workflow-templates` returns a plain array of templates with `id` and `name`.
   The CLI resolves `workflow create --template` by id first, then name, without regard
   to case. `POST workflows` accepts `{name, templateId?, factoryId?}` and returns the
@@ -1361,6 +1368,8 @@ Routes below are relative to `/api/w/{workspaceId}/`:
 - `POST jobs` accepts `{workItem, workflowId, instructions?, limitUsd?, runsOn?, workItemTitle?, workItemBody?}`
   and returns a job. The CLI resolves a published workflow by id or name without
   regard to case, then prints `<server base URL>/jobs/<id>` and returns immediately.
+  The service can refuse a workflow from a different repository factory with
+  HTTP 409; the clients preserve its error message for the caller.
   For `gh:owner/repo#n`, both local start paths try
   `gh issue view n --repo github.com/owner/repo --json title,body`, using the starter's existing
   GitHub CLI sign-in on github.com regardless of `GH_HOST`, with prompts disabled and a five-second timeout. The title

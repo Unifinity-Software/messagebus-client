@@ -46,9 +46,11 @@ public sealed class JobToolsTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Starts_a_job_by_workflow_name_and_returns_the_dashboard_link(bool ghWorks)
+    [InlineData(true, "preferred")]
+    [InlineData(false, "preferred")]
+    [InlineData(true, "fallback")]
+    [InlineData(true, "legacy")]
+    public async Task Starts_a_job_by_workflow_name_and_returns_the_dashboard_link(bool ghWorks, string lookup)
     {
         using var machine = new TestMachine();
         System.Diagnostics.ProcessStartInfo? command = null;
@@ -58,9 +60,14 @@ public sealed class JobToolsTests
             return Task.FromResult(ghWorks ? (0, """{"title":"  Add due dates  ","body":"Keep the issue context."}""") : (1, ""));
         };
         SetCapability(machine, true);
+        const string workflows = """[{"id":"wf_feature","name":"Feature","description":"Implement an issue","state":"published","publishedVersion":3,"settings":{"runsOn":"workspace"}}]""";
+        var allWorkflows = JsonNode.Parse(workflows)!.AsArray();
+        allWorkflows.Insert(0, JsonNode.Parse("""{"id":"wf_other","name":"Feature","state":"published","publishedVersion":1,"factoryId":"fac_other"}"""));
         machine.Server
-            .On(HttpMethod.Get, "/api/w/ws_test/workflows", _ =>
-                Json("""[{"id":"wf_feature","name":"Feature","description":"Implement an issue","state":"published","publishedVersion":3,"settings":{"runsOn":"workspace"}}]"""))
+            .On(HttpMethod.Get, "/api/w/ws_test/workflows", request =>
+                request.Uri.Query.Contains("workItem=", StringComparison.Ordinal)
+                    ? Json(lookup == "fallback" ? "[]" : workflows)
+                    : Json(lookup == "preferred" ? allWorkflows.ToJsonString() : workflows))
             .On(HttpMethod.Post, "/api/w/ws_test/jobs", _ =>
                 Json("""{"id":"job_test","state":"running","workflow":{"id":"wf_feature","name":"Feature","version":3}}""", HttpStatusCode.Created));
         using var http = Client(machine);
@@ -85,7 +92,10 @@ public sealed class JobToolsTests
             expected["workItemBody"] = "Keep the issue context.";
         }
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(request.BodyText), expected));
-        Assert.Equal(3, machine.Server.Requests.Count);
+        var lookups = machine.Server.Requests.Where(r => r.Uri.AbsolutePath == "/api/w/ws_test/workflows").ToArray();
+        Assert.Equal("?workItem=gh%3Aowner%2Frepo%2342", lookups[0].Uri.Query);
+        Assert.Equal(lookup == "fallback" ? 2 : 1, lookups.Length);
+        Assert.Equal(lookup == "fallback" ? 4 : 3, machine.Server.Requests.Count);
     }
 
     [Fact]
