@@ -1266,11 +1266,14 @@ runner-started workers) and the optional `result.rulesApplied` field of
 - `rules_search {query?, tags?, kind?}` reads `GET search?q=&tags=&kind=`
   (`tags` comma-separated; `kind` is `must`, `known-issue` or `tip`) and returns
   `{rules}`, each with `id`, `version`, `kind`, `title`, `text`, `scope`
-  {workflow?, step?, role?, repo?}, `tags` and `replaces?`.
+  {workflow?, step?, role?, repo?, factory?}, `tags` and `replaces?`.
 - `rules_propose {action, ruleIds?, rule?, reason?, jobId?}` posts the
   arguments unchanged to `POST proposals`. `action` is `add` (with `rule`),
   `edit` (one id and `rule`), `retire` (`ruleIds`) or `merge` (`ruleIds` and
-  `rule`); `rule` is `{kind, title, text, scope?, tags?, replaces?}`. It returns
+  `rule`); `rule` is `{kind, title, text, scope?, tags?, replaces?}`.
+  During tidy-up, set `rule.scope.factory` to the factory id shown for the rules
+  being tidied when proposing an add or merge. For Learn proposals, supply
+  `jobId` so the service uses the job's factory. It returns
   `{id, action, state}`, where `state` is `pending` or, when the workspace
   applies agent proposals at once, `approved`.
 - `SettleResult.rulesApplied` is an optional list of the rule ids the agent

@@ -119,7 +119,7 @@ internal static class ContractSamples
     public static readonly RuleSummary RuleExample = new()
     {
         Id = "rul_example", Version = 2, Kind = "known-issue", Title = "Flaky login test", Text = "Retry it once.",
-        Scope = new RuleScope { Workflow = "wf_feature", Step = "build", Role = "developer", Repo = "gh:owner/repo" },
+        Scope = new RuleScope { Workflow = "wf_feature", Step = "build", Role = "developer", Repo = "gh:owner/repo", Factory = "fac_example" },
         Tags = ["tests"], Replaces = "rul_broader",
     };
     public static readonly RuleDraft RuleDraftExample = new()

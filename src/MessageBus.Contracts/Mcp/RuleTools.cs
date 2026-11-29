@@ -30,6 +30,9 @@ public sealed record RulesSearchResult
 /// <summary>Where a rule applies. Every field that is set must match; none set means the whole workspace.</summary>
 public sealed record RuleScope
 {
+    /// <summary>Factory id, such as <c>fac_example</c>.</summary>
+    public string? Factory { get; init; }
+
     /// <summary>Workflow id.</summary>
     public string? Workflow { get; init; }
 

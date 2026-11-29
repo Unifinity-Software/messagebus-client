@@ -111,6 +111,59 @@ public sealed class DotnetToolUpdaterTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Older_mac_supervisor_requires_an_invoked_update_hook(bool invokesHook)
+    {
+        const string root = "/fake home/.mbus";
+        const string mbus = "/fake home/tools/mbus";
+        var hook = DotnetToolUpdater.Sh(Path.Combine(root, "update", "wrapper.sh"));
+        var stop = DotnetToolUpdater.Sh(Path.Combine(root, RunnerInstance.StopFile));
+        var invocation = invokesHook ? $"/bin/sh {hook} &" : $": {hook}";
+        // The supervisor shipped in 1.4.2 started and waited on the hook directly.
+        var script = $$"""
+            child=
+            stop_supervisor() {
+                trap '' TERM INT
+                if [ -n "$child" ]; then
+                    kill -TERM "$child" 2>/dev/null || :
+                    wait "$child" 2>/dev/null || :
+                fi
+                exit 0
+            }
+            trap stop_supervisor TERM INT
+            while [ ! -f {{stop}} ]; do
+                if [ -f {{hook}} ]; then
+                    {{invocation}}
+                    child=$!
+                    wait "$child"
+                    child=
+                fi
+                [ -f {{stop}} ] && exit 0
+                "$@" &
+                child=$!
+                wait "$child"
+                result=$?
+                child=
+                [ "$result" -eq 0 ] && exit 0
+                [ -f {{stop}} ] && exit 0
+                printf 'mbus runner supervisor: runner exited with code %s; restarting in 5 seconds.\n' "$result" >&2
+                sleep 5 &
+                child=$!
+                wait "$child"
+                child=
+            done
+            exit 0
+            """;
+        var definition = new XElement("plist", new XElement("dict",
+            new XElement("key", "ProgramArguments"),
+            new XElement("array", new[] { "/bin/sh", "-c", script, MacRunnerSupervisor.ArgumentMarker, mbus, "runner" }
+                .Select(arg => new XElement("string", arg))))).ToString();
+
+        Assert.Equal(invokesHook, RunnerServiceCommand.HasUpdateStep(ServicePlatform.MacOs, definition, root, mbus));
+    }
+
+    [Theory]
     [InlineData("stable", "1.0.0")]
     [InlineData("preview", "1.1.0-preview.2")]
     public void Latest_obeys_channel_and_stable_falls_back_to_preview(string channel, string expected)

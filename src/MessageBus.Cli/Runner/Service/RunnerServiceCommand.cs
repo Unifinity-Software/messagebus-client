@@ -610,10 +610,8 @@ internal static class RunnerServiceCommand
             IEnumerable<string> tokens;
             if (platform == ServicePlatform.MacOs)
             {
-                var items = root.Element("dict")!.Elements().ToList();
-                var index = items.FindIndex(e => e.Name == "key" && e.Value == "ProgramArguments");
-                tokens = items[index + 1].Elements("string").Select(e => e.Value);
-                var argv = tokens.ToArray();
+                var argv = MacProgramArguments(root);
+                tokens = argv;
                 if (argv is ["/bin/sh", "-c", _, MacRunnerSupervisor.ArgumentMarker, .. var supervised])
                     tokens = supervised;
                 else if (argv is ["/bin/sh", "-c", var shell] && shell.LastIndexOf("; exec ", StringComparison.Ordinal) is var exec && exec >= 0)
@@ -666,12 +664,27 @@ internal static class RunnerServiceCommand
                 var args = root.Descendants().First(e => e.Name.LocalName == "Arguments").Value;
                 return args.Contains($"(if exist \"{hook}\" call \"{hook}\") & ", StringComparison.Ordinal);
             }
-            var scripts = root.Descendants("array").SelectMany(e => e.Elements("string")).Select(e => e.Value);
             var quotedHook = Update.DotnetToolUpdater.Sh(hook);
-            return scripts.Any(script => script.Contains($"if [ -f {quotedHook} ]; then /bin/sh {quotedHook}; fi; exec ", StringComparison.Ordinal)
-                || script.Contains(MacRunnerSupervisor.Script(directory), StringComparison.Ordinal));
+            return MacProgramArguments(root.Root!) switch
+            {
+                ["/bin/sh", "-c", var script, MacRunnerSupervisor.ArgumentMarker, _, ..] =>
+                    MacRunnerSupervisor.HasUpdateHook(script, quotedHook),
+                ["/bin/sh", "-c", var script] =>
+                    script.TrimStart().StartsWith($"if [ -f {quotedHook} ]; then /bin/sh {quotedHook}; fi; exec ", StringComparison.Ordinal),
+                _ => false
+            };
         }
         catch (Exception ex) when (ex is System.Xml.XmlException or InvalidOperationException or ArgumentException) { return false; }
+    }
+
+    private static string[] MacProgramArguments(System.Xml.Linq.XElement root)
+    {
+        var items = root.Element("dict")?.Elements().ToList() ?? [];
+        var index = items.FindIndex(e => e.Name == "key" && e.Value == "ProgramArguments");
+        if (index < 0 || index + 1 >= items.Count || items[index + 1].Name != "array")
+            return [];
+
+        return items[index + 1].Elements("string").Select(e => e.Value).ToArray();
     }
 
     private static IEnumerable<string> ShTokens(string line)
