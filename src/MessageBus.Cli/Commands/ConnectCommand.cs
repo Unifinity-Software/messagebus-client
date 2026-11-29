@@ -29,23 +29,23 @@ internal static class ConnectCommand
         var json = new Option<bool>("--json") { Description = "With --rescan: print the scan as JSON." };
 
         var command = new Command("connect", "Set up this machine's coding agents to use messagebus.ai.") { agent, rescan, yes, json };
-        command.SetAction((parse, ct) =>
+        command.SetServerAction(host, (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
             return parse.GetValue(rescan)
                 ? RescanAsync(context, parse.GetValue(json), ct)
                 : ConnectAsync(context, parse.GetValue(agent), parse.GetValue(yes), ct);
-        });
+        }, json);
         return command;
     }
 
     private static async Task<int> RescanAsync(CommandContext context, bool json, CancellationToken ct)
     {
         var keyCheck = await WorkspaceKeyReadiness.CheckAsync(context, ct);
-        if (keyCheck.CouldNotCheck) await context.Host.Error.WriteLineAsync(keyCheck.Problem);
         var inventory = await AgentScanner.BuildInventoryAsync(context.Host, context.Settings.Stored.MachineId, context.Settings.Location, ct);
         inventory = WorkspaceKeyReadiness.Apply(inventory, keyCheck);
         var sent = await TrySendInventoryAsync(context, inventory, ct);
+        if (keyCheck.CouldNotCheck) await context.Host.Error.WriteLineAsync(keyCheck.Problem);
         if (json)
         {
             await context.Host.Out.WriteLineAsync(MessageBusJson.Serialize(inventory));

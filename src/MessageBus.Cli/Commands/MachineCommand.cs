@@ -18,7 +18,7 @@ internal static class MachineCommand
     {
         var label = new Argument<string>("location") { Description = "Where this machine is, for example \"Mac mini\"." };
         var setLocation = new Command("set-location", "Change where the dashboard says this machine is.") { label };
-        setLocation.SetAction(async (parse, ct) =>
+        setLocation.SetServerAction(host, async (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
             var location = parse.GetValue(label)!.Trim();
@@ -47,7 +47,7 @@ internal static class MachineCommand
             Description = "Confirm you have finished or closed any Git installer, then clear the local safety pause. Installs nothing.",
         };
         var setup = new Command("setup", "Ask this machine's running runner to install Git after owner approval.") { tool, acknowledgeInterrupted };
-        setup.SetAction(async (parse, ct) =>
+        setup.SetServerAction(host, async (parse, ct) =>
         {
             if (Security.RunContext.IsInsideRun(host.GetEnvironmentVariable)) throw new CliException("Tool setup cannot run inside an agent task.");
             if (!string.Equals(parse.GetValue(tool), "git", StringComparison.OrdinalIgnoreCase)) throw new CliException("Only Git can be set up. Use mbus machine setup git.");

@@ -22,6 +22,59 @@ public sealed class JobWorkflowCommandTests
         """;
 
     [Theory]
+    [InlineData("job", true)]
+    [InlineData("job", false)]
+    [InlineData("workflow", true)]
+    [InlineData("workflow", false)]
+    [InlineData("factory", true)]
+    [InlineData("factory", false)]
+    public async Task Discovery_failure_is_a_short_unavailable_error(string family, bool json)
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, "/api/server", _ => new(HttpStatusCode.BadGateway));
+
+        var run = await machine.RunAsync([family, .. (family == "factory" ? new[] { "list" } : ["show", "test_id"]), .. (json ? new[] { "--json" } : [])]);
+
+        const string message = "The server couldn't be reached (502). Try again in a moment.";
+        Assert.Equal(ScriptExitCodes.Unavailable, run.ExitCode);
+        Assert.Equal(message + Environment.NewLine, run.Error);
+        if (json)
+        {
+            var error = JsonNode.Parse(run.Output)!["error"]!;
+            Assert.Equal(McpErrorCodes.Unavailable, (string?)error["code"]);
+            Assert.Equal(message, (string?)error["message"]);
+        }
+        else Assert.Empty(run.Output);
+        var discovery = Assert.Single(machine.Server.Requests);
+        Assert.Equal("/api/server", discovery.Uri.AbsolutePath);
+        Assert.Null(discovery.Header("Authorization"));
+    }
+
+    [Theory]
+    [InlineData("network", "The server couldn't be reached. Try again in a moment.")]
+    [InlineData("refused", "Anonymous discovery refused (403); credentials were not sent.")]
+    [InlineData("malformed", "Malformed server discovery; credential use refused.")]
+    public async Task Discovery_transport_errors_and_binding_refusals_do_not_escape(string failure, string message)
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, "/api/server", _ => failure switch
+        {
+            "network" => throw new HttpRequestException("Connection refused"),
+            "refused" => new(HttpStatusCode.Forbidden),
+            _ => Json("not JSON"),
+        });
+
+        var run = await machine.RunAsync("job", "show", "job_test", "--json");
+
+        Assert.Equal(ScriptExitCodes.Unavailable, run.ExitCode);
+        Assert.Equal(message + Environment.NewLine, run.Error);
+        var error = JsonNode.Parse(run.Output)!["error"]!;
+        Assert.Equal(McpErrorCodes.Unavailable, (string?)error["code"]);
+        Assert.Equal(message, (string?)error["message"]);
+        Assert.All(machine.Server.Requests, r => Assert.Equal("/api/server", r.Uri.AbsolutePath));
+    }
+
+    [Theory]
     [InlineData("preferred", false)]
     [InlineData("preferred", true)]
     [InlineData("fallback", false)]

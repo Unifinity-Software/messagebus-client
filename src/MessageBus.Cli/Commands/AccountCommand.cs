@@ -29,7 +29,7 @@ internal static class AccountCommand
         // open at the end so the person can read how it went.
         var fromDashboard = new Option<bool>("--from-dashboard") { Description = "Started from the messagebus.ai dashboard.", Hidden = true };
         var add = new Command("add", "Add another Claude Code or Codex account and sign in to it.") { agent, name, noLogin, central, credential, machines, fromDashboard };
-        add.SetAction(async (parse, ct) =>
+        add.SetServerAction(host, async (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
             var kind = parse.GetValue(agent) is { } given ? ParseKind(given) : AskKind(context);
@@ -70,7 +70,7 @@ internal static class AccountCommand
 
         var which = new Argument<string>("account") { Description = "The account's name or id." };
         var login = new Command("login", "Sign in to an account again, for example after its sign-in expired.") { which };
-        login.SetAction(async (parse, ct) =>
+        login.SetServerAction(host, async (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
             var store = Store(host);
@@ -80,7 +80,7 @@ internal static class AccountCommand
         });
 
         var list = new Command("list", "List the accounts on this machine and whether each is signed in.");
-        list.SetAction(async (parse, ct) =>
+        list.SetServerAction(host, async (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
             var accounts = Store(host).Load();
@@ -113,7 +113,7 @@ internal static class AccountCommand
         });
 
         var remove = new Command("remove", "Remove an account and delete its sign-in from this machine.") { which };
-        remove.SetAction(async (parse, ct) =>
+        remove.SetServerAction(host, async (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
             var store = Store(host);
