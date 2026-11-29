@@ -12,6 +12,25 @@ internal static class MacRunnerSupervisor
     internal const string ArgumentMarker = "mbus-runner-supervisor";
     internal const int RestartDelaySeconds = 5;
 
+    internal static bool HasUpdateHook(string script, string quotedHook)
+    {
+        var guard = $"if [ -f {quotedHook} ]; then";
+        var background = $"/bin/sh {quotedHook} &";
+        var supervised = $"run_child /bin/sh {quotedHook}";
+        var lines = script.Split('\n');
+        for (var i = 1; i < lines.Length; i++)
+        {
+            if (lines[i - 1].Trim() == guard)
+            {
+                var invocation = lines[i].Trim();
+                if (invocation == background || invocation == supervised)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     internal static string Script(string directory)
     {
         var stop = DotnetToolUpdater.Sh(Path.Combine(directory, RunnerInstance.StopFile));

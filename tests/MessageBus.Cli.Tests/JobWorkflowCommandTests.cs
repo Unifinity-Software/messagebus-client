@@ -227,6 +227,7 @@ public sealed class JobWorkflowCommandTests
         machine.Server.On(HttpMethod.Get, Root + "workflows", _ => Json(Workflows))
             .On(HttpMethod.Get, "/api/caller", _ => Json("""{"subjectId":"test:starter"}"""))
             .On(HttpMethod.Get, Root + "jobs", _ => Json("[]"))
+            .On(HttpMethod.Get, Root + "jobs/job_test", _ => Json("""{"state":"running"}"""))
             .On(HttpMethod.Post, Root + "jobs/job_test/stop", _ => new(HttpStatusCode.NoContent))
             .On(HttpMethod.Post, Root + "jobs/job_test/steps/code/retry", _ => new(HttpStatusCode.NoContent));
 
@@ -245,6 +246,45 @@ public sealed class JobWorkflowCommandTests
         }
         machine.Server.Single(HttpMethod.Post, Root + "jobs/job_test/stop");
         machine.Server.Single(HttpMethod.Post, Root + "jobs/job_test/steps/code/retry");
+    }
+
+    [Fact]
+    public async Task Retry_without_a_step_retries_the_current_failed_step()
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "jobs/job_test", _ => Json("""
+            {"state":"failed","steps":[
+              {"stepId":"review","round":2,"state":"passed"},
+              {"stepId":"code","round":1,"state":"failed"},
+              {"stepId":"review","round":1,"state":"failed"}]}
+            """))
+            .On(HttpMethod.Post, Root + "jobs/job_test/steps/code/retry", _ => new(HttpStatusCode.NoContent));
+
+        var run = await machine.RunAsync("job", "retry", "job_test");
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Contains("Step retry requested.", run.Output);
+        machine.Server.Single(HttpMethod.Post, Root + "jobs/job_test/steps/code/retry");
+    }
+
+    [Theory]
+    [InlineData("succeeded", false)]
+    [InlineData("cancelled", true)]
+    public async Task Retry_of_a_finished_job_prints_the_restart_command(string state, bool specifyStep)
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "jobs/job_test", _ => Json($$$"""
+            {"state":"{{{state}}}","workItem":{"key":"gh:acme/app#42"},"workflow":{"id":"wf_fix","name":"Bug fix"}}
+            """));
+
+        var run = await machine.RunAsync(specifyStep
+            ? ["job", "retry", "job_test", "--step", "code"]
+            : ["job", "retry", "job_test"]);
+
+        Assert.Equal(ScriptExitCodes.Conflict, run.ExitCode);
+        Assert.Contains($"This job {state} and cannot be retried.", run.Error);
+        Assert.Contains("mbus job start gh:acme/app#42 --workflow \"Bug fix\"", run.Error);
+        Assert.DoesNotContain(machine.Server.Requests, request => request.Method == HttpMethod.Post);
     }
 
     [Fact]

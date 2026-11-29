@@ -153,19 +153,55 @@ internal static class JobCommand
     private static Command Change(CliHost host, CommonOptions options, bool retry)
     {
         var id = new Argument<string>("id") { Description = "The job id." };
-        var step = new Option<string>("--step") { Required = true, Description = "The step id to retry." };
+        var step = new Option<string?>("--step") { Description = "The step id to retry (defaults to the failed step)." };
         var json = ScriptRunner.JsonOption();
         var command = new Command(retry ? "retry" : "stop", retry ? "Retry a job step." : "Stop a job.") { id, json };
         if (retry) command.Options.Add(step);
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
-            var route = $"jobs/{WorkflowHttp.Escape(parse.GetValue(id)!)}" + (retry ? $"/steps/{WorkflowHttp.Escape(parse.GetValue(step)!)}/retry" : "/stop");
+            var jobRoute = $"jobs/{WorkflowHttp.Escape(parse.GetValue(id)!)}";
+            var route = retry
+                ? await RetryRouteAsync(api, jobRoute, parse.GetValue(step), ct)
+                : jobRoute + "/stop";
             var result = await api.SendAsync(HttpMethod.Post, route, null, ct);
             api.Write(result, () => host.Out.WriteLine(retry ? "Step retry requested." : "Job stop requested."));
             return 0;
         }, ct));
         return command;
     }
+
+    private static async Task<string> RetryRouteAsync(WorkflowHttp api, string jobRoute, string? stepId, CancellationToken ct)
+    {
+        var job = await api.GetAsync(jobRoute, ct);
+        var state = job?["state"]?.ToString();
+        if (state is "succeeded" or "cancelled" or "stopped")
+        {
+            var message = $"This job {state} and cannot be retried.";
+            var workItem = job?["workItem"]?["key"]?.ToString();
+            var workflow = job?["workflow"]?["name"]?.ToString() ?? job?["workflow"]?["id"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(workItem) && !string.IsNullOrWhiteSpace(workflow))
+                message += $" Start it again with: mbus job start {QuoteWorkItem(workItem)} --workflow {QuoteRestartArgument(workflow)}";
+            throw new CliException(message, ScriptExitCodes.Conflict);
+        }
+
+        stepId ??= (job?["steps"]?.AsArray() ?? [])
+            .OfType<JsonObject>()
+            .GroupBy(run => run["stepId"]?.ToString())
+            .Select(runs => runs.MaxBy(run => run["round"]?.GetValue<int>() ?? 0)!)
+            .LastOrDefault(run => run["state"]?.ToString() == "failed")?["stepId"]?.ToString();
+        if (string.IsNullOrWhiteSpace(stepId))
+            throw new CliException("This job has no failed step to retry. Specify a step with --step <step>.", ScriptExitCodes.InvalidInput);
+
+        return $"{jobRoute}/steps/{WorkflowHttp.Escape(stepId)}/retry";
+    }
+
+    private static string QuoteWorkItem(string value) =>
+        char.IsAsciiLetterOrDigit(value[0]) && value.All(c => char.IsAsciiLetterOrDigit(c) || ":/.-_#".Contains(c))
+            ? value
+            : QuoteRestartArgument(value);
+
+    private static string QuoteRestartArgument(string value) =>
+        "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("$", "\\$").Replace("`", "\\`") + "\"";
 
     private static Command Open(CliHost host, CommonOptions options)
     {
