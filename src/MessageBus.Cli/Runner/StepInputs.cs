@@ -2,15 +2,26 @@ using MessageBus.Attachments.Client;
 using System.Text;
 using System.Text.Json;
 using MessageBus.Contracts.Json;
+using MessageBus.Contracts.Mcp;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Runner;
+using MessageBus.Crypto;
+using MessageBus.Mcp;
 
 namespace MessageBus.Cli.Runner;
 
 internal sealed record PreparedStepInputs(IReadOnlyList<string> Files, IReadOnlyDictionary<string, string> InputBranches);
 
 internal sealed class UnreadableStepInputException(string step, Exception inner)
-    : IOException($"Could not read the result from step '{step}': {inner.Message}", inner);
+    : IOException($"Could not read the result from step '{step}': {inner.Message}" + KeyRecoveryHint(inner), inner)
+{
+    private static string KeyRecoveryHint(Exception error) =>
+        error is MissingKeyException
+            || (error is McpToolException { Error.Code: McpErrorCodes.Forbidden }
+                && error.Message.StartsWith(MachineKeys.KeyTrustRefusalPrefix, StringComparison.Ordinal))
+            ? " Ask a workspace admin to run mbus keys rotate <workspace|role> on their computer."
+            : "";
+}
 
 internal sealed class StepInputRepositoryUnavailableException()
     : IOException("The earlier step's code can't be applied here because its base commits are missing and the repository can't be reached. Re-run the earlier step with mbus 1.8.6 or later, or connect the repository.");

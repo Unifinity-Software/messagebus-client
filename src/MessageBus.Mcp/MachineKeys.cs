@@ -45,6 +45,7 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
 {
     /// <summary>Where <c>mbus login</c> keeps the device key (the original issue's <c>CliConfig.MachineKeyFile</c>).</summary>
     public const string MachineKeyFile = "machine-key.pem";
+    internal const string KeyTrustRefusalPrefix = "Stopped: ";
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly HashSet<(string KeyId, string MachineId)> _granted = [];
@@ -119,7 +120,7 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
     private async Task LoadGrantsCoreAsync(CancellationToken ct)
     {
         if (_machineKeyInfo is null || machineId is null) return;
-        var grants = await GetAsync<IReadOnlyList<KeyGrant>>(Route($"keys/grants?machineId={Uri.EscapeDataString(machineId)}"), ct) ?? [];
+        var grants = await GrantsAsync(machineId, ct);
         var pins = KeyTrust.Load(configDirectory, workspaceId, http.BaseAddress!.AbsoluteUri);
         var changed = false;
         foreach (var grant in grants.Where(g => g.RevokedAt is null))
@@ -226,9 +227,9 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
 
     /// <summary>
     /// The key to seal for <paramref name="target"/>: a role's key, or the workspace key for any other
-    /// target. Makes the key if there is none, replaces it first if a machine that had it may no longer
-    /// read it (an admin's machine; others are refused), checks it against the fingerprints this machine
-    /// accepted, and grants it to the machines that should hold it where they don't have it yet.
+    /// target. Makes the key if there is none, replaces it when access was removed or an admin's
+    /// computer finds no current holder, and grants it to the machines that should hold it.
+    /// Checks the recipient against the fingerprints this machine accepted before using it.
     /// </summary>
     /// <param name="target">The message's target.</param>
     /// <param name="ct">Cancels.</param>
@@ -255,6 +256,8 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
             {
                 key = state.Key;
                 await CheckTrustAsync(key);
+                if (CanManageKeys && Ring.Find(key.KeyId) is null && await NeedsRecoveryRotationAsync(key, ct))
+                    key = await RotateCoreAsync(state, ct);
             }
             await GrantAsync(key, state.Holders, ct);
             return key;
@@ -427,6 +430,42 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
 
     // ---- making, replacing and granting ----
 
+    private async Task<IReadOnlyList<KeyGrant>> GrantsAsync(string machine, CancellationToken ct) =>
+        await GetAsync<IReadOnlyList<KeyGrant>>(Route($"keys/grants?machineId={Uri.EscapeDataString(machine)}"), ct) ?? [];
+
+    private async Task<bool> NeedsRecoveryRotationAsync(PublicKeyInfo key, CancellationToken ct)
+    {
+        await RefreshDirectoryAsync(ct);
+        if (!CanManageKeys || _directory.Current(KeyScope.Machine, machineId)?.KeyId != _machineKeyInfo!.KeyId) return false;
+        await LoadGrantsCoreAsync(ct);
+        if (Ring.Find(key.KeyId) is not null) return false;
+
+        // Admin computers can hold role keys even without agents in that role.
+        var owner = GrantCrypto.OwnerOf(key);
+        var otherComputers = _directory.All.Where(k => k.Scope == KeyScope.Machine && k.RetiredAt is null
+            && k.Owner is not null && k.Owner != machineId).GroupBy(k => k.Owner!);
+        foreach (var computer in otherComputers)
+        {
+            var current = computer.MaxBy(k => k.Version)!;
+            foreach (var grant in await GrantsAsync(computer.Key, ct))
+            {
+                if (grant.MachineId != computer.Key || grant.RevokedAt is not null || grant.Role != owner || grant.KeyVersion != key.Version)
+                    continue;
+                try
+                {
+                    if (GrantCrypto.SealedToKeyId(grant) == current.KeyId
+                        && _directory.Find(grant.SigningKeyId) is { } signer && GrantCrypto.Verify(grant, workspaceId, key, signer))
+                        return false;
+                }
+                catch (CryptographicException)
+                {
+                    // A malformed grant cannot give this computer the key.
+                }
+            }
+        }
+        return true;
+    }
+
     private async Task<KeyRotationState> StateAsync(KeyScope scope, string? role, CancellationToken ct)
     {
         var query = scope == KeyScope.Workspace ? "scope=workspace" : $"scope=role&owner={Uri.EscapeDataString(role!)}";
@@ -458,7 +497,7 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
     }
 
     private static string Refusal(string problem, string trustName) =>
-        $"Stopped: {problem} This computer won't use it until someone checks it. Compare the fingerprint with the Security page or `mbus keys list` " +
+        $"{KeyTrustRefusalPrefix}{problem} This computer won't use it until someone checks it. Compare the fingerprint with the Security page or `mbus keys list` " +
         $"on an admin's computer; if it matches, run `mbus keys trust {trustName}` on this computer.";
 
     private static string RotationNeededMessage(KeyRotationState state)
@@ -521,7 +560,7 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
         {
             if (_granted.Contains((key.KeyId, target))) continue;
             if (_directory.Current(KeyScope.Machine, target) is not { } targetKey) continue; // hasn't registered a key
-            var existing = await GetAsync<IReadOnlyList<KeyGrant>>(Route($"keys/grants?machineId={Uri.EscapeDataString(target)}"), ct) ?? [];
+            var existing = await GrantsAsync(target, ct);
             if (!existing.Any(g => g.Role == owner && g.KeyVersion == key.Version && g.RevokedAt is null))
             {
                 var grant = GrantCrypto.Create(workspaceId, key, privateKey, targetKey, _machineKeyInfo!, _machineKey!, _subjectId!, time.GetUtcNow());
