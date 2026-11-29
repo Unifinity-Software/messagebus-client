@@ -69,7 +69,7 @@ public sealed partial class RunWorkspace : IDisposable
     internal string? RepositoryCredentialNote { get; set; }
     internal FrictionNote? FullBundleFriction { get; set; }
     // An empty base asks Git for the whole history. Null keeps the run's checkout base.
-    internal string? StepInputReturnBase { get; private set; }
+    internal string? WorkflowReturnBase { get; private set; }
     // Prepared by isolation before checkout, also used by runner-owned Git outside an OS wrapper.
     internal IReadOnlyDictionary<string, string?> GitEnvironment { get; set; } = new Dictionary<string, string?>();
     internal Uri? LocalModelEndpoint { get; set; }
@@ -108,11 +108,28 @@ public sealed partial class RunWorkspace : IDisposable
         var error = await GitAsync(git, ["-C", WorkTree, "check-ref-format", "refs/heads/" + branch], wrap, ct).ConfigureAwait(false)
             ?? await ApplyBundleAsync(git, file, repository, branch, reference, wrap, ct, stepInput: header).ConfigureAwait(false)
             ?? await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", "-B", branch, reference], wrap, ct).ConfigureAwait(false);
-        // Carry the imported commits forward even when the checkout came from a bundle without a repository ref.
-        // For zero or multiple prerequisites, include the whole history.
         if (error is null)
-            StepInputReturnBase = header.Prerequisites is [var prerequisite] ? prerequisite : "";
+            await CaptureWorkflowReturnBaseAsync(git, repoRef, header, wrap, ct).ConfigureAwait(false);
         return error is null || repositoryError is null ? error : repositoryError + " " + error;
+    }
+
+    private async Task CaptureWorkflowReturnBaseAsync(string git, Ref? repoRef, BundleHeader header,
+        Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken ct)
+    {
+        WorkflowReturnBase = "";
+        if (repoRef is null || header.Prerequisites is not [var prerequisite]) return;
+
+        // A bundle or a local mirror can also be the checkout's origin. Only the task's
+        // repository can establish that a fresh clone will have the exclusion commit.
+        var (origin, originError) = await RunGitAsync(git,
+            ["-C", WorkTree, "config", "--local", "--get", "remote.origin.url"], wrap, ct).ConfigureAwait(false);
+        if (originError is not null || origin.Trim() != RepositoryUrl(repoRef)) return;
+
+        var (refs, refsError) = await RunGitAsync(git,
+            ["-C", WorkTree, "for-each-ref", "--format=%(refname)", "--contains", prerequisite, "refs/remotes/origin/"],
+            wrap, ct).ConfigureAwait(false);
+        if (refsError is null && !string.IsNullOrWhiteSpace(refs))
+            WorkflowReturnBase = prerequisite;
     }
 
     private async Task<string?> ApplyBundleAsync(string git, string file, string repository, string branch, string destination,
@@ -570,6 +587,10 @@ public sealed partial class RunWorkspace : IDisposable
         {
             return $"The code sent with the task doesn't hold its branch{(branch is null ? "" : " " + branch)}.";
         }
+        // Workflow code can arrive in the checkout attachment as well as in a step input.
+        // The checked-out head is local to the bundle and is unsafe as an exclusion.
+        if (delivery.StepContext is not null)
+            WorkflowReturnBase = "";
         var mirrors = RepoMirrors.For(Path.GetDirectoryName(Root)!);
         var workspace = delivery.Envelope.WorkspaceId;
         string? copy;
@@ -597,7 +618,11 @@ public sealed partial class RunWorkspace : IDisposable
                     ?? await ApplyBundleAsync(git, file, $"repository '{repository}'", branch, reference, wrap, cancellationToken).ConfigureAwait(false)
                     ?? await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", "-B", branch, reference], wrap, cancellationToken).ConfigureAwait(false);
                 if (repositoryError is null)
+                {
+                    if (delivery.StepContext is not null)
+                        await CaptureWorkflowReturnBaseAsync(git, repoRef, header, wrap, cancellationToken).ConfigureAwait(false);
                     return null;
+                }
                 if (RepositoryRefused) return repositoryError;
                 TryDelete(WorkTree);
             }

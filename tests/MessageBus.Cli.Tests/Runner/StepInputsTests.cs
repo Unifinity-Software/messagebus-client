@@ -21,9 +21,11 @@ public sealed class StepInputsTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Agent_return_carries_the_input_branch_into_a_fresh_clone(bool repositoryRef)
+    [InlineData("claude-code", true, false)]
+    [InlineData("codex", true, false)]
+    [InlineData("codex", false, false)]
+    [InlineData("codex", true, true)]
+    public async Task Agent_return_carries_the_input_branch_into_a_fresh_clone(string agent, bool repositoryRef, bool checkoutOnly)
     {
         Assert.SkipWhen(CommandLocator.Find("git", Environment.GetEnvironmentVariable, []) is null, "git isn't installed.");
         await WindowsRunCapabilities.RequireGitShellAsync();
@@ -53,9 +55,12 @@ public sealed class StepInputsTests
         const string url = "https://git.example.test/team/source.git";
         sandbox.Checkout = launch => TestRepositoryRemote.Map(launch, url, remote);
 
+        var prerequisite = published;
         AttachmentRef? checkout = null;
         if (!repositoryRef)
         {
+            await Git.RunAsync(producer, [.. commit, "Unpublished setup"], Ct);
+            prerequisite = await Git.CommitIdAsync(producer, "HEAD", Ct);
             var seed = await GitBundles.CreateAsync(producer, Path.Combine(runner.Scratch, "checkout.bundle"), ct: Ct);
             checkout = await inputs.AttachmentAsync("att_checkout", "checkout.bundle", await File.ReadAllBytesAsync(seed.Path, Ct),
                 AttachmentFormat.GitBundle, seed.Branch);
@@ -63,10 +68,11 @@ public sealed class StepInputsTests
 
         await Git.RunAsync(producer, ["switch", "--quiet", "-c", "feature/example"], Ct);
         await Git.RunAsync(producer, [.. commit, "Step A"], Ct);
-        var first = await GitBundles.CreateAsync(producer, Path.Combine(runner.Scratch, "code.bundle"), baseCommit: published, ct: Ct);
+        var first = await GitBundles.CreateAsync(producer, Path.Combine(runner.Scratch, "code.bundle"), baseCommit: prerequisite, ct: Ct);
         var input = await inputs.AttachmentAsync("att_code", "code.bundle", await File.ReadAllBytesAsync(first.Path, Ct),
             AttachmentFormat.GitBundle, first.Branch);
-        var task = runner.Task("dlv_code", environment: new RunEnvironment { Checkout = CheckoutMode.Bundle },
+        if (checkoutOnly) checkout = input;
+        var task = runner.Task("dlv_code", agent, environment: new RunEnvironment { Checkout = CheckoutMode.Bundle },
             attachments: checkout is null ? [] : [checkout], directives: d => d["commit"] = "Step B");
         var delivery = task with
         {
@@ -75,9 +81,9 @@ public sealed class StepInputsTests
             {
                 Id = checkout.Id, Url = FakeServer.Url + "/blobs/" + checkout.Id, ExpiresAt = DateTimeOffset.MaxValue,
             }],
-            StepContext = Context(new Input("code", "branch")),
+            StepContext = Context(new Input("code", checkoutOnly ? "result" : "branch")),
         };
-        inputs.Reply(delivery, "code", "Step A", "Step A completed.", [input]);
+        inputs.Reply(delivery, "code", "Step A", "Step A completed.", checkoutOnly ? [] : [input]);
 
         Assert.True((await runner.DeliverAsync(delivery)).Accepted);
         var settle = await runner.Service.SettledAsync(delivery.DeliveryId);
@@ -88,7 +94,7 @@ public sealed class StepInputsTests
         var receiver = Path.Combine(runner.Scratch, "receiver");
         await Git.RunAsync(producer, ["clone", "--quiet", "--no-local", remote, receiver], Ct);
         await GitBundles.FetchAsync(returned, receiver, first.Branch, "returned", Ct);
-        Assert.Equal(published, Assert.Single(GitBundles.ReadHeader(returned).Prerequisites));
+        Assert.Equal(repositoryRef ? new[] { published } : [], GitBundles.ReadHeader(returned).Prerequisites);
         Assert.NotEqual(first.HeadCommit, secondHead);
         Assert.Equal(secondHead, await Git.CommitIdAsync(receiver, "returned", Ct));
         Assert.Equal(first.HeadCommit, await Git.CommitIdAsync(receiver, "returned^", Ct));

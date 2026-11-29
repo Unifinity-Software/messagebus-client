@@ -91,7 +91,7 @@ internal static class RunCodeReturn
         // A person with no ReplyTo reads the workspace key, just as in LocalTools.SettleAsync.
         var key = await recipient(task.ReplyTo as RoleTarget, ct).ConfigureAwait(false);
         var attachments = new AttachmentClient(http, links, workspace, Directory.CreateDirectory(Path.Combine(run.Root, "tmp")).FullName);
-        var returnBase = run.FullBundleFriction is null ? run.StepInputReturnBase ?? baseCommit : "";
+        var returnBase = run.FullBundleFriction is null ? run.WorkflowReturnBase ?? baseCommit : "";
         var (attachmentRef, bundle) = await attachments.SendGitBundleAsync(run.WorkTree, target, key, branch, returnBase, task.ThreadId, ct).ConfigureAwait(false);
         if (run.VerifiedReturnRevision is { } verified && bundle.HeadCommit != verified) return false;
         var body = new MessageBody
