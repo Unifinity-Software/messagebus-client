@@ -31,7 +31,10 @@ With the service's `workflows` capability enabled:
 ```sh
 mbus workflow list
 mbus workflow show Feature
+mbus workflow create "Bug fix 2" --template "Bug fix" --factory Main
+mbus workflow publish "Bug fix 2"
 mbus workflow export Feature --output feature.workflow.yaml
+mbus workflow check feature.workflow.yaml
 mbus workflow import .messagebus/workflow.md
 mbus workflow check workflow.json
 mbus job start gh:example/todo-app#42 --workflow Feature
@@ -48,7 +51,16 @@ Export writes YAML to standard output unless you pass `--output <file>`. Use `--
 or `--version draft` to select a version. Import accepts UTF-8 YAML or the repository's
 [workflow guidance file](../../docs/workflow-file.md), up to 64 KiB. Use `--name <name>` to
 name a new draft, `--into <name-or-id>` to replace an existing draft, or `--json` for the
-server's response. `workflow check` validates a JSON workflow path.
+server's response. `workflow check` validates the same YAML and Markdown files without saving
+a draft, and also accepts a JSON workflow path. It reports errors and warnings and exits non-zero
+when there are errors. File kind is detected from content, regardless of the filename.
+
+`workflow create <name>` creates a draft. Optional `--template <name-or-id>` selects a template;
+`--factory <name-or-id>` selects its factory. `workflow publish <name-or-id>` publishes the draft
+after the service checks it. Both accept `--json`. Creating and publishing require a personal
+machine and workflow editor permission in the factory; shared runners are refused. An older
+server may require the dashboard for these actions, or only support checking JSON paths;
+the CLI explains when the server needs updating.
 
 ## Retarget a queued task
 
