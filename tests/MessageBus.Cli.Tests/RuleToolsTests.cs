@@ -3,8 +3,11 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using MessageBus.Cli.Runner;
 using MessageBus.Cli.Tests.Infrastructure;
+using MessageBus.Cli.Tests.Runner;
+using MessageBus.Contracts.Http;
 using MessageBus.Contracts.Mcp;
 using MessageBus.Contracts.Messaging;
+using MessageBus.Contracts.Runner;
 using MessageBus.Mcp;
 using ModelContextProtocol.Protocol;
 using Xunit;
@@ -77,13 +80,41 @@ public sealed class RuleToolsTests
         Assert.Equal(("rul_test", 2, "gh:owner/repo"), (rule.Id, rule.Version, rule.Scope!.Repo));
         var search = machine.Server.Single(HttpMethod.Get, "/api/w/ws_test/agent-rules/search");
         Assert.Equal("?q=login%20test&tags=tests%2Cci&kind=known-issue", search.Uri.Query);
+        Assert.Null(search.Header(MbusHeaders.Agent));
         Assert.Equal(("rpr_test", "pending"), (proposed.Id, proposed.State));
-        var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, "/api/w/ws_test/agent-rules/proposals").BodyText)!;
+        var request = machine.Server.Single(HttpMethod.Post, "/api/w/ws_test/agent-rules/proposals");
+        Assert.Null(request.Header(MbusHeaders.Agent));
+        var body = JsonNode.Parse(request.BodyText)!;
         proposal["rule"]!["tags"] = new JsonArray();
         Assert.True(JsonNode.DeepEquals(body, proposal));
 
         var invalid = await Call(tools, McpToolNames.RulesPropose, """{"action":"retire"}""");
         Assert.Equal("ruleIds", Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<RuleProposalResult>(invalid)).Error.Field);
+    }
+
+    [Fact]
+    public async Task Rule_requests_send_the_delivered_task_agent_id()
+    {
+        using var machine = new TestMachine();
+        await using var runner = new RunnerHarness();
+        var delivery = runner.Task("dlv_test", agent: "agt_rule_worker");
+        SetCapability(machine, true);
+        const string searchPath = "/api/w/ws_test/agent-rules/search";
+        const string proposalsPath = "/api/w/ws_test/agent-rules/proposals";
+        machine.Server
+            .On(HttpMethod.Get, searchPath, _ => Json("[]"))
+            .On(HttpMethod.Post, proposalsPath, _ => Json("""
+                {"id":"rpr_test","action":"retire","state":"pending"}
+                """, HttpStatusCode.Created));
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http, delivery);
+
+        McpToolCatalog.ReadResult<RulesSearchResult>(await Call(tools, McpToolNames.RulesSearch, "{}"));
+        McpToolCatalog.ReadResult<RuleProposalResult>(await Call(tools, McpToolNames.RulesPropose,
+            """{"action":"retire","ruleIds":["rul_test"]}"""));
+
+        Assert.Equal(delivery.AgentId, machine.Server.Single(HttpMethod.Get, searchPath).Header(MbusHeaders.Agent));
+        Assert.Equal(delivery.AgentId, machine.Server.Single(HttpMethod.Post, proposalsPath).Header(MbusHeaders.Agent));
     }
 
     [Fact]
@@ -165,10 +196,10 @@ public sealed class RuleToolsTests
     private static HttpClient Client(TestMachine machine) =>
         new(machine.Server, disposeHandler: false) { BaseAddress = new Uri(FakeServer.Url) };
 
-    private static LocalTools Tools(TestMachine machine, HttpClient http) => new(new LocalServerOptions
+    private static LocalTools Tools(TestMachine machine, HttpClient http, TaskDelivery? delivery = null) => new(new LocalServerOptions
     {
         Http = http, Links = http, WorkspaceId = "ws_test", ConfigDirectory = machine.Home,
-        Input = Stream.Null, Output = Stream.Null, Time = machine.Time,
+        Input = Stream.Null, Output = Stream.Null, Time = machine.Time, Delivery = delivery,
     });
 
     private static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK) => new(status)
