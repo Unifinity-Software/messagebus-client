@@ -16,6 +16,46 @@ namespace MessageBus.Cli.Tests.Runner;
 public sealed class RunnerReadinessTests
 {
     [Fact]
+    public async Task An_unsigned_agent_is_declined_before_execution_and_a_rescan_restores_admission()
+    {
+        await using var h = new RunnerHarness();
+        var signedIn = false;
+        await using var runner = await Runner.StartAsync(h, scan: inventory => inventory with
+        {
+            Agents = [.. inventory.Agents.Select(a => a.Kind == AgentKind.ClaudeCode ? a with { SignedIn = signedIn } : a)],
+        });
+        var first = await h.Service.NextInventoryAsync();
+        Assert.DoesNotContain("agent:claude-code", first.Capabilities);
+        var declined = await runner.DeliverAsync(h.Task("dlv_unsigned"));
+        Assert.Equal((false, DeclineReason.MachineNotReady), (declined.Accepted, declined.Reason));
+        Assert.False(Directory.Exists(h.WorkTreeOf("dlv_unsigned")));
+        // Admission requests a scan automatically; consume it while the credential is still missing.
+        await h.Service.NextInventoryAsync();
+
+        signedIn = true;
+        await runner.RescanAsync();
+        Assert.Contains("agent:claude-code", (await h.Service.NextInventoryAsync()).Capabilities);
+        Assert.True((await runner.DeliverAsync(h.Task("dlv_signed_in"))).Accepted);
+        Assert.Equal(SettleStatus.Succeeded, (await h.Service.SettledAsync("dlv_signed_in")).Result.Status);
+    }
+
+    [Fact]
+    public async Task A_signed_out_default_does_not_block_a_signed_in_account_of_the_same_kind()
+    {
+        await using var h = new RunnerHarness();
+        var readiness = new RunnerReadiness(TextWriter.Null, h.Time);
+        readiness.Scanned(new MachineInventory
+        {
+            MachineId = "mch_test", HostName = "test-machine", Os = MachineOs.Linux, Architecture = CpuArchitecture.X64,
+            CliVersion = "0.1.0", ScannedAt = DateTimeOffset.UnixEpoch, Capabilities = ["agent:claude-code"],
+            Agents = [new DetectedAgent { Kind = AgentKind.ClaudeCode, Found = true },
+                new DetectedAgent { Kind = AgentKind.ClaudeCode, Found = true, SignedIn = true, Account = "second" }],
+        }, _ => null);
+        Assert.NotNull(readiness.Admit(h.Task("dlv_default"), AgentKind.ClaudeCode));
+        Assert.Null(readiness.Admit(h.Task("dlv_account"), AgentKind.ClaudeCode, "second"));
+    }
+
+    [Fact]
     public async Task A_run_that_cant_use_its_sign_in_is_handed_back_and_that_agent_takes_no_work_until_a_scan_finds_it_ready()
     {
         await using var h = new RunnerHarness();
@@ -128,7 +168,7 @@ public sealed class RunnerReadinessTests
         private Task<int> _running = Task.FromResult(0);
         private RunnerRouteDispatcher _routes = null!;
 
-        public static async Task<Runner> StartAsync(RunnerHarness h, string? home = null)
+        public static async Task<Runner> StartAsync(RunnerHarness h, string? home = null, Func<MachineInventory, MachineInventory>? scan = null)
         {
             var runner = new Runner();
             var transport = new HeldTransport();
@@ -140,7 +180,7 @@ public sealed class RunnerReadinessTests
                 AgentCommands = new Dictionary<AgentKind, string> { [AgentKind.ClaudeCode] = RunnerHarness.FakeAgentPath, [AgentKind.Codex] = RunnerHarness.FakeAgentPath },
             };
             home ??= Directory.CreateDirectory(Path.Combine(h.Scratch, "home")).FullName;
-            runner._running = RunnerCommand.RunAsync(new Host(h.Service, home),
+            runner._running = RunnerCommand.RunAsync(new Host(h.Service, home, scan),
                 options, transport, TextWriter.Null, h.Time, runner._stop.Token);
             runner._routes = await transport.Serving.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             return runner;
@@ -151,6 +191,8 @@ public sealed class RunnerReadinessTests
             var response = await _routes.HandleAsync("POST", RunnerRoutes.Deliver, MessageBusJson.Serialize(delivery), TestContext.Current.CancellationToken);
             return MessageBusJson.Deserialize<DeliveryDecision>(response.Json!)!;
         }
+
+        public async Task RescanAsync() => await _routes.HandleAsync("POST", RunnerRoutes.Rescan, "", TestContext.Current.CancellationToken);
 
         public async ValueTask DisposeAsync()
         {
@@ -178,7 +220,7 @@ public sealed class RunnerReadinessTests
     }
 
     /// <summary>A machine whose scan finds Claude Code and Codex ready, with the real PATH.</summary>
-    private sealed class Host(RecordingService service, string home) : IRunnerHostContext
+    private sealed class Host(RecordingService service, string home, Func<MachineInventory, MachineInventory>? scan) : IRunnerHostContext
     {
         public Uri ServerUrl { get; } = new("http://127.0.0.1:9");
         public string? MachineId => "mch_test";
@@ -192,12 +234,16 @@ public sealed class RunnerReadinessTests
         public string? LocateCommand(string command) => CommandLocator.Find(command, Environment.GetEnvironmentVariable, []);
         public string? GetEnvironmentVariable(string name) => name == "PATH" ? Environment.GetEnvironmentVariable("PATH") : null;
 
-        public Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken) => Task.FromResult(new MachineInventory
+        public Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken)
         {
-            MachineId = "mch_test", HostName = "test-machine", Os = MachineOs.Linux, Architecture = CpuArchitecture.X64, CliVersion = "0.1.0", Slots = slots,
-            Capabilities = ["os:linux", "agent:claude-code", "agent:codex"],
-            Agents = [new DetectedAgent { Kind = AgentKind.ClaudeCode, Found = true, SignedIn = true }, new DetectedAgent { Kind = AgentKind.Codex, Found = true, SignedIn = true }],
-            ScannedAt = DateTimeOffset.UnixEpoch,
-        });
+            var inventory = new MachineInventory
+            {
+                MachineId = "mch_test", HostName = "test-machine", Os = MachineOs.Linux, Architecture = CpuArchitecture.X64, CliVersion = "0.1.0", Slots = slots,
+                Capabilities = ["os:linux", "agent:claude-code", "agent:codex"],
+                Agents = [new DetectedAgent { Kind = AgentKind.ClaudeCode, Found = true, SignedIn = true }, new DetectedAgent { Kind = AgentKind.Codex, Found = true, SignedIn = true }],
+                ScannedAt = DateTimeOffset.UnixEpoch,
+            };
+            return Task.FromResult(scan?.Invoke(inventory) ?? inventory);
+        }
     }
 }

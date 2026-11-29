@@ -9,6 +9,7 @@ namespace MessageBus.Cli.Agents;
 internal sealed class AgentLocations(CliHost host, Func<string, string?>? environment = null)
 {
     internal string HomeDirectory => host.HomeDirectory;
+    internal DateTimeOffset Now => host.Time.GetUtcNow();
     private string Home => host.HomeDirectory;
 
     // An account (AgentAccountStore.EnvironmentFor) moves the agent's settings folder by overriding its variable.

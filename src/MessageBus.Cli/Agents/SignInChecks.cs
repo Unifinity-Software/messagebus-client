@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MessageBus.Contracts.Machines;
+using MessageBus.Cli.Hosting;
+using MessageBus.Cli.Runner.Sandbox;
 
 namespace MessageBus.Cli.Agents;
 
@@ -20,6 +22,32 @@ internal sealed record SignInCheck(bool SignedIn, string? NotReady = null, strin
 internal sealed record SignInEnvironment(Func<string, string?> Session, IReadOnlyDictionary<string, string> Stored,
     IReadOnlyDictionary<string, string>? Account = null)
 {
+    private Func<string, string?> Diagnostics { get; init; } = Session;
+    /// <summary>Discovery sees only credentials that survive the run's environment scrubber.</summary>
+    public static SignInEnvironment ForScan(CliHost host)
+    {
+        var session = host.GetEnvironmentVariable;
+        var isolated = !string.Equals(session(SandboxEnvVars.Isolation), "off", StringComparison.OrdinalIgnoreCase);
+        var extra = DeploymentTargets.Details(session) is not null ? []
+            : (session(SandboxEnvVars.PassEnvironment) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string? Get(string name) => name is "HOME" or "USERPROFILE" ? host.HomeDirectory
+            : !isolated || CodexAuthentication.IsKeyVariable(name) || RunEnvironmentScrubber.IsAllowed(name, extra)
+                ? session(name) : null;
+        return new(Get, Runner.Service.AgentEnvironmentStore.ReadFrom(host.ConfigDirectory)) { Diagnostics = session };
+    }
+
+    /// <summary>Replace inherited process values, including credentials, with this scan's environment.</summary>
+    public IReadOnlyDictionary<string, string> ProbeEnvironment
+    {
+        get
+        {
+            var names = Environment.GetEnvironmentVariables().Keys.Cast<string>().Concat(Stored.Keys)
+                .Concat(Account?.Keys ?? []).Concat(Runner.Service.AgentEnvironmentStore.Names)
+                .Concat(new[] { "HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME" });
+            return names.Distinct(StringComparer.Ordinal).ToDictionary(name => name, name => Get(name) ?? "", StringComparer.Ordinal);
+        }
+    }
+
     /// <summary>A variable as the agent sees it (null when unset or blank).</summary>
     public string? Get(string name) => Account is not null && Account.TryGetValue(name, out var forced)
         ? (forced.Length > 0 ? forced : null)
@@ -70,7 +98,11 @@ internal sealed record SignInEnvironment(Func<string, string?> Session, IReadOnl
     /// sets <see cref="Runner.Service.RunnerServiceDefinitions.ServiceVariable"/>) or a systemd unit (which sets
     /// <c>INVOCATION_ID</c>).
     /// </summary>
-    public bool InRunnerService => !string.IsNullOrEmpty(Session(Runner.Service.RunnerServiceDefinitions.ServiceVariable)) || !string.IsNullOrEmpty(Session("INVOCATION_ID"));
+    public bool InRunnerService => !string.IsNullOrEmpty(Diagnostics(Runner.Service.RunnerServiceDefinitions.ServiceVariable)) || !string.IsNullOrEmpty(Diagnostics("INVOCATION_ID"));
+
+    internal bool OverSsh => SignInChecks.InSshSession(Diagnostics);
+
+    internal string? Diagnostic(string name) => name.StartsWith("SSH_", StringComparison.Ordinal) ? Diagnostics(name) : Get(name);
 }
 
 /// <summary>
@@ -82,25 +114,34 @@ internal sealed record SignInEnvironment(Func<string, string?> Session, IReadOnl
 /// </summary>
 internal static class SignInChecks
 {
+    internal static string NotSignedIn(AgentKind kind) => kind switch
+    {
+        AgentKind.ClaudeCode => "Claude Code has no usable sign-in; run claude auth login or set CLAUDE_CODE_OAUTH_TOKEN where mbus runner starts, then mbus connect --rescan.",
+        AgentKind.Codex => "Codex has no usable sign-in; run codex login or set CODEX_API_KEY where mbus runner starts, then mbus connect --rescan.",
+        AgentKind.Copilot => "GitHub Copilot CLI has no usable sign-in; run copilot login or set COPILOT_GITHUB_TOKEN to a supported token with Copilot access where mbus runner starts, then mbus connect --rescan.",
+        AgentKind.OpenCode => "OpenCode has no usable provider credential or loaded local model; run opencode auth login, configure a provider API key or load a local model, then mbus connect --rescan.",
+        _ => "Antigravity CLI has no usable sign-in; complete agy onboarding, configure Gemini modelProvider with GEMINI_API_KEY or enable ADC, then mbus connect --rescan.",
+    };
+
     /// <summary>The variable <c>claude setup-token</c>'s token goes in.</summary>
     public const string ClaudeTokenVariable = "CLAUDE_CODE_OAUTH_TOKEN";
 
     /// <summary><c>claude auth status</c>: JSON with <c>loggedIn</c> and <c>authMethod</c>; exit 1 when signed out.</summary>
     public static async Task<SignInCheck?> ClaudeAsync(string executable, SignInEnvironment env, CancellationToken cancellationToken)
     {
-        if (await CommandRunner.RunAsync(executable, ["auth", "status"], cancellationToken, environment: env.Added).ConfigureAwait(false) is not { } run
+        if (await CommandRunner.RunAsync(executable, ["auth", "status"], cancellationToken, environment: env.ProbeEnvironment).ConfigureAwait(false) is not { } run
             || ParseObject(run.Output) is not { } status
             || status["loggedIn"] is not JsonValue loggedInValue
             || !loggedInValue.TryGetValue<bool>(out var loggedIn))
         {
             return null;
         }
-        if (!loggedIn)
+        if (!loggedIn || run.ExitCode != 0)
         {
             return new SignInCheck(false, ClaudeNotSignedIn(env, OperatingSystem.IsMacOS()));
         }
         var method = (status["authMethod"] as JsonValue)?.TryGetValue<string>(out var m) == true ? m : null;
-        return new SignInCheck(true, Warning: method == "claude.ai" ? SshKeychainWarning(env.Get) : null);
+        return new SignInCheck(true, Warning: method == "claude.ai" ? SshKeychainWarning(env.Diagnostic) : null);
     }
 
     /// <summary>
@@ -121,7 +162,7 @@ internal static class SignInChecks
                 ? $"The runner service's Claude Code token doesn't work (it may have expired). Fix: run claude setup-token, then {store} again from a shell where {ClaudeTokenVariable} is set to the new token."
                 : $"The runner service has no Claude Code token. Fix: run claude setup-token, then {store} again from a shell where {ClaudeTokenVariable} is set.";
         }
-        if (macOs && InSshSession(env.Session) && !hasToken)
+        if (macOs && env.OverSsh && !hasToken)
         {
             return "Claude Code can't use its sign-in in this SSH session: macOS keeps it in the login keychain, which an SSH session can't open. "
                 + $"Fix: run claude setup-token on the Mac and set {ClaudeTokenVariable} to that token in the same session or script that starts mbus runner "
@@ -139,7 +180,7 @@ internal static class SignInChecks
         {
             return new SignInCheck(true);
         }
-        if (await CommandRunner.RunAsync(executable, ["login", "status"], cancellationToken, environment: env.Account).ConfigureAwait(false) is not { } run)
+        if (await CommandRunner.RunAsync(executable, ["login", "status"], cancellationToken, environment: env.ProbeEnvironment).ConfigureAwait(false) is not { } run)
         {
             return null;
         }

@@ -37,7 +37,7 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
     private Func<CancellationToken, Task>? _rescan;
     private DateTimeOffset? _lastRescan;
     private readonly ConcurrentDictionary<string, AgentKind> _deliveries = new(StringComparer.Ordinal);
-    private readonly Dictionary<AgentKind, string> _scanned = [];
+    private readonly Dictionary<(AgentKind Kind, string? Account), string> _scanned = [];
     private readonly Dictionary<AgentKind, string> _marked = [];
     private MachineInventory? _inventory;
 
@@ -48,6 +48,11 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
     /// <returns>The inventory to send.</returns>
     public MachineInventory Scanned(MachineInventory inventory, Func<string, string?> env)
     {
+        var agents = inventory.Agents.Select(a => a is { Found: true, SignedIn: false, NotReady: null }
+            ? a with { NotReady = SignInChecks.NotSignedIn(a.Kind) } : a).ToList();
+        var unavailable = agents.Where(a => !agents.Any(other => other.Kind == a.Kind && other is { Found: true, SignedIn: true, NotReady: null }))
+            .Select(a => CapabilityNames.Format(CapabilityNames.AgentPrefix, AgentKinds.Name(a.Kind))).ToHashSet(StringComparer.Ordinal);
+        inventory = inventory with { Agents = agents, Capabilities = [.. inventory.Capabilities.Where(c => !unavailable.Contains(c))] };
         lock (_gate)
         {
             _inventory = inventory;
@@ -55,11 +60,11 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
             _marked.Clear();
             foreach (var agent in inventory.Agents.Where(a => a is { Found: true, NotReady: not null }))
             {
-                _scanned[agent.Kind] = agent.NotReady!;
+                _scanned[(agent.Kind, agent.Account)] = agent.NotReady!;
             }
         }
         var found = inventory.Agents.Where(a => a.Found).ToList();
-        var ready = found.Where(a => a is { Kind: not AgentKind.Codex, NotReady: null }).Select(a => $"{AgentKinds.DisplayName(a.Kind)}{(a.Version is { } v ? " " + v : "")}").ToList();
+        var ready = found.Where(a => a is { Kind: not AgentKind.Codex, SignedIn: true, NotReady: null }).Select(a => $"{AgentKinds.DisplayName(a.Kind)}{(a.Version is { } v ? " " + v : "")}").ToList();
         var codexConfigured = found.Any(a => a is { Kind: AgentKind.Codex, SignedIn: true, NotReady: null });
         var tools = inventory.Capabilities.Where(c => c.StartsWith(CapabilityNames.ToolPrefix + ":", StringComparison.Ordinal))
             .Select(c => c[(CapabilityNames.ToolPrefix.Length + 1)..]).ToList();
@@ -82,11 +87,14 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
     private string Local(string text) => advice?.Invoke(text) ?? text;
 
     /// <summary>Why a delivery for <paramref name="kind"/> can't run here now, or null; remembers the delivery's agent for its settle.</summary>
-    public string? Admit(TaskDelivery delivery, AgentKind kind)
+    public string? Admit(TaskDelivery delivery, AgentKind kind) => Admit(delivery, kind, null);
+
+    /// <summary>Admission for a specific saved or central account; another account's missing sign-in does not block it.</summary>
+    public string? Admit(TaskDelivery delivery, AgentKind kind, string? account)
     {
         lock (_gate)
         {
-            if (_marked.TryGetValue(kind, out var reason) || _scanned.TryGetValue(kind, out reason))
+            if (_marked.TryGetValue(kind, out var reason) || _scanned.TryGetValue((kind, account), out reason))
             {
                 RescanSoon();
                 return Tagged(reason);
@@ -157,8 +165,11 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
         }
         if (!usedModel && (error.Contains("Not logged in", StringComparison.OrdinalIgnoreCase)
             || error.Contains("Please run /login", StringComparison.OrdinalIgnoreCase)
-            || error.Contains("Invalid API key", StringComparison.OrdinalIgnoreCase)))
+            || error.Contains("Invalid API key", StringComparison.OrdinalIgnoreCase)
+            || kind == AgentKind.Copilot && error.Contains("Copilot can be authenticated", StringComparison.OrdinalIgnoreCase)))
         {
+            if (kind is AgentKind.Copilot or AgentKind.OpenCode or AgentKind.Antigravity)
+                return (false, SignInChecks.NotSignedIn(kind));
             return (false, $"{AgentKinds.DisplayName(kind)} couldn't use its sign-in when it ran here. Fix: {(kind == AgentKind.Codex ? "run codex login" : "run claude setup-token and set " + SignInChecks.ClaudeTokenVariable + " where mbus runner starts (for the runner service, run mbus runner install again from a shell where it is set), or start the runner from the machine's own terminal")}, then mbus connect --rescan or restart mbus runner.");
         }
         return null;
