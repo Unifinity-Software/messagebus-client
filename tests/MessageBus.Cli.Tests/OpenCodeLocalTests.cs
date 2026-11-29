@@ -23,7 +23,7 @@ public sealed class OpenCodeLocalTests
         machine.InstallAgent("opencode", "2.3.0");
         machine.Env[OpenCodeAdapter.ConfigContentVariable] = Config();
         machine.LocalModelHandler = localUp ? () => GoodHandler([]) : DownHandler;
-        if (cloudAuth) machine.WriteHomeFile(".local/share/opencode/auth.json", "{}");
+        if (cloudAuth) machine.WriteHomeFile(".local/share/opencode/auth.json", """{"anthropic":{"type":"api","key":"fixture-key"}}""");
         var agents = await AgentScanner.ScanAsync(machine.CreateHost(), TestContext.Current.CancellationToken);
         var found = Assert.Single(agents, a => a.Kind == MessageBus.Contracts.Machines.AgentKind.OpenCode);
         Assert.True(found.Found);

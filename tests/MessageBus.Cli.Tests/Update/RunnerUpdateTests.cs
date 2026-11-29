@@ -261,8 +261,16 @@ public sealed class RunnerUpdateTests
         public HttpClient CreateServiceClient() => new(service, disposeHandler: false) { BaseAddress = new Uri("http://127.0.0.1:9/") };
         public IReadOnlyList<KeyValuePair<string, string>> CreateConnectHeaders(string method, string pathAndQuery) => [];
         public string? LocateCommand(string command) => CommandLocator.Find(command, Environment.GetEnvironmentVariable, []);
-        public Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken) =>
-            Task.FromResult(RunnerEnvironment.BasicInventory(this, slots, DateTimeOffset.UnixEpoch));
+        public Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken)
+        {
+            var inventory = RunnerEnvironment.BasicInventory(this, slots, DateTimeOffset.UnixEpoch);
+            var agents = inventory.Agents.Select(a => a with { SignedIn = a.Found }).ToList();
+            return Task.FromResult(inventory with
+            {
+                Agents = agents,
+                Capabilities = [.. inventory.Capabilities, .. MessageBus.Cli.Agents.AgentScanner.AgentCapabilities(agents)],
+            });
+        }
         public string? GetEnvironmentVariable(string name) => null;
     }
 }

@@ -19,6 +19,7 @@ internal sealed class OpenCodeSettings
     // Readiness needs only immutable endpoint metadata, not a cloned launch overlay for every model.
     internal IEnumerable<OpenCodeSelection> LocalCandidates => Inventory.Models
         .Where(_models.ContainsKey).Select(id => _models[id]).Where(m => m.Endpoint is not null);
+    internal bool HasCloudApiKey => _models.Values.Any(m => m.Endpoint is null && !string.IsNullOrWhiteSpace(m.ApiKey));
 
     private OpenCodeSettings(JsonObject root, string? problem = null)
     {
