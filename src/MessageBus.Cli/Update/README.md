@@ -52,8 +52,11 @@ preserving every dependency of a live session. Concurrent starts publish only co
 bootstrap remains for the agent configurations that reference it. Standalone, image-managed, source-build and
 local-manifest installations keep their existing launch commands.
 
-After upgrading from the old direct launch, run `mbus connect` and reconnect each agent's mbus MCP server once.
-Already running direct `mbus mcp` processes cannot be moved by updating the installation and remain real holders.
+When preparing a tool update, the runner and confirmed `mbus update` move existing user-level Claude Code and
+Codex entries that directly launch this installation to the same bootstrap. They preserve the agent's other
+settings. An already-running direct `mbus mcp` process holds the install until it exits. The runner reports
+the wait and resumes the update automatically. For manually configured launches, `mbus connect` can install
+the bootstrap for the next agent session.
 After adoption, ordinary MCP sessions no longer delay either manual or service updates. Runner tasks still drain
 before the runner updates. The real-tool regression in `RealDotnetUpdateTests` exercises both appliers with live
 MCP sessions, version selection on a new connection and a first attachment call after the old store is removed.

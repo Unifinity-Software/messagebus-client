@@ -1,4 +1,8 @@
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
+using MessageBus.Cli.Agents;
+using MessageBus.Cli.Connect;
+using MessageBus.Cli.Mcp;
 using MessageBus.Cli.Commands;
 using MessageBus.Cli.Runner.Service;
 using MessageBus.Cli.Tests.Infrastructure;
@@ -86,7 +90,7 @@ public sealed class DotnetToolUpdateCommandTests
         using var machine = new TestMachine();
         var tools = Path.Combine(machine.Home, "tools");
         var shim = Path.Combine(tools, OperatingSystem.IsWindows() ? "mbus.exe" : "mbus");
-        var records = runner ? ProcessTable.Empty : ProcessTable.Of([new(Environment.ProcessId, "self", 0, null, shim, 1, "user"), new(42, "mbus mcp", Environment.ProcessId, null, shim, 2, "user")]);
+        var records = runner ? ProcessTable.Empty : ProcessTable.Of([new(Environment.ProcessId, "self", 0, null, shim, 1, "user"), new(42, "mbus mcp", Environment.ProcessId, $"\"{shim}\" mcp", shim, 2, "user")]);
         var manager = new ServiceManager(ServicePlatform.MacOs, "user", 501, (_, _) => throw new Exception(), processes: records);
         machine.RunnerServices = () => manager;
         if (runner)
@@ -100,8 +104,67 @@ public sealed class DotnetToolUpdateCommandTests
             DotnetToolInstallTests.Install(tools), "2.0.0", null, false, true, TestContext.Current.CancellationToken,
             (_, _, _) => throw new Exception("Must not hand off"), "1.0.0"));
         if (runner) Assert.Equal(DotnetToolUpdateCommand.RunnerMessage, ex.Message);
-        else { Assert.Contains("1 processes", ex.Message); Assert.Contains("42 mbus mcp", ex.Message); }
+        else { Assert.Contains("Update to mbus 2.0.0 is waiting for 1 open agent session that started mbus directly.", ex.Message); Assert.Contains("42 mbus mcp", ex.Message); }
         Assert.False(Directory.Exists(Path.Combine(machine.MbusFolder, "manual-updates")));
+    }
+
+    [Theory]
+    [InlineData("this install")]
+    [InlineData("other install")]
+    [InlineData("missing")]
+    public async Task Confirmed_update_migrates_existing_direct_launches_before_checking_holders(string codexLaunch)
+    {
+        using var machine = new TestMachine();
+        machine.InstallAgent("dotnet", "not run");
+        var tools = Path.Combine(machine.Home, "tools with spaces");
+        var tool = DotnetToolInstallTests.Install(tools);
+        var entry = DotnetToolInstallTests.WriteRecoverableTool(tool, "bootstrap");
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(entry)!, "mbus.runtimeconfig.json"), "{}");
+        var shim = Path.Combine(tools, OperatingSystem.IsWindows() ? "mbus.exe" : "mbus");
+        var host = machine.CreateHost();
+        var locations = new AgentLocations(host);
+        JsonConfigFile.SetEntry(locations.ClaudeUserConfig, "mcpServers", new JsonObject
+        {
+            ["type"] = "stdio", ["command"] = shim, ["args"] = new JsonArray("mcp"),
+            ["env"] = new JsonObject { ["SETTING"] = "preserved" },
+        });
+        var codexSettings = "enabled = false # preserve this setting";
+        string? originalCodex = null;
+        if (codexLaunch != "missing")
+        {
+            var command = codexLaunch == "this install" ? shim : Path.Combine(machine.Home, "other tools", Path.GetFileName(shim));
+            CodexTomlConfig.SetMbus(locations.CodexConfig, new McpLaunchCommand(command, ["mcp"]));
+            File.AppendAllText(locations.CodexConfig, codexSettings + "\n");
+            originalCodex = File.ReadAllText(locations.CodexConfig);
+        }
+        var processes = ProcessTable.Of([new(Environment.ProcessId, "self", 0, null, shim, 1, "user"),
+            new(42, "mbus", 0, $"\"{shim}\" mcp", shim, 2, "user")]);
+        machine.RunnerServices = () => new ServiceManager(ServicePlatform.Other, "user", 0,
+            (_, _) => throw new Exception("No service changes"), processes: processes);
+        var ex = await Assert.ThrowsAsync<CliException>(() => DotnetToolUpdateCommand.RunAsync(machine.CreateHost(),
+            tool, "2.0.0", null, false, true, TestContext.Current.CancellationToken,
+            (_, _, _) => throw new Exception("Must not hand off"), "1.0.0", entry));
+        Assert.Contains("1 open agent session", ex.Message);
+
+        var launcher = Path.Combine(tools, ".mbus-mcp", "launcher-v1", "mbus.dll");
+        Assert.True(File.Exists(launcher));
+        var claude = JsonConfigFile.TryRead(locations.ClaudeUserConfig)!["mcpServers"]!["mbus"]!;
+        Assert.Equal(launcher, claude["args"]![0]!.GetValue<string>());
+        Assert.Equal("preserved", claude["env"]!["SETTING"]!.GetValue<string>());
+        switch (codexLaunch)
+        {
+            case "this install":
+                var updated = File.ReadAllText(locations.CodexConfig);
+                Assert.Contains(CodexTomlConfig.Quote(launcher), updated);
+                Assert.Contains(codexSettings, updated);
+                break;
+            case "other install":
+                Assert.Equal(originalCodex, File.ReadAllText(locations.CodexConfig));
+                break;
+            default:
+                Assert.False(File.Exists(locations.CodexConfig));
+                break;
+        }
     }
 
     [Theory]
