@@ -131,6 +131,9 @@ public sealed record AgentOutcome
     /// <summary>The CLI's error message, if any.</summary>
     public string? ErrorText { get; init; }
 
+    /// <summary>A CLI diagnostic for a run that exited cleanly without settling.</summary>
+    internal string? UnsettledDiagnostic { get; init; }
+
     /// <summary>
     /// The CLI ended a turn and later resumed (Claude Code after background work, the original issue). Its time covers only its
     /// turns, not the waits between them, so the run's own clock is the run's time.

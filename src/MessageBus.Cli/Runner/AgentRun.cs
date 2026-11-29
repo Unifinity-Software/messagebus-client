@@ -858,8 +858,9 @@ internal sealed class AgentRun
             var kept = workTree is null ? "" : $" Its work is kept on this machine in {workTree} for 24 hours.";
             if (AgentsOwn(refusal) is { } refused)
                 return Result(SettleStatus.Failed, $"{ResultNotReceived}: the agent's answer was refused: {refused}{kept}");
-            return Result(SettleStatus.Failed,
-                $"{ResultNotReceived}: the agent exited without its mbus settle call reaching the runner, so its answer and any code it sent back are missing.{kept}");
+            var detail = outcome?.UnsettledDiagnostic
+                ?? "the agent exited without its mbus settle call reaching the runner, so its answer and any code it sent back are missing.";
+            return Result(SettleStatus.Failed, $"{ResultNotReceived}: {detail}{kept}");
         }
         var status = claimed.Status;
         return Result(status, status == SettleStatus.Succeeded ? null : errorText);

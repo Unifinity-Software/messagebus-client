@@ -111,7 +111,17 @@ public sealed class AntigravityAdapter(string? mcpConfigFile = null) : IAgentAda
             args.AddRange(["--model", model]);
         }
 
-        args.AddRange(["-p", $"Read the task in the file {context.PromptFile} and do it."]);
+        var prompt = $"Read the task in the file {context.PromptFile} and do it.";
+        if (!profile.CanRunCommands)
+        {
+            var commands = AllowedCommandRules(profile.AllowedTools);
+            prompt += " Use Antigravity's built-in file tools to list directories, read files, and search within the working directory."
+                + (commands.Count == 0
+                    ? " Shell commands are unavailable."
+                    : $" Only these shell command prefixes are allowed: {string.Join(", ", commands.Select(rule => rule["command(".Length..^1]))}. Run each command separately.")
+                + " Use the mbus MCP settle tool to report the result, including any blocker.";
+        }
+        args.AddRange(["-p", prompt]);
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
         if (context.McpEnvironment is { } mcpEnv)
@@ -169,6 +179,8 @@ public sealed class AntigravityAdapter(string? mcpConfigFile = null) : IAgentAda
         {
             $"mcp({Connect.McpServerName.Value}/*)",
             $"read_file({context.PromptFile})",
+            // The CLI documents read_file(dir) as recursive read access to the directory's files and folders.
+            $"read_file({CanonicalDirectory(context.WorkingDirectory)})",
         };
         foreach (var kept in keptServers)
         {
@@ -251,6 +263,38 @@ public sealed class AntigravityAdapter(string? mcpConfigFile = null) : IAgentAda
         return path;
     }
 
+    private static string CanonicalDirectory(string directory)
+    {
+        var path = Path.GetFullPath(directory);
+        for (var links = 0; links < 64; links++)
+        {
+            var root = Path.GetPathRoot(path)!;
+            var parts = path[root.Length..].Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            var current = root;
+            var redirected = false;
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var next = new DirectoryInfo(Path.Combine(current, parts[i]));
+                current = next.FullName;
+                if (!next.Exists || next.ResolveLinkTarget(returnFinalTarget: false) is not { } target)
+                {
+                    continue;
+                }
+
+                // Restart at the target's root to resolve any aliases in its ancestors too.
+                path = Path.Combine(target.FullName, Path.Combine(parts[(i + 1)..]));
+                redirected = true;
+                break;
+            }
+            if (!redirected)
+            {
+                return Path.TrimEndingDirectorySeparator(current);
+            }
+        }
+        throw new IOException("The Antigravity working directory contains too many directory aliases.");
+    }
+
     /// <summary>Converts Claude-style <c>Bash(git log:*)</c> entries from a profile into Antigravity <c>command(git log)</c> rules.</summary>
     internal static List<string> AllowedCommandRules(IReadOnlyList<string> allowedTools)
     {
@@ -309,6 +353,7 @@ public sealed class AntigravityOutputParser(string? configuredModel = null) : IA
     private string? _lastResponse;
     private string? _lastText;
     private string? _error;
+    private string? _deniedActionError;
     private bool _failed;
 
     /// <inheritdoc />
@@ -401,6 +446,37 @@ public sealed class AntigravityOutputParser(string? configuredModel = null) : IA
 
     private void HandleResult(JsonElement result)
     {
+        if (result.TryGetProperty("denied_actions", out var denied))
+        {
+            var actions = denied.ValueKind == JsonValueKind.Array ? denied.EnumerateArray().ToArray() : [denied];
+            foreach (var action in actions)
+            {
+                var kind = action.ValueKind switch
+                {
+                    JsonValueKind.String => action.GetString(),
+                    JsonValueKind.Object => ClaudeOutputParser.Str(action, "action"),
+                    _ => null,
+                };
+                if (action.ValueKind != JsonValueKind.Object && string.IsNullOrWhiteSpace(kind))
+                {
+                    continue;
+                }
+
+                // Permission targets may contain credentials, private paths or terminal control sequences.
+                // Report only known action names and never include the target.
+                if (kind == "command")
+                {
+                    _deniedActionError = "Antigravity CLI had a shell command blocked (this role can't run it) and ended without settling.";
+                    break;
+                }
+                _deniedActionError ??= kind switch
+                {
+                    "read_file" or "write_file" or "read_url" or "execute_url" or "download_url" or "unsandboxed" or "mcp"
+                        => $"Antigravity CLI had a {kind} action blocked and ended without settling.",
+                    _ => "Antigravity CLI had an action blocked and ended without settling.",
+                };
+            }
+        }
         var status = ClaudeOutputParser.Str(result, "status");
         if (status is not null && !string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase))
         {
@@ -473,6 +549,7 @@ public sealed class AntigravityOutputParser(string? configuredModel = null) : IA
             FinalText = _lastResponse ?? _lastText,
             ReportedError = _failed,
             ErrorText = _error,
+            UnsettledDiagnostic = _deniedActionError,
             Usage = new Usage
             {
                 AgentKind = AgentKind.Antigravity,

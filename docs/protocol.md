@@ -1143,6 +1143,9 @@ If the service does not advertise `workflows`, the inventory omits all
   step in its error, before any agent starts. Existing routes and payloads are unchanged.
 - A runner that stops a task for exceeding `TaskDelivery.costCap` settles it as
   failed with `failureCategory: "cost-cap"` and reports the estimated cost and cap in `error`.
+- If Antigravity exits cleanly without an accepted settle and reports a blocked action,
+  the runner uses that action's kind in the failed result's `error` when no settle
+  refusal or CLI error takes precedence. The denied target is omitted.
 - `TaskDelivery.runnerAction` is an optional request to the runner. Its `kind`
   identifies the corresponding parameters object:
   `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), and optional `timeLimitMinutes` (defaults to 30);
