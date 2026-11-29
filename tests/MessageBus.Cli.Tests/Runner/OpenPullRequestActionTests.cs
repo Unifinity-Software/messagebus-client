@@ -114,12 +114,12 @@ public sealed class OpenPullRequestActionTests
             Assert.Contains("- Reviewed work", api.Description);
             Assert.Contains("Support due dates in the editor.", api.Description);
             Assert.Contains("1 file changed", api.Description);
-            Assert.DoesNotContain("How it was tested", api.Description);
+            Assert.DoesNotContain("## How tested", api.Description);
             Assert.DoesNotContain("No test step ran", api.Description);
             Assert.DoesNotContain('\r', api.Description);
             Assert.Contains("## Evidence", api.Description);
             Assert.Contains("- preview.png — Due date editor", api.Description);
-            Assert.EndsWith("Fixes #17", api.Description);
+            Assert.EndsWith("Fixes #17\n\nDocs impact: not reported", api.Description);
             Assert.DoesNotContain("## implement", api.Description);
             Assert.DoesNotContain("## review", api.Description);
             Assert.DoesNotContain("Implemented due dates.", api.Description);
@@ -236,11 +236,13 @@ public sealed class OpenPullRequestActionTests
 
     [Theory]
     [InlineData("github.issue", "example/repo", null, "Fixes #17")]
+    [InlineData("github.issue", "example/repo", null, "Fixes #17", true)]
     [InlineData("github.issue", "another/repo", null, "Fixes another/repo#17")]
     [InlineData("ado.workitem", "acme/project/repo", "https://dev.azure.com/acme/project/_workitems/edit/17",
         "Work item: https://dev.azure.com/acme/project/_workitems/edit/17")]
     [InlineData(null, null, null, null)]
-    public async Task Description_links_the_work_item_when_present(string? kind, string? repo, string? url, string? ending)
+    public async Task Description_keeps_the_work_item_and_reported_metadata(string? kind, string? repo, string? url,
+        string? workItem, bool withReports = false)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
@@ -250,6 +252,14 @@ public sealed class OpenPullRequestActionTests
         {
             Delivery = context.Delivery with
             {
+                RunnerAction = context.Delivery.RunnerAction! with
+                {
+                    OpenPullRequest = context.Delivery.RunnerAction!.OpenPullRequest! with
+                    {
+                        DocsImpact = withReports ? "none (internal refactor)" : null,
+                        HowTested = withReports ? "Unit tests passed." + new string('x', 1500) : null,
+                    },
+                },
                 Envelope = context.Delivery.Envelope with
                 {
                     Refs = [new Ref { Kind = "git.repository", Url = "https://github.com/example/repo" },
@@ -259,7 +269,7 @@ public sealed class OpenPullRequestActionTests
             InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
         };
         var remote = Path.Combine(directory.Path, "remote.git");
-        await PreparePushAsync(context, remote);
+        await PreparePushAsync(context, remote, new string('x', 4500));
         var api = new FakeGitHub(false);
         using var http = new HttpClient(api);
 
@@ -267,8 +277,14 @@ public sealed class OpenPullRequestActionTests
             .RunAsync(context, TestContext.Current.CancellationToken);
 
         Assert.Equal(SettleStatus.Succeeded, result.Status);
-        if (ending is not null) Assert.EndsWith(ending, api.Description);
+        Assert.Equal(4000, api.Description.Length);
+        var docsLine = withReports ? "Docs impact: none (internal refactor)" : "Docs impact: not reported";
+        Assert.EndsWith(workItem is null ? docsLine : workItem + "\n\n" + docsLine, api.Description);
+        if (withReports)
+            Assert.Contains("## How tested\n\nUnit tests passed." + new string('x', 981) + "…", api.Description);
         else
+            Assert.DoesNotContain("## How tested", api.Description);
+        if (workItem is null)
         {
             Assert.DoesNotContain("Fixes ", api.Description);
             Assert.DoesNotContain("Work item:", api.Description);
@@ -404,11 +420,11 @@ public sealed class OpenPullRequestActionTests
                 var description = body.GetProperty("description").GetString()!;
                 Assert.Equal(4000, description.Length);
                 Assert.Contains("- Reviewed work", description);
-                Assert.DoesNotContain("How it was tested", description);
+                Assert.DoesNotContain("## How tested", description);
                 Assert.DoesNotContain("No test step ran", description);
                 Assert.DoesNotContain('\r', description);
                 Assert.DoesNotContain("Fixes ", description);
-                Assert.EndsWith("Work item: https://github.com/example/repo/issues/17", description);
+                Assert.EndsWith("Work item: https://github.com/example/repo/issues/17\n\nDocs impact: not reported", description);
                 Assert.DoesNotContain(summary, description);
                 return scenario == "conflict" ? new(HttpStatusCode.Conflict)
                     : new(HttpStatusCode.Created) { Content = new StringContent(azurePull) };

@@ -56,7 +56,10 @@ internal static class ContractSamples
         AllowedOutcomes = ["approved", "changes-needed"], Inputs = [ReviewInput], KeepExhibitsLocked = true,
     };
     private static readonly RunCommandParameters CommandAction = new() { Command = "dotnet build", Folder = "src", TimeLimitMinutes = 10 };
-    private static readonly OpenPullRequestParameters PullRequestAction = new() { BranchFrom = "code", Base = "main", AutoMerge = true };
+    private static readonly OpenPullRequestParameters PullRequestAction = new()
+    {
+        BranchFrom = "code", Base = "main", AutoMerge = true, DocsImpact = "none (internal refactor)", HowTested = "Unit tests passed.",
+    };
     private static readonly RecordWalkthroughParameters WalkthroughAction = new() { Url = "https://example.com/demo" };
     private static readonly RollBackParameters RollBackAction = new() { DeploymentId = "deployment_demo" };
     private static readonly RunnerAction Action = new()
