@@ -21,6 +21,14 @@ internal sealed class WindowsRunJobs(TextWriter log)
     internal void End(string root)
     {
         if (!OperatingSystem.IsWindows() || !_jobs!.TryRemove(root, out var job)) return;
-        using (job) job.StopLeftovers(log);
+        using (job)
+        {
+            try { job.StopLeftovers(log); }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                // Closing the job (kill-on-close) still ends what is left; cleanup must not fail the run.
+                log.WriteLine($"Couldn't stop the task's leftover processes: {ex.Message}");
+            }
+        }
     }
 }

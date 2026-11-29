@@ -20,6 +20,8 @@ internal sealed class RunnerConsoleLog : IDisposable
     {
         if (!OperatingSystem.IsWindows() || !args.Contains("runner", StringComparer.Ordinal)) return null;
         var path = Environment.GetEnvironmentVariable(Variable);
+        // Only this runner process uses it: tasks and the mbus commands they run must not write to the service's log.
+        Environment.SetEnvironmentVariable(Variable, null);
         var file = Open(path);
         if (file is not null) return new RunnerConsoleLog(file);
         if (!string.IsNullOrEmpty(path))
