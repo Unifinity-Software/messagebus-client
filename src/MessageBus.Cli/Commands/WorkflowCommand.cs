@@ -395,6 +395,10 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
             if (!await TargetCapabilities.SupportsWorkflowsAsync(http, ct)) throw new CliException(Disabled);
             return await action(new WorkflowHttp(context, http, json));
         }
+        catch (ServerBindingException e)
+        {
+            return ServerCommandError.Report(host, e, json);
+        }
         catch (Exception e) when (e is CliException or HttpRequestException or IOException or UnauthorizedAccessException or JsonException or CryptographicException or McpToolException)
         {
             var exitCode = e switch
