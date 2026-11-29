@@ -1178,6 +1178,16 @@ If the service does not advertise `workflows`, the inventory omits all
   are ignored with a log line. An unavailable, invalid, or undecryptable input
   settles the run as failed with `failureCategory: "unreadable"` and the source
   step in its error, before any agent starts. Existing routes and payloads are unchanged.
+  An Orchestrate agent step can forward a child's branch through this same reply path;
+  it need not commit or check out that branch. Call `fetch_attachment` on the child's
+  reply with its `threadId` and `attachmentId`, then call `settle` on the Orchestrate
+  delivery with a `reply`, a successful result, an allowed `outcome`, and
+  `attach: [{format: "git-bundle", branch: "<fetch result ref>", expectedHead: "<fetch result commit>"}]`.
+  The local tool packages the fetched ref with the existing workflow bundle base logic,
+  preserving unpublished child history while excluding only the checkout's remote history.
+  Later steps receive it with `what: "branch"` from the Orchestrate step, and an
+  Open pull request action can name that step in `branchFrom`. No `result.outputs.branch`
+  value or new attachment format is involved.
 - A runner that stops a task for exceeding `TaskDelivery.costCap` settles it as
   failed with `failureCategory: "cost-cap"` and reports the estimated cost and cap in `error`.
 - If Antigravity exits cleanly without an accepted settle and reports a blocked action,

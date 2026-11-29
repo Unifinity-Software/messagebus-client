@@ -403,6 +403,125 @@ public sealed class LocalBundleTests
         Assert.Equal(firstHead, await Git.CommitIdAsync(fresh, secondHead + "^", Ct));
     }
 
+    [Fact]
+    public async Task Orchestrator_forwards_a_child_branch_without_committing_and_a_later_step_checks_it_out_from_a_fresh_clone()
+    {
+        var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
+        Assert.SkipWhen(git is null, "git isn't installed.");
+        using var machine = new TestMachine();
+        using var pair = KeyPair.GenerateP256();
+        using var http = ConfigureServer(machine, pair);
+        await using var harness = new RunnerHarness();
+        using var run = RunWorkspace.Create(harness.WorkRoot, "dlv_orchestrate", 1);
+        var remote = await InitAsync(machine);
+        var published = await CommitAsync(remote, "Published");
+        const string remoteUrl = "https://git.example.test/team/source.git";
+        var task = harness.Task("dlv_orchestrate", environment: new RunEnvironment
+        {
+            Checkout = CheckoutMode.Clone, PermissionProfile = PermissionProfiles.Defaults(PermissionProfiles.Orchestrator),
+        });
+        var delivery = task with
+        {
+            Envelope = task.Envelope with { Refs = [new Ref { Kind = "git.repo", Url = remoteUrl }] },
+            StepContext = new StepContext
+            {
+                JobId = "job_test", StepId = "orchestrate", StepName = "Orchestrate", Round = 1,
+                AllowedOutcomes = ["done"], Inputs = [],
+            },
+        };
+        Assert.Null(await run.CheckOutAsync(delivery, _ => git, null, Ct,
+            launch => TestRepositoryRemote.Map(launch, remoteUrl, remote)));
+
+        // The child has history that only its bundle supplies; the orchestrator's checkout stays on main.
+        var child = Path.Combine(machine.Home, "child");
+        await Git.RunAsync(remote, ["clone", "--quiet", "--no-local", "--", remote, child], Ct);
+        await Git.RunAsync(child, ["switch", "--quiet", "-c", "feature/combined"], Ct);
+        var localBase = await CommitAsync(child, "First task");
+        var head = await CommitAsync(child, "Combined tasks");
+        var childBundle = await GitBundles.CreateAsync(child, Path.Combine(machine.Home, "child.bundle"),
+            "feature/combined", published, Ct);
+        var bytes = await File.ReadAllBytesAsync(childBundle.Path, Ct);
+        var childAttachment = new AttachmentRef
+        {
+            Id = "att_child", Name = "combined.bundle", Format = AttachmentFormat.GitBundle,
+            Branch = childBundle.Branch, BaseCommit = published, SizeBytes = bytes.Length,
+            Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+        };
+        var childReply = delivery.Envelope with
+        {
+            Id = "msg_child_reply", ThreadId = "thr_child", Type = "task.implement.reply", Attachments = [childAttachment],
+        };
+        machine.Server.On(HttpMethod.Get, "/api/w/ws_test/threads/thr_child/messages",
+            _ => Json("[" + MessageBusJson.Serialize(childReply) + "]"));
+        machine.Server.On(HttpMethod.Post, "/api/w/ws_test/attachments/att_child/download-link",
+            _ => FakeServer.Json(new DownloadLink
+            {
+                Id = childAttachment.Id, Url = FakeServer.Url + "/child", ExpiresAt = machine.Time.GetUtcNow().AddHours(1),
+            }));
+        machine.Server.On(HttpMethod.Get, "/child",
+            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+        await using var tools = new LocalTools(ToolOptions(machine, http) with
+        {
+            Delivery = delivery, SettleFile = run.SettleFile, Scope = RunToolScope.For(delivery, run.Root),
+            WorkingDirectory = run.WorkTree,
+        });
+        var fetched = McpToolCatalog.ReadResult<FetchAttachmentResult>(await CallAsync(tools, McpToolNames.FetchAttachment,
+            new FetchAttachmentInput { ThreadId = "thr_child", AttachmentId = childAttachment.Id }));
+        Assert.Equal(head, fetched.Commit);
+        Assert.Equal("refs/remotes/mbus/feature/combined", fetched.Ref);
+        Assert.Equal(published, await Git.CommitIdAsync(run.WorkTree, "HEAD", Ct));
+
+        var input = new SettleInput
+        {
+            ThreadId = delivery.Envelope.ThreadId, DeliveryId = delivery.DeliveryId,
+            Reply = new MessageBody { Summary = "Combined branch ready" },
+            Result = new SettleResult { Status = SettleStatus.Succeeded },
+            Attach = [new AttachSpec
+            {
+                Format = AttachmentFormat.GitBundle, Branch = fetched.Ref, ExpectedHead = head, Base = localBase,
+            }],
+        };
+        using var json = JsonDocument.Parse(MessageBusJson.Serialize(input));
+        var arguments = json.RootElement.EnumerateObject().ToDictionary(property => property.Name, property => property.Value.Clone());
+        arguments["outcome"] = JsonSerializer.SerializeToElement("done");
+        var call = await tools.CallAsync("codex", McpToolNames.Settle, arguments, Ct);
+        Assert.False(call.IsError ?? false, call.StructuredContent.ToString());
+        Assert.Equal(published, await Git.CommitIdAsync(run.WorkTree, "HEAD", Ct));
+
+        var request = Assert.Single(machine.Server.Requests.Select(r => r.Uri.AbsolutePath == "/mcp" ? JsonNode.Parse(r.BodyText) : null),
+            node => (string?)node?["params"]?["name"] == McpToolNames.Settle);
+        var sent = MessageBusJson.Deserialize<SettleInput>(request!["params"]!["arguments"]!.ToJsonString())!;
+        var attachment = Assert.Single(sent.Attachments);
+        Assert.Equal("feature/combined", attachment.Branch);
+        using var keys = new KeyRing().Add(attachment.Encryption!.KeyId, KeyPair.FromPem(pair.ExportPem()));
+        var bundle = Path.Combine(machine.Home, "forwarded.bundle");
+        await using (var file = File.Create(bundle))
+            await MessageCrypto.OpenAsync(new MemoryStream(machine.Server.Single(HttpMethod.Put, $"/blobs/{attachment.Id}").Body),
+                file, attachment.Encryption, keys, Ct);
+        using var fresh = RunWorkspace.Create(harness.WorkRoot, "dlv_review", 1);
+        var review = harness.Task("dlv_review", environment: new RunEnvironment { Checkout = CheckoutMode.Clone }) with
+        {
+            Envelope = task.Envelope with { Refs = delivery.Envelope.Refs },
+            StepContext = delivery.StepContext with
+            {
+                StepId = "review", Inputs = [new StepInput { FromStep = "orchestrate", What = "branch", ThreadId = delivery.Envelope.ThreadId }],
+            },
+        };
+        Assert.Null(await fresh.CheckOutAsync(review, _ => git, null, Ct,
+            launch => TestRepositoryRemote.Map(launch, remoteUrl, remote)));
+        var source = new WorkflowBundleSource(new ReceivedMessage
+        {
+            Envelope = delivery.Envelope with { Attachments = [attachment] }, Body = BodyCrypto.Open(sent.SealedReply!, keys),
+        }, bundle);
+        await StepInputs.PrepareAsync(review, fresh, source, _ => git,
+            launch => TestRepositoryRemote.Map(launch, remoteUrl, remote), Ct);
+        Assert.Equal(head, await Git.CommitIdAsync(fresh.WorkTree, "HEAD", Ct));
+        Assert.Equal(localBase, await Git.CommitIdAsync(fresh.WorkTree, "HEAD^", Ct));
+        Assert.Equal("feature/combined", (await Git.RunAsync(fresh.WorkTree, ["branch", "--show-current"], Ct)).Trim());
+        Assert.Equal(published, attachment.BaseCommit);
+        Assert.Equal([published], GitBundles.ReadHeader(bundle).Prerequisites);
+    }
+
     private sealed class RepositorySandbox(IRunSandbox inner, string git, string remote, string local) : IRunSandbox
     {
         public Task PrepareAsync(RunWorkspace workspace, TaskDelivery delivery, PermissionProfile profile, CancellationToken cancellationToken) =>
