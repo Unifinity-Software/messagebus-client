@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Messaging;
 
@@ -51,6 +52,23 @@ internal static class RunnerGit
     internal static Task<bool> IsValidRefAsync(string reference, CancellationToken ct) =>
         RunAsync(null, ["check-ref-format", reference], "", ct);
 
+    internal static async Task<(string Commits, string Size)?> DescribeChangesAsync(
+        string checkout, string baseBranch, string headBranch, CancellationToken ct)
+    {
+        foreach (var baseRef in new[] { "refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch })
+        {
+            var range = baseRef + "..refs/heads/" + headBranch;
+            var commits = new StringBuilder();
+            if (!await RunAsync(checkout, ["log", "--no-show-signature", "--no-notes", "--format=- %s%n%b",
+                range, "--"], "", ct, output: commits).ConfigureAwait(false)) continue;
+            var size = new StringBuilder();
+            if (!await RunAsync(checkout, ["diff", "--no-ext-diff", "--no-textconv", "--shortstat",
+                baseRef + "...refs/heads/" + headBranch, "--"], "", ct, output: size).ConfigureAwait(false)) continue;
+            return (commits.ToString().Trim(), size.Length == 0 ? "0 files changed." : size.ToString().Trim());
+        }
+        return null;
+    }
+
     internal static async Task<bool> PushBranchAsync(string checkout, string runDirectory, string reference,
         Uri repository, string destination, RepoCredential credential, CancellationToken ct)
     {
@@ -94,7 +112,7 @@ internal static class RunnerGit
     }
 
     private static async Task<bool> RunAsync(string? directory, string[] args, string protocol, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? credentials = null)
+        IReadOnlyDictionary<string, string>? credentials = null, StringBuilder? output = null)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -126,8 +144,9 @@ internal static class RunnerGit
             process.StandardInput.Close();
             try
             {
-                // Git and remotes can emit arbitrary text. Drain both streams without retaining it.
-                await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct),
+                // Capture only requested local metadata, bounded even for very large commit messages.
+                await Task.WhenAll(output is null ? process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct)
+                        : ReadOutputAsync(process.StandardOutput, output, ct),
                     process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct),
                     process.WaitForExitAsync(ct)).ConfigureAwait(false);
             }
@@ -143,5 +162,13 @@ internal static class RunnerGit
         {
             return false;
         }
+    }
+
+    private static async Task ReadOutputAsync(StreamReader reader, StringBuilder output, CancellationToken ct)
+    {
+        var buffer = new char[4096];
+        int count;
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
+            output.Append(buffer, 0, Math.Min(count, 32768 - output.Length));
     }
 }

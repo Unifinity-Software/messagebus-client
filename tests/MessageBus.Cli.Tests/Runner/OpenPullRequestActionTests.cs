@@ -55,6 +55,61 @@ public sealed class OpenPullRequestActionTests
         Assert.DoesNotContain(Token, log.ToString());
         Assert.DoesNotContain(Token, result.Summary!);
         Assert.DoesNotContain(Token, await File.ReadAllTextAsync(Path.Combine(remote, "config"), TestContext.Current.CancellationToken));
+        if (!existing)
+        {
+            Assert.Contains("- Reviewed work", api.Description);
+            Assert.Contains("Support due dates in the editor.", api.Description);
+            Assert.Contains("1 file changed", api.Description);
+            Assert.Contains("No test step ran in this workflow.", api.Description);
+            Assert.Contains("## Evidence", api.Description);
+            Assert.Contains("- preview.png — Due date editor", api.Description);
+            Assert.EndsWith("Fixes #17", api.Description);
+            Assert.DoesNotContain("## implement", api.Description);
+            Assert.DoesNotContain("## review", api.Description);
+            Assert.DoesNotContain("Implemented due dates.", api.Description);
+            Assert.DoesNotContain("Tests reviewed.", api.Description);
+        }
+    }
+
+    [Theory]
+    [InlineData("github.issue", "example/repo", null, "Fixes #17")]
+    [InlineData("github.issue", "another/repo", null, "Fixes another/repo#17")]
+    [InlineData("ado.workitem", "acme/project/repo", "https://dev.azure.com/acme/project/_workitems/edit/17",
+        "Work item: https://dev.azure.com/acme/project/_workitems/edit/17")]
+    [InlineData(null, null, null, null)]
+    public async Task Description_links_the_work_item_when_present(string? kind, string? repo, string? url, string? ending)
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false);
+        context = context with
+        {
+            Delivery = context.Delivery with
+            {
+                Envelope = context.Delivery.Envelope with
+                {
+                    Refs = [new Ref { Kind = "git.repository", Url = "https://github.com/example/repo" },
+                        .. kind is null ? Array.Empty<Ref>() : [new Ref { Kind = kind, Repo = repo, Url = url, Number = 17 }]],
+                },
+            },
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote);
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+
+        var result = await new OpenPullRequestAction(new Credentials(), http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        if (ending is not null) Assert.EndsWith(ending, api.Description);
+        else
+        {
+            Assert.DoesNotContain("Fixes ", api.Description);
+            Assert.DoesNotContain("Work item:", api.Description);
+        }
     }
 
     [Fact]
@@ -102,7 +157,7 @@ public sealed class OpenPullRequestActionTests
             InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
         };
         var remote = Path.Combine(directory.Path, "remote.git");
-        await PreparePushAsync(context, remote);
+        await PreparePushAsync(context, remote, new string('x', 4000));
         var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
         var summary = "Implemented due dates. " + new string('x', 4000);
         await File.WriteAllTextAsync(Path.Combine(input, "summary.txt"), summary, ct);
@@ -140,8 +195,11 @@ public sealed class OpenPullRequestActionTests
                 Assert.Equal(source, body.GetProperty("sourceRefName").GetString());
                 Assert.Equal(target, body.GetProperty("targetRefName").GetString());
                 Assert.Equal("Add due dates", body.GetProperty("title").GetString());
-                Assert.Equal(($"## implement{Environment.NewLine}{Environment.NewLine}{summary}")[..4000],
-                    body.GetProperty("description").GetString());
+                var description = body.GetProperty("description").GetString()!;
+                Assert.Equal(4000, description.Length);
+                Assert.Contains("- Reviewed work", description);
+                Assert.Contains("No test step ran in this workflow.", description);
+                Assert.DoesNotContain(summary, description);
                 return scenario == "conflict" ? new(HttpStatusCode.Conflict)
                     : new(HttpStatusCode.Created) { Content = new StringContent(azurePull) };
             }
@@ -180,13 +238,20 @@ public sealed class OpenPullRequestActionTests
         Assert.Equal(repositoryUrl + "/pullrequest/42", reference.Url);
     }
 
-    private static async Task PreparePushAsync(RunnerActionContext context, string remote)
+    private static async Task PreparePushAsync(RunnerActionContext context, string remote,
+        string commitBody = "Support due dates in the editor.")
     {
         await GitAsync(context.WorkDirectory, "init");
-        await GitAsync(context.WorkDirectory, "switch", "-c", "topic/reviewed");
+        await GitAsync(context.WorkDirectory, "switch", "-c", "main");
         await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
             "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
-            "commit", "--allow-empty", "-m", "Reviewed work");
+            "commit", "--allow-empty", "-m", "Initial work");
+        await GitAsync(context.WorkDirectory, "switch", "-c", "topic/reviewed");
+        await File.WriteAllTextAsync(Path.Combine(context.WorkDirectory, "due-dates.txt"), "Due dates", TestContext.Current.CancellationToken);
+        await GitAsync(context.WorkDirectory, "add", "due-dates.txt");
+        await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
+            "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
+            "commit", "-m", "Reviewed work", "-m", commitBody);
         await GitAsync(context.WorkDirectory, "switch", "-c", "unrelated");
         await GitAsync(context.RunDirectory, "init", "--bare", remote);
     }
@@ -201,7 +266,7 @@ public sealed class OpenPullRequestActionTests
             {
                 Envelope = delivery.Envelope with
                 {
-                    Refs = [azureRepo is null ? new Ref { Kind = "github.issue", Repo = "example/repo" }
+                    Refs = [azureRepo is null ? new Ref { Kind = "github.issue", Repo = "example/repo", Number = 17 }
                         : new Ref { Kind = "ado.workitem", Repo = azureRepo }],
                 },
                 RunnerAction = new RunnerAction
@@ -266,6 +331,7 @@ public sealed class OpenPullRequestActionTests
     private sealed class FakeGitHub(bool existing, bool reject = false) : HttpMessageHandler
     {
         public List<string> Methods { get; } = [];
+        public string Description { get; private set; } = "";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -299,12 +365,7 @@ public sealed class OpenPullRequestActionTests
             Assert.Equal("topic/reviewed", body.GetProperty("head").GetString());
             Assert.Equal("main", body.GetProperty("base").GetString());
             Assert.Equal("Add due dates", body.GetProperty("title").GetString());
-            var description = body.GetProperty("body").GetString()!;
-            Assert.Contains("## implement", description);
-            Assert.Contains("Implemented due dates.", description);
-            Assert.Contains("- preview.png — Due date editor", description);
-            Assert.Contains("## review", description);
-            Assert.Contains("Tests reviewed.", description);
+            Description = body.GetProperty("body").GetString()!;
             return Response(HttpStatusCode.Created, Pull);
         }
 

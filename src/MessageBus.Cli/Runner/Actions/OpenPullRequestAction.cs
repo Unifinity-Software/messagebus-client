@@ -7,6 +7,7 @@ using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Runner;
+using MessageBus.Crypto;
 
 namespace MessageBus.Cli.Runner.Actions;
 
@@ -284,26 +285,94 @@ internal sealed class OpenPullRequestAction(
 
     private static async Task<string> DescriptionAsync(RunnerActionContext context, string[] steps, CancellationToken ct)
     {
-        var body = new StringBuilder();
+        var parameters = context.Delivery.RunnerAction!.OpenPullRequest!;
+        var branch = context.InputBranches.GetValueOrDefault(parameters.BranchFrom)
+            ?? await ReadInputAsync(context, parameters.BranchFrom, "branch.txt", ct).ConfigureAwait(false);
+        var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, parameters.Base, branch!.Trim(), ct)
+            .ConfigureAwait(false);
+        var evidence = new StringBuilder();
         foreach (var step in steps)
         {
-            var summary = await ReadInputAsync(context, step, "summary.txt", ct).ConfigureAwait(false);
             var exhibits = await ReadInputAsync(context, step, "exhibits.json", ct).ConfigureAwait(false);
-            if (summary is null && exhibits is null) continue;
-            body.Append("## ").AppendLine(step).AppendLine();
-            if (!string.IsNullOrWhiteSpace(summary)) body.AppendLine(summary.Trim()).AppendLine();
             if (exhibits is null) continue;
             using var json = JsonDocument.Parse(exhibits);
             foreach (var entry in json.RootElement.EnumerateArray())
             {
                 var exhibit = MessageBusJson.Deserialize<ExhibitRef>(entry.GetRawText())!;
-                body.Append("- ").Append(exhibit.Name);
-                if (!string.IsNullOrWhiteSpace(exhibit.Caption)) body.Append(" — ").Append(exhibit.Caption);
-                body.AppendLine();
+                if (evidence.Length >= 1000) break;
+                evidence.Append("- ").Append(LimitText(exhibit.Name.ReplaceLineEndings(" "), 200));
+                if (!string.IsNullOrWhiteSpace(exhibit.Caption))
+                    evidence.Append(" — ").Append(LimitText(exhibit.Caption.ReplaceLineEndings(" "), 500));
+                evidence.AppendLine();
             }
-            body.AppendLine();
         }
-        return body.ToString().TrimEnd();
+
+        // StepContext supplies pointers, not commands or outcomes. Prepared inputs contain only
+        // free-text reports and exhibits; neither is a reliable record that a test passed.
+        var tail = new StringBuilder().AppendLine().AppendLine().AppendLine("## How it was tested")
+            .AppendLine().Append("No test step ran in this workflow.");
+        if (evidence.Length > 0)
+            tail.AppendLine().AppendLine().AppendLine("## Evidence").AppendLine().Append(evidence.ToString().TrimEnd());
+        if (WorkItemLine(context) is { } workItem)
+            tail.AppendLine().AppendLine().Append(workItem);
+
+        var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
+        var ending = Environment.NewLine + Environment.NewLine + size + tail;
+        const string heading = "## What changed and why\n\n";
+        var commits = changes is null ? "Commit history unavailable (base or head history is missing)."
+            : string.IsNullOrWhiteSpace(changes.Value.Commits) ? "No commits since the base branch." : changes.Value.Commits;
+        // Reserve space for testing, evidence and the closing reference, including for Azure DevOps.
+        var description = heading + LimitText(commits, 4000 - heading.Length - ending.Length) + ending;
+        if (SecretScanner.Scan(description).Count > 0)
+            throw new InvalidOperationException("Pull request descriptions must not contain credentials.");
+        return description;
+    }
+
+    private static string LimitText(string text, int length)
+    {
+        if (text.Length <= length) return text;
+        var end = Math.Max(0, length - 1);
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end] + "…";
+    }
+
+    private static string? WorkItemLine(RunnerActionContext context)
+    {
+        var references = context.Delivery.Envelope.Refs;
+        var repository = references.Select(RunWorkspace.RepositoryUrl).FirstOrDefault(url => url is not null);
+        foreach (var reference in references)
+        {
+            var url = Uri.TryCreate(reference.Url, UriKind.Absolute, out var parsed)
+                && parsed.Scheme == "https" && parsed.IsDefaultPort && parsed.UserInfo.Length == 0
+                && parsed.Query.Length == 0 && parsed.Fragment.Length == 0 ? parsed : null;
+            if (reference.Kind == RefKinds.GitHubIssue)
+            {
+                var parts = url?.Host == "github.com" ? url.AbsolutePath.Trim('/').Split('/') : [];
+                var repo = reference.Repo ?? (parts is [var owner, var name, "issues", _] ? owner + "/" + name : null);
+                var number = reference.Number ?? (parts is [_, _, "issues", var id]
+                    && long.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                        out var issue) ? issue : 0);
+                if (number <= 0 || repo is null || repo.Length > 200 || repo.Split('/') is not [var user, var project]
+                    || user.Length == 0 || project.Length == 0
+                    || !repo.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')) continue;
+                var sameRepo = Uri.TryCreate(repository, UriKind.Absolute, out var target) && target.Host == "github.com"
+                    && string.Equals(target.AbsolutePath.Trim('/'), repo, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(repository, "https://github.com/" + repo + ".git", StringComparison.OrdinalIgnoreCase);
+                return "Fixes " + (sameRepo ? "#" : repo + "#")
+                    + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if (reference.Kind == RefKinds.AdoWorkItem)
+            {
+                if (url is not null && url.AbsoluteUri.Length <= 500
+                    && (url.Host == "dev.azure.com" || url.Host.EndsWith(".visualstudio.com", StringComparison.Ordinal)))
+                    return "Work item: " + url.AbsoluteUri;
+                if (reference.Number is > 0 && reference.Repo is { Length: <= 200 }
+                    && reference.Repo.Split('/') is [var org, var project, _])
+                    return $"Work item: https://dev.azure.com/{Uri.EscapeDataString(org)}/{Uri.EscapeDataString(project)}/_workitems/edit/"
+                        + reference.Number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+        return null;
     }
 
     private static bool IsStepDirectory(string step) =>
@@ -325,7 +394,11 @@ internal sealed class OpenPullRequestAction(
         if (!File.Exists(file)) return null;
         if (File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
             throw new IOException("Workflow input files must be local.");
-        return await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
+        using var reader = File.OpenText(file);
+        var buffer = new char[65537];
+        var length = await reader.ReadBlockAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
+        if (length == buffer.Length) throw new IOException("Workflow input files are too large.");
+        return new string(buffer, 0, length);
     }
 
     private static bool IsOperationFailure(Exception ex, CancellationToken ct) =>
