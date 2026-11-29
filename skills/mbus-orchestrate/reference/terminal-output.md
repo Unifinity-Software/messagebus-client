@@ -21,10 +21,10 @@ the next one-line note. Asked "where are we?", print the checklist (below) once.
 ## After the directory: the plan, as a checklist
 
 ```
-Plan for <work item title>, 6 tasks:
-  [ ] T1 Design review of the plan        design-reviewer     (workflow step 1)
-  [ ] T2 API and API tests                backend-developer
-  [ ] T3 Front end and front-end tests    frontend-developer  (parallel with T2)
+Plan for <work item title>, 6 tasks, 4 slots free:
+  [ ] W1 T1 Design review of the plan        design-reviewer     (workflow step 1: wave of one)
+  [ ] W2 T2 API and API tests                backend-developer   owns src/Api/**, tests/Api/**   waits for T1
+  [ ] W2 T3 Front end and front-end tests    frontend-developer  owns src/client/**              waits for T1
   ...
 Workflow (.messagebus/workflow.md): design review, build, code review, docs. All will run.
 Agents online: backend-developer 1 (codex@pc), frontend-developer 1 (claude-code@mac-mini), design-reviewer 1, code-reviewer 1.
@@ -38,7 +38,7 @@ waiting for a reply, unless the user asked to approve the plan first.
 One line when something changes the picture, with the clock time and the count done:
 
 ```
-10:34 · API and front end done and merged (2 of 6); build and tests next.
+10:34 · API and front end done and merged (2 of 6); build and tests next. 1 running, 3 slots free.
 10:51 · Code review found 1 blocking issue; sent the fix back to the same agent.
 ```
 

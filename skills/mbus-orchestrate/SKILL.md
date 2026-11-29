@@ -15,6 +15,45 @@ Codex). If those tools are missing, tell the user to run `mbus login` and `mbus 
 worker: follow [reference/worker.md](reference/worker.md) instead. If your service-provided
 `StepContext` identifies an **Orchestrate** step, use its coordinator section.
 
+## Plan for parallel work first
+
+Required whenever you coordinate tasks (orchestrating here, or as the coordinator of a workflow's
+Orchestrate step), before the first `send`. mbus is only faster than one agent alone when many
+tasks run at once: a coordinator that sends one task, waits for it, ships it and only then sends
+the next is slower than doing the work itself.
+
+1. **Read the capacity.** `directory {}` (or `mbus roles --online`) gives each role's free slots
+   (`freeSlots`) and each agent's `slotsFree` on its machine. For an `owner-runners` job count
+   only the owner's machines. That number is how many tasks should run at once.
+2. **Find the seams.** Split the work item into small tasks and, by reading the code, list the
+   files each one changes. Tasks whose files don't overlap run side by side. A file several tasks
+   need (a shared type, a route table, a test fixture or snapshot) becomes its own small first
+   task, or one task owns it and the others wait for that task only. Never serialise the rest
+   because of one shared file.
+3. **Write the plan before you send.** One line per task: what it does, role, files it owns, which
+   tasks it waits for, wave. Size the first wave to the free slots and aim to fill them; a wave of
+   one task needs a reason written next to it. Show it once as the checklist
+   ([reference/terminal-output.md](reference/terminal-output.md)) and keep it where a resumed
+   coordinator finds it: as the first `progress` note of an Orchestrate step, and in a session at
+   the start of each task's `title` (`W1 T3 Settings page`).
+4. **Send each wave with one `send_many`.** Send a waiting task as soon as the tasks it waits for
+   are done, not when its whole wave is.
+5. **Each brief names the files the task owns** and tells the worker to change no others (and to
+   say so in its summary if it must). Two tasks never own the same file.
+6. **Verify in parallel.** Check returned bundles side by side, one worktree each, not one branch
+   after another. Resolve a conflict several branches share (fixtures, snapshots) once, in one
+   change the others rebase on. If the user's or the repository's rules have you ship pull
+   requests, rebase each branch, push it and open its pull request as soon as it passes, and merge
+   by those rules (with a merge queue, queue it then). Never hold a verified branch back to ship
+   branches in order.
+7. **Check utilisation every time you wait.** If a task is ready to start (everything it waits for
+   is done) and its role still has free slots, the plan is wrong: re-plan and send more. Every
+   progress line says tasks running against free slots (`6 running, 10 slots free`).
+
+**Don't:** send one task at a time; wait for merges before starting unrelated work; verify
+branches one at a time; write the code yourself instead of sending it; send a brief without file
+ownership (workers then change the same files and collide).
+
 ## Choose how to drive the job
 
 If the user already asked to orchestrate here, go directly to the session procedure below.
@@ -151,7 +190,8 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    role's whole capacity, not what this job may use: for an `owner-runners` job only the
    agents whose `ownerSubjectId` is the job's `executionOwnerSubjectId` on personal machines
    count. Trust `send`'s available agents and waiting reasons over your own count.
-4. **Plan.** Split the work item into tasks (its own task list wins), and if the repository has
+4. **Plan** as [Plan for parallel work first](#plan-for-parallel-work-first) says (the work item's
+   own task list wins; split its items further along file seams), and if the repository has
    `.messagebus/workflow.md`, add its required steps in its order
    ([reference/workflow-steps.md](reference/workflow-steps.md)). Map each task to a role from the
    directory. A role with no agents at all can't run anything: tell the user, and plan without it
@@ -166,8 +206,8 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    or app screens, client code and its tests) to `role:frontend-developer`, and clearly server-side
    work (server, command-line, data or infrastructure-as-code changes and their tests) to
    `role:backend-developer`. Split work that spans both along their contract (the API shape, message
-   or file format the client relies on): send the back-end task first, or put the same contract in
-   both task bodies to run them in parallel. If no agent holds the specific role, send the task to
+   or file format the client relies on): put the same contract in both task bodies so they run in
+   parallel, or send the back-end task first only while the contract is still open. If no agent holds the specific role, send the task to
    `role:developer` and say so in one line. Work that fits neither, or spans both and cannot be
    split, goes to `role:developer`.
    Always route work by its role. Never use `agent:` to change which agent kind does a role's
@@ -183,8 +223,7 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    discover the environment and pin the input revision. Include any verification blocker in the plan.
    Plan the required builds, full affected suites and acceptance checks with a suitable remote
    `role:tester` runner by default. Include any required OS, host, toolchain or permissions.
-   Show the plan to the user as the task checklist
-   ([reference/terminal-output.md](reference/terminal-output.md)), then dispatch. If the work item
+   Show the plan to the user as the task checklist, then dispatch. If the work item
    or workflow asks for a person to sign off the design before code is written, send the design
    review first, then `request_approval` with the design's summary and wait for it before the
    implementation tasks.
@@ -192,8 +231,8 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    when sending fetched work. After acquiring tracker claims, call `open_inbox {}` once: answers to what you
    send then also go to this session's inbox, and one that arrives after this session has closed resumes this same session
    on this machine through its runner ([reference/tool-calls.md](reference/tool-calls.md#late-answers)).
-   For each task create a local branch, then `send` (one task) or `send_many`
-   (tasks that can run in parallel) with the task body from
+   For each task create a local branch, then send each wave with one `send_many` (`send` for a
+   single task) with the task body from
    [reference/tool-calls.md](reference/tool-calls.md#task-body). Attach code as
    `{format: "git-bundle", path: <repo>, branch: <task branch>}` and leave `base` out: mbus sends
    only the commits since it last sent that role the repository, and if a runner lacks the rest,
@@ -210,7 +249,8 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    agents, such as a review, has one copy per agent, each with that agent's own result; judge each
    one) and its `replies` (only the answers that were posted, which can be fewer), `fetch_attachment`
    any returned git bundle into the repository, review the diff, and merge it into the work item's
-   branch. A task that failed for a reason outside its code (an agent not signed in, a missing tool
+   branch. As each task finishes, send the tasks that were waiting only for it, and check
+   utilisation before the next `wait`. A task that failed for a reason outside its code (an agent not signed in, a missing tool
    the user then installed): `retry {threadId, note}` once the cause is fixed. Returned work that
    needs changes: one `task.fix` to the same agent (`agent:<agentId>`) with the original implementation
    thread as its parent. When the fix requires verification, target the original role and include
