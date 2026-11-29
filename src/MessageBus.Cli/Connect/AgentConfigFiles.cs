@@ -34,6 +34,28 @@ internal static class JsonConfigFile
     public static bool HasEntry(string path, string section) =>
         TryRead(path)?[section] is JsonObject servers && servers[McpServerName.Value] is JsonObject;
 
+    internal static bool MigrateMbusLaunch(string path, Func<string, IReadOnlyList<string>, bool> isDirect, Func<McpLaunchCommand> install)
+    {
+        if (!File.Exists(path)) return false;
+        var text = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (JsonNode.Parse(text, documentOptions: ReadOptions) is not JsonObject root
+            || root["mcpServers"] is not JsonObject servers || servers[McpServerName.Value] is not JsonObject entry
+            || entry["command"] is not JsonValue command || !command.TryGetValue<string>(out var executable)
+            || entry["args"] is not JsonArray arguments) return false;
+        var args = new List<string>();
+        foreach (var node in arguments)
+        {
+            if (node is not JsonValue value || !value.TryGetValue<string>(out var arg)) return false;
+            args.Add(arg);
+        }
+        if (!isDirect(executable, args)) return false;
+        var launch = install();
+        entry["command"] = launch.Command;
+        entry["args"] = new JsonArray([.. launch.Args.Select(arg => (JsonNode?)JsonValue.Create(arg))]);
+        return FileReplacer.ReplaceIfUnchanged(path, text, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine);
+    }
+
     /// <summary>
     /// Sets <c>root[section][mbus]</c> to <paramref name="entry"/>, keeping everything else in the file.
     /// Refuses to touch a file that exists but can't be parsed, rather than overwrite it.
@@ -91,6 +113,50 @@ internal static partial class CodexTomlConfig
         {
             return false;
         }
+    }
+
+    // Older mbus connect wrote single-line TOML basic strings with JSON-compatible escapes.
+    [GeneratedRegex("""^\s*command\s*=\s*("(?:[^"\\]|\\.)*")\s*(?:#.*)?$""")]
+    private static partial Regex LaunchCommand();
+
+    [GeneratedRegex("""^\s*args\s*=\s*\[\s*("(?:[^"\\]|\\.)*"(?:\s*,\s*"(?:[^"\\]|\\.)*")*)\s*\]\s*(?:#.*)?$""")]
+    private static partial Regex LaunchArgs();
+
+    internal static bool MigrateMbusLaunch(string path, Func<string, IReadOnlyList<string>, bool> isDirect, Func<McpLaunchCommand> install)
+    {
+        if (!File.Exists(path)) return false;
+        var text = File.ReadAllText(path);
+        // Do not mistake a table or assignment inside a multiline TOML string for a launch entry.
+        if (text.Contains("\"\"\"", StringComparison.Ordinal) || text.Contains(""""'''"""", StringComparison.Ordinal)) return false;
+        var lines = text.Split('\n');
+        var header = Array.FindIndex(lines, line => MbusMainHeader().IsMatch(line));
+        if (header < 0) return false;
+        var commandIndex = -1;
+        var argsIndex = -1;
+        string? command = null;
+        string[]? args = null;
+        for (var i = header + 1; i < lines.Length && !AnyTableHeader().IsMatch(lines[i]); i++)
+        {
+            if (LaunchCommand().Match(lines[i]) is { Success: true } executable)
+            {
+                commandIndex = i;
+                command = JsonSerializer.Deserialize<string>(executable.Groups[1].Value);
+            }
+            if (LaunchArgs().Match(lines[i]) is { Success: true } arguments)
+            {
+                argsIndex = i;
+                args = JsonSerializer.Deserialize<string[]>($"[{arguments.Groups[1].Value}]");
+            }
+        }
+        if (command is null || args is null || !isDirect(command, args)) return false;
+        var launch = install();
+        var commandMatch = LaunchCommand().Match(lines[commandIndex]).Groups[1];
+        lines[commandIndex] = string.Concat(lines[commandIndex].AsSpan(0, commandMatch.Index), Quote(launch.Command),
+            lines[commandIndex].AsSpan(commandMatch.Index + commandMatch.Length));
+        var argsMatch = LaunchArgs().Match(lines[argsIndex]).Groups[1];
+        lines[argsIndex] = string.Concat(lines[argsIndex].AsSpan(0, argsMatch.Index), string.Join(", ", launch.Args.Select(Quote)),
+            lines[argsIndex].AsSpan(argsMatch.Index + argsMatch.Length));
+        return FileReplacer.ReplaceIfUnchanged(path, text, string.Join('\n', lines));
     }
 
     /// <summary>Writes the mbus table, replacing an earlier one (and its sub-tables).</summary>
@@ -166,6 +232,13 @@ internal static partial class CodexTomlConfig
 /// <summary>Replaces a file in one step, keeping its Unix permissions.</summary>
 internal static class FileReplacer
 {
+    internal static bool ReplaceIfUnchanged(string path, string original, string contents)
+    {
+        if (!string.Equals(File.ReadAllText(path), original, StringComparison.Ordinal)) return false;
+        WriteAllText(path, contents);
+        return true;
+    }
+
     public static void WriteAllText(string path, string contents)
     {
         var dir = Path.GetDirectoryName(path);

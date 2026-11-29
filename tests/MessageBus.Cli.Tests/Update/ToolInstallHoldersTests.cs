@@ -31,6 +31,8 @@ public sealed class ToolInstallHoldersTests
     [InlineData("shim", true, true)]
     [InlineData("store apphost", true, true)]
     [InlineData("dotnet dll", true, true)]
+    [InlineData("MCP bootstrap", false, false)]
+    [InlineData("MCP runtime", false, false)]
     [InlineData("another tools folder", false, false)]
     [InlineData("argument substring", false, false)]
     [InlineData("store prefix", false, false)]
@@ -58,6 +60,10 @@ public sealed class ToolInstallHoldersTests
         {
             "store apphost" => candidate with { ExecutablePath = apphost },
             "dotnet dll" => candidate with { ExecutablePath = dotnet, CommandLine = $"\"{dotnet}\" --diagnostics \"{dll}\" mcp" },
+            "MCP bootstrap" => candidate with { ExecutablePath = dotnet,
+                CommandLine = $"dotnet \"{Path.Combine(tools, ".mbus-mcp", "launcher-v1", "mbus.dll")}\" __mcp-launch \"{tools}\" mcp" },
+            "MCP runtime" => candidate with { ExecutablePath = dotnet,
+                CommandLine = $"dotnet \"{Path.Combine(tools, ".mbus-mcp", "runtimes", "1.0.0-copy", "mbus.dll")}\" mcp" },
             "another tools folder" => candidate with { ExecutablePath = Path.Combine(tools + "-other", "mbus") },
             "argument substring" => candidate with { ExecutablePath = dotnet, CommandLine = $"dotnet unrelated.dll --message=\"{dll}\"" },
             "store prefix" => candidate with { ExecutablePath = Path.Combine(store + "-other", "mbus") },
@@ -86,7 +92,8 @@ public sealed class ToolInstallHoldersTests
         var waitingHolders = ToolInstallHolders.WhileWaiting(install, table, 10);
         var finalHolders = ToolInstallHolders.FinalCheck(install, table, 10,
             scenario == "exiting child" ? new HashSet<int> { 10, 30 } : new HashSet<int> { 10 });
-        Assert.Equal(waiting ? [new ToolInstallHolder(candidate.Pid, "holder")] : [], waitingHolders);
-        Assert.Equal(final ? [new ToolInstallHolder(candidate.Pid, "holder")] : [], finalHolders);
+        var holder = new ToolInstallHolder(candidate.Pid, "holder") { DirectMcp = scenario == "dotnet dll" };
+        Assert.Equal(waiting ? [holder] : [], waitingHolders);
+        Assert.Equal(final ? [holder] : [], finalHolders);
     }
 }

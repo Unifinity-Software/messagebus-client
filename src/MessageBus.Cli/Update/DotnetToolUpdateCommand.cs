@@ -48,13 +48,12 @@ internal static class DotnetToolUpdateCommand
                 var holders = ToolInstallHolders.FinalCheck(tool, manager.Processes, Environment.ProcessId,
                     new HashSet<int> { Environment.ProcessId });
                 if (holders.Count > 0)
-                    throw new CliException($"Update stopped: {holders.Count} processes are using this mbus install:\n"
-                        + string.Join('\n', holders.Select(h => $"  {h.Pid} {h.Name}")) + "\nClose these sessions and try again."
+                    throw new CliException(ToolInstallHolders.DescribeWait(version, holders, automatic: false)
                         + (runnerUsesInstall ? "\n" + RunnerMessage : ""));
                 if (runnerUsesInstall && (RunnerInstance.IsHeld(host.ConfigDirectory)
                     || registration.Folder is { } folder && RunnerInstance.IsHeld(folder))) throw new CliException(RunnerMessage);
             }
-            await CheckAsync();
+            if (!yes && !host.OutIsTerminal) await CheckAsync();
             if (!yes)
             {
                 if (!host.OutIsTerminal)
@@ -71,6 +70,7 @@ internal static class DotnetToolUpdateCommand
                     return 0;
                 }
             }
+            Connect.LegacyMcpLaunch.Migrate(host, tool, host.Out, entryAssembly);
             await CheckAsync();
             var dotnet = ExecutableLocator.Find(host, "dotnet")?.Path ?? throw new CliException("The dotnet SDK could not be found on this machine.");
             // Keep manual state separate from pending service updates and other manual attempts.
@@ -78,7 +78,7 @@ internal static class DotnetToolUpdateCommand
             var updater = new DotnetToolUpdater(tool, directory, dotnet, host.Error, RunnerUpdateRecord.In(directory),
                 assemblyVersion, host.Time, () => manager.Processes, source, entryAssembly, manual: true);
             if (!await updater.InstallAsync(new UpdateRequest { Version = version, Channel = channel, Pinned = !string.IsNullOrEmpty(requested) }, ct))
-                throw new CliException(updater.WaitingAgain ? "Update stopped: processes are using this mbus install. Close these sessions and try again."
+                throw new CliException(updater.WaitingAgain ? ToolInstallHolders.DescribeWait(version, updater.BlockingHolders, automatic: false)
                     : updater.LastResult?.Reason ?? "The update could not be prepared.");
             await CheckAsync();
             var root = Path.Combine(directory, "update");

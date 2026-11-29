@@ -149,10 +149,12 @@ public sealed class RunnerUpdateTests
         var options = new RunnerOptions { Slots = 2, WorkRoot = Path.Combine(h.Scratch, "dotnet-runs"),
             AgentCommands = new Dictionary<AgentKind, string> { [AgentKind.ClaudeCode] = RunnerHarness.FakeAgentPath } };
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var runner = RunnerCommand.RunAsync(new Host(h.Service), options, transport, TextWriter.Null, h.Time, stop.Token, updater);
+        using var log = new StringWriter();
+        var runner = RunnerCommand.RunAsync(new Host(h.Service), options, transport, TextWriter.Synchronized(log), h.Time, stop.Token, updater);
         var routes = await transport.Serving.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         await routes.HandleAsync("POST", RunnerRoutes.Update, MessageBusJson.Serialize(new UpdateRequest { Version = "2.0.0" }), TestContext.Current.CancellationToken);
         Assert.Equal(2, (await h.Service.NextUpdateProgressAsync()).BlockedBy?.Count);
+        Assert.Contains("Update to mbus 2.0.0 is waiting for 2 open agent sessions that started mbus directly.", log.ToString());
         var gate = Path.Combine(h.Scratch, "dotnet-release");
         Assert.True((await DeliverAsync(routes, h.Task("dlv_dotnet", directives: d => { d["wait"] = gate; d["settle"] = "yes"; }))).Accepted);
         updater.Count = 0;
@@ -183,7 +185,7 @@ public sealed class RunnerUpdateTests
         public void KeepWaiting(UpdateRequest request) => Waiting = request;
         public void ClearWaiting() => Waiting = null;
         public void ConfirmConnected() { }
-        public IReadOnlyList<ToolInstallHolder> Holders(bool final = false) => Enumerable.Range(1, Count).Select(i => new ToolInstallHolder(i, "mbus")).ToArray();
+        public IReadOnlyList<ToolInstallHolder> Holders(bool final = false) => Enumerable.Range(1, Count).Select(i => new ToolInstallHolder(i, "mbus") { DirectMcp = true }).ToArray();
         public Task<bool> InstallAsync(UpdateRequest request, CancellationToken cancellationToken)
         {
             Calls++;
