@@ -68,6 +68,8 @@ public sealed partial class RunWorkspace : IDisposable
     internal bool RepositoryRefused { get; private set; }
     internal string? RepositoryCredentialNote { get; set; }
     internal FrictionNote? FullBundleFriction { get; set; }
+    // An empty base asks Git for the whole history. Null keeps the run's checkout base.
+    internal string? StepInputReturnBase { get; private set; }
     // Prepared by isolation before checkout, also used by runner-owned Git outside an OS wrapper.
     internal IReadOnlyDictionary<string, string?> GitEnvironment { get; set; } = new Dictionary<string, string?>();
     internal Uri? LocalModelEndpoint { get; set; }
@@ -106,6 +108,10 @@ public sealed partial class RunWorkspace : IDisposable
         var error = await GitAsync(git, ["-C", WorkTree, "check-ref-format", "refs/heads/" + branch], wrap, ct).ConfigureAwait(false)
             ?? await ApplyBundleAsync(git, file, repository, branch, reference, wrap, ct, stepInput: header).ConfigureAwait(false)
             ?? await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", "-B", branch, reference], wrap, ct).ConfigureAwait(false);
+        // Carry the imported commits forward, using only history the input bundle could omit.
+        // For zero or multiple prerequisites, include the whole history.
+        if (error is null && repoRef is not null)
+            StepInputReturnBase = header.Prerequisites is [var prerequisite] ? prerequisite : "";
         return error is null || repositoryError is null ? error : repositoryError + " " + error;
     }
 

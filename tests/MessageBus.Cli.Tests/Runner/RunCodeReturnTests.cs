@@ -62,7 +62,52 @@ public sealed class RunCodeReturnTests
         await AssertReturnAsync(h, run, task, "main", baseCommit, roleReply, rotationNeeded, supportsAttempt, staleAttempt);
     }
 
-    internal static async Task AssertReturnAsync(RunnerHarness h, RunWorkspace run,
+    [Fact]
+    public async Task Chained_step_return_imports_both_steps_into_a_fresh_checkout()
+    {
+        var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
+        Assert.SkipWhen(git is null, "git isn't installed.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = new RunnerHarness();
+        using var first = RunWorkspace.Create(h.WorkRoot, "dlv_first", 1);
+        using var second = RunWorkspace.Create(h.WorkRoot, "dlv_second", 1);
+        using var third = RunWorkspace.Create(h.WorkRoot, "dlv_third", 1);
+        var task = h.Task("dlv_code");
+        task = task with { Envelope = task.Envelope with
+        {
+            Refs = [new Ref { Kind = "git.repository", Url = "https://git.example.test/team/source.git" }],
+        } };
+
+        var repository = Directory.CreateDirectory(Path.Combine(h.Scratch, "repository")).FullName;
+        await Git.RunAsync(repository, ["init", "--quiet", "--initial-branch=main"], ct);
+        var checkout = await CommitAsync(repository, "Checkout");
+        foreach (var run in new[] { first, second, third })
+            await Git.RunAsync(repository, ["clone", "--quiet", "--no-local", "--", repository, run.WorkTree], ct);
+
+        var firstHead = await CommitAsync(first.WorkTree, "First step");
+        var firstBundle = await AssertReturnAsync(h, first, task, "main", checkout);
+        var firstHeader = GitBundles.ReadHeader(firstBundle!);
+        Assert.Equal(checkout, Assert.Single(firstHeader.Prerequisites));
+        Assert.Null(await second.ImportStepBranchAsync(git!, task, firstBundle!, firstHeader, "main", launch => launch, ct));
+        Assert.Equal(firstHead, await Git.CommitIdAsync(second.WorkTree, "HEAD", ct));
+
+        var secondHead = await CommitAsync(second.WorkTree, "Second step");
+        var secondBundle = await AssertReturnAsync(h, second, task, "main", firstHead);
+        var secondHeader = GitBundles.ReadHeader(secondBundle!);
+        Assert.Equal(checkout, Assert.Single(secondHeader.Prerequisites));
+        Assert.Null(await third.ImportStepBranchAsync(git!, task, secondBundle!, secondHeader, "main", launch => launch, ct));
+        Assert.Equal(secondHead, await Git.CommitIdAsync(third.WorkTree, "HEAD", ct));
+        Assert.Equal(firstHead, await Git.CommitIdAsync(third.WorkTree, "HEAD^", ct));
+
+        async Task<string> CommitAsync(string directory, string subject)
+        {
+            await Git.RunAsync(directory, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", subject], ct);
+            return await Git.CommitIdAsync(directory, "HEAD", ct);
+        }
+    }
+
+    internal static async Task<string?> AssertReturnAsync(RunnerHarness h, RunWorkspace run,
         MessageBus.Contracts.Runner.TaskDelivery task, string branch, string? baseCommit,
         bool roleReply = false, bool rotationNeeded = false, bool supportsAttempt = true, bool staleAttempt = false)
     {
@@ -147,7 +192,7 @@ public sealed class RunCodeReturnTests
             await Assert.ThrowsAsync<McpToolException>(() => RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync));
             Assert.DoesNotContain(server.Requests, r => r.Method == HttpMethod.Put);
             Assert.True(Directory.Exists(run.WorkTree));
-            return;
+            return null;
         }
 
         // A previous discovery must never pin this operation to stale target capabilities.
@@ -165,7 +210,7 @@ public sealed class RunCodeReturnTests
             Assert.Equal(0, acceptedCalls);
             Assert.Equal(verified, run.VerifiedReturnRevision);
             Assert.True(Directory.Exists(run.WorkTree));
-            return;
+            return null;
         }
 
         Assert.True(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync));
@@ -179,15 +224,16 @@ public sealed class RunCodeReturnTests
         Assert.Equal(key.KeyId, Assert.Single(sent.Attachments).Encryption?.KeyId);
         Assert.True(Directory.Exists(run.WorkTree));
 
+        var attachment = Assert.Single(sent.Attachments);
+        using var ring = new KeyRing().Add(key.KeyId, KeyPair.FromPkcs8(pair.ExportPkcs8()));
+        using var cipher = new MemoryStream(uploaded);
+        using var plaintext = new MemoryStream();
+        await MessageCrypto.OpenAsync(cipher, plaintext, attachment.Encryption!, ring, TestContext.Current.CancellationToken);
+        var bundle = Path.Combine(run.Root, "returned.bundle");
+        File.WriteAllBytes(bundle, plaintext.ToArray());
+
         if (run.FullBundleFriction is { } note)
         {
-            using var ring = new KeyRing().Add(key.KeyId, KeyPair.FromPkcs8(pair.ExportPkcs8()));
-            using var cipher = new MemoryStream(uploaded);
-            using var plaintext = new MemoryStream();
-            var attachment = Assert.Single(sent.Attachments);
-            await MessageCrypto.OpenAsync(cipher, plaintext, attachment.Encryption!, ring);
-            var bundle = Path.Combine(run.Root, "full-return.bundle");
-            File.WriteAllBytes(bundle, plaintext.ToArray());
             Assert.NotNull(baseCommit);
             Assert.Null(attachment.BaseCommit);
             Assert.Empty(GitBundles.ReadHeader(bundle).Prerequisites);
@@ -198,12 +244,6 @@ public sealed class RunCodeReturnTests
         if (run.VerifiedReturnRevision is { } expected)
         {
             Assert.Equal(expected, Assert.Single(sent.Result.Refs).Sha);
-            using var ring = new KeyRing().Add(key.KeyId, KeyPair.FromPkcs8(pair.ExportPkcs8()));
-            using var cipher = new MemoryStream(uploaded);
-            using var plaintext = new MemoryStream();
-            await MessageCrypto.OpenAsync(cipher, plaintext, Assert.Single(sent.Attachments).Encryption!, ring);
-            var bundle = Path.Combine(run.Root, "returned.bundle");
-            File.WriteAllBytes(bundle, plaintext.ToArray());
             var heads = await Git.RunAsync(run.WorkTree, ["bundle", "list-heads", bundle]);
             Assert.Equal(expected + " refs/heads/" + branch, heads.Trim());
             // A moved branch must fail before a second upload or reply.
@@ -211,7 +251,7 @@ public sealed class RunCodeReturnTests
             Assert.False(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit,
                 TestContext.Current.CancellationToken, keys.RecipientAsync));
             Assert.Single(server.Requests, r => r.Method == HttpMethod.Put);
-            return;
+            return bundle;
         }
 
         // Match the fake agent's settle: a bundle attachment, without a commit ref.
@@ -224,5 +264,6 @@ public sealed class RunCodeReturnTests
         server.On(HttpMethod.Get, "/api/w/ws_test/threads/thr_dlv_code/messages", _ => Json("[" + MessageBusJson.Serialize(accepted) + "]"));
         Assert.True(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync));
         Assert.Single(server.Requests, r => r.Method == HttpMethod.Put);
+        return bundle;
     }
 }
