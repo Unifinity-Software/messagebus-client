@@ -4,7 +4,7 @@ namespace MessageBus.Attachments.Client;
 /// <param name="Path">The bundle file.</param>
 /// <param name="Branch">The branch it carries (<c>refs/heads/{Branch}</c> inside the bundle).</param>
 /// <param name="HeadCommit">The branch's commit when bundled.</param>
-/// <param name="BaseCommit">The resolved exclusion revision; null for a full bundle.</param>
+/// <param name="BaseCommit">The resolved exclusion revision; null when there is no single exclusion revision.</param>
 public sealed record GitBundle(string Path, string Branch, string HeadCommit, string? BaseCommit)
 {
     /// <summary>The prerequisite commit IDs advertised by a Git bundle.</summary>
@@ -46,8 +46,12 @@ public static class GitBundles
     /// Creates a bundle. For a base inferred from send history, <paramref name="usePublishedBaseFallback"/>
     /// allows replacing a local-only base with a published ancestor or whole history when a remote is configured.
     /// </summary>
-    public static async Task<GitBundle> CreateAsync(string repository, string outputPath, string? branch, string? baseCommit,
-        bool usePublishedBaseFallback, CancellationToken ct)
+    public static Task<GitBundle> CreateAsync(string repository, string outputPath, string? branch, string? baseCommit,
+        bool usePublishedBaseFallback, CancellationToken ct) =>
+        CreateAsync(repository, outputPath, branch, baseCommit, usePublishedBaseFallback, exclusions: null, ct);
+
+    internal static async Task<GitBundle> CreateAsync(string repository, string outputPath, string? branch, string? baseCommit,
+        bool usePublishedBaseFallback, IReadOnlyList<string>? exclusions, CancellationToken ct)
     {
         var source = branch is not null && IsBranchRef(branch) ? branch : await ResolveBranchAsync(repository, branch, ct);
         branch = BundleBranch(source);
@@ -75,7 +79,8 @@ public static class GitBundles
         }
 
         List<string> args = ["bundle", "create", "--quiet", Path.GetFullPath(outputPath), source];
-        if (@base is not null) args.Add($"^{@base}");
+        if (exclusions is not null) args.AddRange(exclusions.Select(commit => "^" + commit));
+        else if (@base is not null) args.Add($"^{@base}");
         await Git.RunAsync(repository, args, ct);
         var target = $"refs/heads/{branch}";
         var header = ReadHeader(outputPath, source, out var refStart, out var refEnd);
@@ -106,6 +111,8 @@ public static class GitBundles
             }
             finally { File.Delete(renamed); }
         }
+        if (exclusions is not null)
+            @base = header.Prerequisites is [var prerequisite] ? prerequisite : null;
         return new GitBundle(outputPath, branch, advertisedHead, @base) { Prerequisites = header.Prerequisites };
     }
 
