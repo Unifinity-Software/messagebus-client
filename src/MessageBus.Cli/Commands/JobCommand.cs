@@ -36,12 +36,15 @@ internal static class JobCommand
         var limit = new Option<decimal?>("--limit") { Description = "The job's spending limit in USD." };
         var runsOn = new Option<string?>("--runs-on") { Description = "Use workspace or owner-runners." };
         runsOn.AcceptOnlyFromAmong("workspace", "owner-runners");
+        var factory = ScriptCommands.FactoryOption();
+        factory.Description = "Look for the workflow in this factory, by name or id (see mbus factory list).";
         var json = ScriptRunner.JsonOption();
-        var command = new Command("start", "Start a job and print its dashboard link.") { item, workflow, instructions, limit, runsOn, json };
+        var command = new Command("start", "Start a job and print its dashboard link.") { item, workflow, instructions, limit, runsOn, factory, json };
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
             if (parse.GetValue(limit) is < 0) throw new CliException("The spending limit cannot be negative.", ScriptExitCodes.InvalidInput);
-            var selected = await api.ResolveWorkflowAsync(parse.GetValue(workflow)!, true, ct);
+            var factoryId = await api.ResolveFactoryAsync(parse.GetValue(factory), ct);
+            var selected = await api.ResolveWorkflowAsync(parse.GetValue(workflow)!, true, ct, factoryId);
             var issue = await GitHubWorkItem.ReadAsync(parse.GetValue(item)!, host.Time, host.RunWorkItemCommand, ct);
             var body = JsonNode.Parse(MessageBusJson.Serialize(new StartJobRequest
             {
@@ -62,15 +65,19 @@ internal static class JobCommand
         state.AcceptOnlyFromAmong("running", "needs-you", "succeeded", "failed", "cancelled");
         var workflow = new Option<string?>("--workflow") { Description = "Only jobs for this workflow name or id." };
         var mine = new Option<bool>("--mine") { Description = "Only jobs started by you." };
+        var factory = ScriptCommands.FactoryOption();
+        factory.Description = "Only this factory's jobs, by name or id (see mbus factory list).";
         var json = ScriptRunner.JsonOption();
-        var command = new Command("list", "List jobs, with optional state, workflow and starter filters.") { state, workflow, mine, json };
+        var command = new Command("list", "List jobs, with optional state, workflow, starter and factory filters.") { state, workflow, mine, factory, json };
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
             var query = new List<string>();
+            var factoryId = await api.ResolveFactoryAsync(parse.GetValue(factory), ct);
+            if (factoryId is not null) query.Add("factory=" + WorkflowHttp.Escape(factoryId));
             if (parse.GetValue(state) is { } filter) query.Add("state=" + WorkflowHttp.Escape(filter));
             if (parse.GetValue(workflow) is { } name)
             {
-                var selected = await api.ResolveWorkflowAsync(name, false, ct);
+                var selected = await api.ResolveWorkflowAsync(name, false, ct, factoryId);
                 query.Add("workflowId=" + WorkflowHttp.Escape(selected["id"]!.ToString()));
             }
             if (parse.GetValue(mine))

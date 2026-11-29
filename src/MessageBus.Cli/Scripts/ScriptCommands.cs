@@ -261,12 +261,13 @@ internal static class ScriptCommands
         var command = new Command(name, "Find, coordinate or complete a hands-on job.");
 
         var findKey = new Argument<string>("key") { Description = "A project key or claimed work item." };
+        var findFactory = FactoryOption();
         var findJson = ScriptRunner.JsonOption();
-        var find = new Command("find", "Look up a visible project without creating one.") { findKey, findJson };
+        var find = new Command("find", "Look up a visible project without creating one.") { findKey, findFactory, findJson };
         find.SetAction((parse, ct) => RunAsync(parse, "find", parse.GetValue(findJson), async (script, ct) =>
-            await script.ReportAsync(await FindProjectAsync(script, parse.GetValue(findKey)!, ct), value =>
+            await script.ReportAsync(await FindProjectAsync(script, parse.GetValue(findKey)!, ct, parse.GetValue(findFactory)), value =>
             {
-                if (Script.Child(value, "project") is { } project) WriteProject(script, project);
+                if (Script.Child(value, "project") is { } project) WriteProject(script, project, Script.Child(value, "factory"));
                 else script.Line("No visible project found.");
             }), ct));
         command.Subcommands.Add(find);
@@ -280,8 +281,9 @@ internal static class ScriptCommands
         };
         var scope = new Option<string?>("--execution-scope") { Description = "Choose workspace or owner-runners when creating a project. Omit to preserve the existing scope." };
         scope.AcceptOnlyFromAmong("workspace", "owner-runners");
+        var factory = FactoryOption();
         var ensureJson = ScriptRunner.JsonOption();
-        var ensure = new Command("ensure", "Find or create a project and acquire any requested claims.") { key, title, claim, inbox, scope, ensureJson };
+        var ensure = new Command("ensure", "Find or create a project and acquire any requested claims.") { key, title, claim, inbox, scope, factory, ensureJson };
         ensure.SetAction((parse, ct) => RunAsync(parse, "ensure", parse.GetValue(ensureJson), async (script, ct) =>
         {
             var claims = parse.GetValue(claim) ?? [];
@@ -296,9 +298,10 @@ internal static class ScriptCommands
             };
             Set(args, "coordinatorInboxId", coordinator);
             Set(args, "executionScope", parse.GetValue(scope));
+            Set(args, "factory", parse.GetValue(factory));
             return await script.ReportAsync(await script.Session.CallAsync(McpToolNames.EnsureProject, args, ct), value =>
             {
-                if (Script.Child(value, "project") is { } project) WriteProject(script, project);
+                if (Script.Child(value, "project") is { } project) WriteProject(script, project, Script.Child(value, "factory"));
                 if (claims.Length > 0 && Script.Text(value, "coordinatorInboxId") is { } id)
                     script.Line($"Claims acquired. To resume, repeat the claims with --coordinator-inbox {id}.");
             });
@@ -343,8 +346,15 @@ internal static class ScriptCommands
         }
     }
 
-    private static Task<ScriptResult> FindProjectAsync(Script script, string key, CancellationToken ct) =>
-        script.Session.CallAsync(McpToolNames.FindProject, new JsonObject { ["key"] = key }, ct);
+    private static Task<ScriptResult> FindProjectAsync(Script script, string key, CancellationToken ct, string? factory = null)
+    {
+        var args = new JsonObject { ["key"] = key };
+        Set(args, "factory", factory);
+        return script.Session.CallAsync(McpToolNames.FindProject, args, ct);
+    }
+
+    internal static Option<string?> FactoryOption() =>
+        new("--factory") { Description = "The factory to work in, by name or id (see mbus factory list). Omit it and the server picks one from the work item." };
 
     private static async Task<(string? Id, McpError? Error)> ResolveProjectAsync(Script script, string target, CancellationToken ct)
     {
@@ -359,8 +369,9 @@ internal static class ScriptCommands
         return (null, new McpError { Code = McpErrorCodes.NotFound, Message = $"No visible project matches '{target}'." });
     }
 
-    private static void WriteProject(Script script, JsonElement project) =>
-        script.Line($"{Script.Text(project, "title")} ({Script.Text(project, "projectId")})  {Script.Text(project, "status")}  {Script.Text(project, "executionScope")}");
+    private static void WriteProject(Script script, JsonElement project, JsonElement? factory = null) =>
+        script.Line($"{Script.Text(project, "title")} ({Script.Text(project, "projectId")})  {Script.Text(project, "status")}  {Script.Text(project, "executionScope")}"
+            + (factory is { } f && Script.Text(f, "name") is { } name ? $"  factory {name}" : ""));
 
     // ---- status and threads ----
 

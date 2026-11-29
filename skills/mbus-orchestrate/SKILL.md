@@ -19,6 +19,14 @@ worker: follow [reference/worker.md](reference/worker.md) instead. If your servi
 
 If the user already asked to orchestrate here, go directly to the session procedure below.
 
+**Factories.** A workspace can hold several factories (one application's repositories, workflows
+and rules each). If the user named one ("in the Shop factory"), pass it as `factory` to `find_job`,
+`ensure_job`, `find_project` and `ensure_project`; otherwise leave it out and the service picks the
+factory from the work item. When one of those calls fails with `field: "factory"` and a `factories`
+list, the service couldn't tell: show the user those names, ask which factory, and call again with
+`factory` set to their answer. Never guess. `list_factories {}` (when listed) shows each factory's
+repositories and whether the user can start work in it.
+
 1. Read the work item and identify its repository ([reference/work-items.md](reference/work-items.md)).
    Check for existing work before starting another job (`find_job {key}`, or `find_project {key}`
    with capability off, then `status {projectId}`);

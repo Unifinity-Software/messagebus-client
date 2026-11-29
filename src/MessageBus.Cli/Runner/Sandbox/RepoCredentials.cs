@@ -109,9 +109,10 @@ internal static class RunGitConfig
     /// system settings (where Git for Windows keeps its credential manager) stay on, so their credential helper answers.
     /// The no-push rules below still apply on top.
     /// </param>
+    /// <param name="others">The task's other repositories (<see cref="Contracts.Messaging.RefKinds.Repository"/>), each with its own credential.</param>
     /// <returns>The variables that point git at them.</returns>
     public static IReadOnlyDictionary<string, string?> Write(string runRoot, GitIdentity identity, Uri? repository, RepoCredential? credential, bool canPush,
-        string? sshProxy = null, string? ownerGitConfig = null)
+        string? sshProxy = null, string? ownerGitConfig = null, IReadOnlyList<(Uri Repository, RepoCredential Credential)>? others = null)
     {
         var config = new StringBuilder();
         if (ownerGitConfig is not null)
@@ -132,14 +133,23 @@ internal static class RunGitConfig
             config.Append("[credential]\n")
                 .Append("\thelper =\n");
         }
-        if (ownerGitConfig is null && repository is not null && credential is not null)
+        List<(Uri Repository, RepoCredential Credential)> issued = repository is not null && credential is not null ? [(repository, credential)] : [];
+        issued.AddRange(others ?? []);
+        if (ownerGitConfig is null && issued.Count > 0)
         {
             var helper = Path.Combine(runRoot, HelperFileName);
-            var file = Path.Combine(runRoot, CredentialFileName);
-            File.WriteAllText(file, string.Create(CultureInfo.InvariantCulture,
-                $"{credential.ExpiresAt.ToUnixTimeSeconds()}\nusername={credential.UserName}\npassword={credential.Secret}\n"));
-            RestrictToOwner(file);
-            File.WriteAllText(helper, HelperScript(repository, file));
+            var answers = new List<(Uri Repository, string File)>();
+            foreach (var (repo, issuedCredential) in issued)
+            {
+                // The main repository's file keeps its name; each other repository's gets a number.
+                var file = Path.Combine(runRoot, answers.Count == 0 ? CredentialFileName
+                    : CredentialFileName + "-" + (answers.Count + 1).ToString(CultureInfo.InvariantCulture));
+                File.WriteAllText(file, string.Create(CultureInfo.InvariantCulture,
+                    $"{issuedCredential.ExpiresAt.ToUnixTimeSeconds()}\nusername={issuedCredential.UserName}\npassword={issuedCredential.Secret}\n"));
+                RestrictToOwner(file);
+                answers.Add((repo, file));
+            }
+            File.WriteAllText(helper, HelperScript(answers));
             config.Append("\thelper = ").Append(ConfigValue("!sh " + ShellQuote(ShellPath(helper)))).Append('\n')
                 .Append("\tuseHttpPath = true\n");
         }
@@ -224,12 +234,23 @@ internal static class RunGitConfig
     /// <summary>Withdraws the run's credential: its helper finds no file and answers nothing.</summary>
     public static void Withdraw(string runRoot)
     {
+        string[] files = [Path.Combine(runRoot, CredentialFileName)];
         try
         {
-            File.Delete(Path.Combine(runRoot, CredentialFileName));
+            files = [.. files, .. Directory.EnumerateFiles(runRoot, CredentialFileName + "-*")];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+        }
+        foreach (var file in files)
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
@@ -237,17 +258,21 @@ internal static class RunGitConfig
     /// git's credential protocol on stdin (<c>protocol=</c>, <c>host=</c>, <c>path=</c> lines, then a
     /// blank line); the answer on stdout. POSIX sh, which git also brings with it on Windows.
     /// </summary>
-    private static string HelperScript(Uri repository, string credentialFile)
+    private static string HelperScript(IReadOnlyList<(Uri Repository, string File)> answers)
     {
-        var host = repository.IsDefaultPort ? repository.Host : repository.Authority;
-        var path = RepoPath(repository.AbsolutePath);
+        var cases = new StringBuilder();
+        foreach (var (repository, file) in answers)
+        {
+            var host = repository.IsDefaultPort ? repository.Host : repository.Authority;
+            cases.Append("  ").Append(ShellQuote(host.ToLowerInvariant() + "/" + RepoPath(repository.AbsolutePath)))
+                .Append(") file=").Append(ShellQuote(ShellPath(file))).Append(" ;;\n");
+        }
+        var names = string.Join(", ", answers.Select(a => a.Repository.ToString()));
         return $$"""
             #!/bin/sh
-            # mbus: this run's repository credential. It answers only for {{repository}},
-            # and only while the run lasts: the runner deletes the credential file when the run ends.
+            # mbus: this run's repository credentials. They answer only for {{names}},
+            # and only while the run lasts: the runner deletes the credential files when the run ends.
             [ "$1" = get ] || exit 0
-            file={{ShellQuote(ShellPath(credentialFile))}}
-            [ -f "$file" ] || exit 0
             protocol= host= path=
             cr=$(printf '\r')
             while IFS= read -r line; do
@@ -262,7 +287,11 @@ internal static class RunGitConfig
             path=${path%/}
             case "$path" in *.[gG][iI][tT]) path=${path%????} ;; esac
             host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
-            [ "$protocol" = https ] && [ "$host" = {{ShellQuote(host)}} ] && [ "$path" = {{ShellQuote(path)}} ] || exit 0
+            [ "$protocol" = https ] || exit 0
+            case "$host/$path" in
+            {{cases}}  *) exit 0 ;;
+            esac
+            [ -f "$file" ] || exit 0
             expires=$(sed -n 1p "$file")
             [ "$(date +%s)" -lt "$expires" ] || exit 0
             sed -n '2,3p' "$file"

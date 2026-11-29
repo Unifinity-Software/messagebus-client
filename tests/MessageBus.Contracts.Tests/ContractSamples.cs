@@ -107,6 +107,12 @@ internal static class ContractSamples
         Outputs = new Dictionary<string, JsonElement?> { ["pr-number"] = MessageBusJson.Deserialize<JsonElement>("42") },
         RulesApplied = ["rul_example"],
     };
+    public static readonly FactorySummary FactoryExample = new()
+    {
+        Id = "fac_shop", Name = "Shop", Description = "The online shop.", IsDefault = false, Role = "editor", CanStartWork = true,
+        Repositories = [new FactoryRepositorySummary { Platform = "github", Repository = "owner/shop", Kind = "app" }],
+    };
+
     public static readonly RuleSummary RuleExample = new()
     {
         Id = "rul_example", Version = 2, Kind = "known-issue", Title = "Flaky login test", Text = "Retry it once.",
@@ -567,7 +573,7 @@ internal static class ContractSamples
         new UploadLinkRequest { Target = RoleTo, Name = "due-dates.bundle", Format = AttachmentFormat.GitBundle, SizeBytes = 20_971_520, Sha256 = Sha, ThreadId = Thr, Encryption = Enc },
         new UploadLink { AttachmentId = Att, Url = "https://127.0.0.1:10000/devstoreaccount1/attachments/w101/att?sig=w", ExpiresAt = T.AddMinutes(10), MaxBytes = 104_857_600 },
         AttachSpec,
-        new McpError { Code = McpErrorCodes.LimitReached, Message = "Project budget reached.", Retryable = true, RetryAfterSeconds = 60, Field = "projectId", ProposalId = "rpr_example", Status = RoleProposalStatus.Pending, CurrentRevision = Sha },
+        new McpError { Code = McpErrorCodes.LimitReached, Message = "Project budget reached.", Retryable = true, RetryAfterSeconds = 60, Field = "projectId", ProposalId = "rpr_example", Status = RoleProposalStatus.Pending, CurrentRevision = Sha, Factories = [new FactoryRef { Id = "fac_shop", Name = "Shop" }] },
         Sealed,
         Send,
         Sent,
@@ -638,10 +644,15 @@ internal static class ContractSamples
                 """),
         },
         JobStep,
-        new FindProjectInput { Key = "gh:owner/repo#42" },
-        new FindProjectResult { Project = Project },
-        new EnsureProjectInput { ExecutionScope = ProjectExecutionScope.OwnerRunners, ClaimedWorkItems = ["ado:contoso/web#123"], CoordinatorInboxId = "inb_session", Key = "ado:contoso/web#123", Title = "Add due dates", Refs = [PrRef], BudgetCapUsd = 25m, MaxFanOut = 4 },
-        new EnsureProjectResult { Project = Project, Created = true, CoordinationAcquired = true, CoordinatorInboxId = "inb_session" },
+        new FindProjectInput { Key = "gh:owner/repo#42", Factory = "Shop" },
+        new FindProjectResult { Project = Project, Factory = new FactoryRef { Id = "fac_shop", Name = "Shop" } },
+        new EnsureProjectInput { ExecutionScope = ProjectExecutionScope.OwnerRunners, ClaimedWorkItems = ["ado:contoso/web#123"], CoordinatorInboxId = "inb_session", Key = "ado:contoso/web#123", Title = "Add due dates", Refs = [PrRef], BudgetCapUsd = 25m, MaxFanOut = 4, Factory = "Shop" },
+        new EnsureProjectResult { Project = Project, Created = true, CoordinationAcquired = true, CoordinatorInboxId = "inb_session", Factory = new FactoryRef { Id = "fac_shop", Name = "Shop" } },
+        new ListFactoriesInput(),
+        new ListFactoriesResult { Factories = [FactoryExample] },
+        FactoryExample,
+        FactoryExample.Repositories[0],
+        new FactoryRef { Id = "fac_shop", Name = "Shop" },
         new CompleteProjectInput { ProjectId = Prj, Summary = "Done.", Status = ProjectStatus.Failed, Refs = [PrRef], Usage = RunUsage },
         new CompleteProjectResult { Project = Project, Notice = "Session usage was unavailable." },
         new DirectoryInput { Role = "developer", Capabilities = ["os:macos"], OnlineOnly = true, VerificationRepositoryId = "github:12345" },

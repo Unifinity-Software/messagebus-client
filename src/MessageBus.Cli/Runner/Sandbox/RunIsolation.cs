@@ -476,12 +476,30 @@ public sealed class RunIsolation : IRunSandbox
                 };
             }
         }
+        // The task's other repositories: each its own credential, asked for the same way (none when the owner's git signs in).
+        var others = snapshot is null ? RunnerGit.OtherRepositoryUris(delivery.Envelope.Refs) : [];
+        var otherCredentials = new List<(Uri Repository, RepoCredential Credential)>();
+        if (!ownerGit)
+        {
+            foreach (var other in others.Where(o => o.Scheme == Uri.UriSchemeHttps))
+            {
+                if (await _options.Credentials.IssueAsync(new RepoCredentialRequest
+                    {
+                        DeliveryId = delivery.DeliveryId,
+                        WorkspaceId = delivery.Envelope.WorkspaceId,
+                        Repository = other,
+                        CanPush = profile.CanPush,
+                    }, cancellationToken).ConfigureAwait(false) is { } issuedOther)
+                    otherCredentials.Add((other, issuedOther));
+            }
+        }
         var telemetry = await _options.Telemetry.IssueAsync(delivery.DeliveryId, cancellationToken).ConfigureAwait(false);
         RunNetwork? network = null;
         if (_aci is not null || _options.LimitNetwork && profile.Network != NetworkAccess.Open)
         {
             // the original issue: its own proxy, with the hosts every run may reach plus its repository and its role's hosts.
-            IEnumerable<string> hosts = [.. _options.NetworkHosts, .. repository is null ? [] : RunNetwork.RepositoryHosts(repository), .. profile.AllowedHosts,
+            IEnumerable<string> hosts = [.. _options.NetworkHosts, .. repository is null ? [] : RunNetwork.RepositoryHosts(repository),
+                .. others.SelectMany(RunNetwork.RepositoryHosts), .. profile.AllowedHosts,
                 .. workspace.AgentKind == AgentKind.Antigravity ? RunNetwork.AntigravityProviderHosts : []];
             var allow = new HostAllowList(hosts);
             if (_aci is not null)
@@ -505,7 +523,7 @@ public sealed class RunIsolation : IRunSandbox
         try
         {
             if (network is not null) network.LocalModelEndpoint = workspace.LocalModelEndpoint;
-            _runs[workspace.Root] = NewState(workspace, repository, credential, profile.CanPush, network, telemetry, ownerGit);
+            _runs[workspace.Root] = NewState(workspace, repository, credential, profile.CanPush, network, telemetry, ownerGit, otherCredentials);
             _aci?.Prepare(workspace.Root, workspace.AgentKind);
         }
         catch
@@ -597,14 +615,14 @@ public sealed class RunIsolation : IRunSandbox
     }
 
     private RunState NewState(RunWorkspace workspace, Uri? repository, RepoCredential? credential, bool canPush, RunNetwork? network,
-        RunTelemetrySettings? telemetry = null, bool ownerGit = false)
+        RunTelemetrySettings? telemetry = null, bool ownerGit = false, IReadOnlyList<(Uri Repository, RepoCredential Credential)>? others = null)
     {
         var temp = Directory.CreateDirectory(Path.Combine(workspace.Root, "tmp")).FullName;
         var marker = PosixRunProcesses.NewMarker();
         // Git over SSH goes through the proxy too where the sandbox would block it otherwise (macOS).
         var sshProxy = network is { NeedsCredential: false } && NetworkEnforced ? $"127.0.0.1:{network.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)}" : null;
         workspace.GitEnvironment = RunGitConfig.Write(workspace.Root, _identity, repository, credential, canPush, sshProxy,
-            ownerGitConfig: ownerGit ? Path.Combine(_options.HomeDirectory, ".gitconfig") : null);
+            ownerGitConfig: ownerGit ? Path.Combine(_options.HomeDirectory, ".gitconfig") : null, others: others);
         var variables = new Dictionary<string, string?>(workspace.GitEnvironment)
         {
             ["TMPDIR"] = temp,

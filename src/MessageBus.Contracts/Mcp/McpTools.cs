@@ -97,6 +97,8 @@ public static class McpToolNames
     public const string RulesSearch = "rules_search";
     /// <summary>Propose a change to the workspace rule book.</summary>
     public const string RulesPropose = "rules_propose";
+    /// <summary>List the factories the caller can see.</summary>
+    public const string ListFactories = "list_factories";
 
     /// <summary>Every tool name.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -104,7 +106,7 @@ public static class McpToolNames
         Send, SendMany, Wait, Watch, Inbox, Progress, Settle, Status, Cancel, Retarget, Move,
         EnsureProject, FindProject, CompleteProject, Directory, DescribeRole, Subscribe, FetchAttachment, Retry,
         RequestApproval, WaitApproval, OpenInbox, SendVerified, SendManyVerified, ProposeRole, GetRoleProposal, WaitRoleProposal,
-        ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose,
+        ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose, ListFactories,
     ];
 
     /// <summary>Tools only the local <c>mbus mcp</c> server has (the remote endpoint can't decrypt or touch this machine's files).</summary>
@@ -166,6 +168,12 @@ public sealed record McpError
 
     /// <summary>The argument at fault, for <see cref="McpErrorCodes.InvalidInput"/>.</summary>
     public string? Field { get; init; }
+
+    /// <summary>
+    /// When the service couldn't tell which factory a request is for (<see cref="Field"/> is <c>factory</c>): the factories
+    /// to choose from. Ask the person, then call again with one of their names.
+    /// </summary>
+    public IReadOnlyList<FactoryRef>? Factories { get; init; }
 }
 
 /// <summary>A body encrypted by the local MCP server: where it is and how it is encrypted.</summary>
@@ -679,6 +687,9 @@ public sealed record FindProjectInput
 {
     /// <summary>A project key or explicitly claimed work item. This lookup never creates anything.</summary>
     public required string Key { get; init; }
+
+    /// <summary>The factory to look in, by name or id. Omit it and the service picks the factory from the work item.</summary>
+    public string? Factory { get; init; }
 }
 
 /// <summary>Read-only discovery result.</summary>
@@ -686,6 +697,9 @@ public sealed record FindProjectResult
 {
     /// <summary>Visible project, or null if absent or hidden.</summary>
     public ProjectInfo? Project { get; init; }
+
+    /// <summary>The factory the lookup was resolved to, from services with factories.</summary>
+    public FactoryRef? Factory { get; init; }
 }
 
 /// <summary>Input of <c>ensure_project</c>. Idempotent on <see cref="Key"/>.</summary>
@@ -714,6 +728,9 @@ public sealed record EnsureProjectInput
 
     /// <summary>Most tasks open at once.</summary>
     public int? MaxFanOut { get; init; }
+
+    /// <summary>The factory to work in, by name or id. Omit it and the service picks the factory from the work item.</summary>
+    public string? Factory { get; init; }
 }
 
 /// <summary>Result of <c>ensure_project</c>.</summary>
@@ -730,6 +747,9 @@ public sealed record EnsureProjectResult
 
     /// <summary>True when this call created it.</summary>
     public bool Created { get; init; }
+
+    /// <summary>The factory the project belongs to, from services with factories.</summary>
+    public FactoryRef? Factory { get; init; }
 }
 
 /// <summary>Input of <c>complete_project</c>.</summary>
