@@ -3,10 +3,12 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Runner;
+using MessageBus.Crypto;
 
 namespace MessageBus.Cli.Runner.Actions;
 
@@ -77,7 +79,9 @@ internal sealed class OpenPullRequestAction(
                 || !await RunnerGit.IsValidRefAsync(baseRef, cancellationToken).ConfigureAwait(false))
                 return Failed("Invalid source or destination branch.");
 
-            var description = await DescriptionAsync(context, inputSteps, cancellationToken).ConfigureAwait(false);
+            var repositoryName = github ? parts[0] + "/" + parts[1] : string.Join("/", parts[0], parts[1], parts[3]);
+            var description = await DescriptionAsync(context, inputSteps, branch, repositoryName, github, cancellationToken)
+                .ConfigureAwait(false);
             operation = "Request repository credential";
             var credential = await credentials.IssueAsync(new RepoCredentialRequest
             {
@@ -101,8 +105,24 @@ internal sealed class OpenPullRequestAction(
             operation = "Look up the open pull request";
             var found = await FindAsync(lookup, credential.Secret, cancellationToken).ConfigureAwait(false);
 
+            var alreadyMerged = false;
+            if (found is null)
+            {
+                operation = "Look up the merged pull request";
+                var headSha = await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
+                    .ConfigureAwait(false);
+                if (string.IsNullOrEmpty(headSha))
+                    return Failed("Git could not read the source branch head.");
+
+                var closed = pulls + "?state=closed&head=" + Uri.EscapeDataString(owner + ":" + branch)
+                    + "&base=" + Uri.EscapeDataString(parameters.Base);
+                found = await FindMergedAsync(closed, headSha, credential.Secret, cancellationToken)
+                    .ConfigureAwait(false);
+                alreadyMerged = found is not null;
+            }
+
             operation = "Push the branch";
-            if (!await RunnerGit.PushBranchAsync(context.WorkDirectory, context.RunDirectory, headRef, repository,
+            if (!alreadyMerged && !await RunnerGit.PushBranchAsync(context.WorkDirectory, context.RunDirectory, headRef, repository,
                 pushDestination ?? repository.AbsoluteUri, credential, cancellationToken).ConfigureAwait(false))
                 return Failed("Git could not push the source branch.");
 
@@ -129,37 +149,103 @@ internal sealed class OpenPullRequestAction(
                 return Failed("GitHub did not return a usable pull request reference.");
 
             var reference = new Ref { Kind = "github.pr", Repo = repo, Number = number, Url = url };
+            if (alreadyMerged)
+                return Opened(reference, $"Pull request #{number} was already merged.");
+
             if (parameters.AutoMerge is true
                 && (!found.Value.TryGetProperty("auto_merge", out var autoMerge) || autoMerge.ValueKind == JsonValueKind.Null))
-            {
-                operation = "Request pull request auto-merge";
-                try
-                {
-                    var nodeId = found.Value.GetProperty("node_id").GetString();
-                    if (string.IsNullOrWhiteSpace(nodeId))
-                        return Failed("GitHub did not return the pull request node ID.", reference);
-                    using var response = await SendAsync(HttpMethod.Post, "graphql", credential.Secret, new JsonObject
-                    {
-                        ["query"] = AutoMergeMutation,
-                        ["variables"] = new JsonObject { ["id"] = nodeId },
-                    }, cancellationToken).ConfigureAwait(false);
-                    var result = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-                    if (result.TryGetProperty("errors", out _)
-                        || result.GetProperty("data").GetProperty("enablePullRequestAutoMerge").GetProperty("pullRequest").GetProperty("id").GetString() != nodeId)
-                        return Failed("GitHub did not enable pull request auto-merge.", reference);
-                }
-                catch (Exception ex) when (IsOperationFailure(ex, cancellationToken))
-                {
-                    return Failed(FailureReason(operation, ex), reference);
-                }
-            }
+                return await EnableAutoMergeAsync(pulls, found.Value, reference, credential.Secret, cancellationToken)
+                    .ConfigureAwait(false);
 
             return Opened(reference);
+        }
+        catch (RunnerGit.CredentialInOutputException)
+        {
+            return Failed("The branch's commit messages, change summary or evidence appear to contain a credential; remove it and run the step again.");
         }
         catch (Exception ex) when (IsOperationFailure(ex, cancellationToken))
         {
             return Failed(FailureReason(operation, ex));
         }
+    }
+
+    private async Task<SettleResult> EnableAutoMergeAsync(string pulls, JsonElement pull, Ref reference,
+        string secret, CancellationToken ct)
+    {
+        var operation = "Request pull request auto-merge";
+        HttpStatusCode? mergeStatus = null;
+        try
+        {
+            if (!pull.TryGetProperty("node_id", out var id) || id.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(id.GetString()))
+                return AutoMergeOff(reference, "GitHub did not return the pull request node ID.");
+
+            var nodeId = id.GetString();
+            using var response = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
+            {
+                ["query"] = AutoMergeMutation,
+                ["variables"] = new JsonObject { ["id"] = nodeId },
+            }, ct).ConfigureAwait(false);
+            var result = await ReadJsonAsync(response, ct).ConfigureAwait(false);
+            if (!result.TryGetProperty("errors", out var errors))
+            {
+                return result.GetProperty("data").GetProperty("enablePullRequestAutoMerge")
+                    .GetProperty("pullRequest").GetProperty("id").GetString() == nodeId
+                    ? Opened(reference)
+                    : AutoMergeOff(reference, "GitHub did not confirm auto-merge.");
+            }
+
+            var note = GitHubErrorNote(errors, secret, out var cleanStatus);
+            if (!cleanStatus)
+                return AutoMergeOff(reference, note ?? "GitHub did not enable auto-merge.");
+
+            operation = "Squash merge the pull request";
+            var number = reference.Number!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var headSha = pull.GetProperty("head").GetProperty("sha").GetString();
+            if (string.IsNullOrWhiteSpace(headSha))
+                return AutoMergeOff(reference, "GitHub did not return the pull request head SHA.");
+
+            using var merge = await SendAsync(HttpMethod.Put, $"{pulls}/{number}/merge", secret,
+                new JsonObject { ["merge_method"] = "squash", ["sha"] = headSha }, ct).ConfigureAwait(false);
+            mergeStatus = merge.StatusCode;
+            var merged = await ReadJsonAsync(merge, ct).ConfigureAwait(false);
+            return merged.TryGetProperty("merged", out var confirmed) && confirmed.ValueKind == JsonValueKind.True
+                ? Opened(reference, $"Pull request #{number} was opened and squash merged right away because there was nothing to wait for.")
+                : AutoMergeOff(reference, $"GitHub did not confirm the squash merge (HTTP {(int)merge.StatusCode}).");
+        }
+        catch (Exception ex) when (IsOperationFailure(ex, ct))
+        {
+            return AutoMergeOff(reference, mergeStatus is { } status
+                ? $"{operation} failed (HTTP {(int)status})."
+                : FailureReason(operation, ex));
+        }
+    }
+
+    // Only the GraphQL error message is eligible for display. Remote text can echo the credential.
+    private static string? GitHubErrorNote(JsonElement errors, string secret, out bool cleanStatus)
+    {
+        cleanStatus = false;
+        if (errors.ValueKind != JsonValueKind.Array) return null;
+
+        string? note = null;
+        foreach (var error in errors.EnumerateArray())
+        {
+            if (error.ValueKind != JsonValueKind.Object || !error.TryGetProperty("message", out var message)
+                || message.ValueKind != JsonValueKind.String)
+                continue;
+
+            var raw = message.GetString()!;
+            var printable = new string(raw.Where(c => char.IsWhiteSpace(c)
+                || (!char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)).ToArray());
+            var text = string.Join(' ', printable.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            cleanStatus |= text.Contains("clean status", StringComparison.OrdinalIgnoreCase);
+            if (raw.Contains(secret, StringComparison.Ordinal) || text.Contains(secret, StringComparison.Ordinal))
+                continue;
+
+            if (note is null && text.Length > 0)
+                note = text.Length <= 300 ? text : text[..(char.IsHighSurrogate(text[299]) ? 299 : 300)].TrimEnd();
+        }
+        return note;
     }
 
     private async Task<SettleResult> OpenAzureDevOpsAsync(RunnerActionContext context, Uri repository,
@@ -223,7 +309,7 @@ internal sealed class OpenPullRequestAction(
                 operation = "Request pull request auto-complete";
                 var creator = found.Value.GetProperty("createdBy").GetProperty("id").GetString();
                 if (string.IsNullOrWhiteSpace(creator))
-                    return Failed("Azure DevOps did not return the pull request creator ID.", reference);
+                    return AutoMergeOff(reference, "Azure DevOps did not return the pull request creator ID.", "Auto-complete");
                 using var response = await SendAzureDevOpsAsync(HttpMethod.Patch, $"{pulls}/{idText}?{version}", authorization,
                     new JsonObject
                     {
@@ -237,7 +323,8 @@ internal sealed class OpenPullRequestAction(
         }
         catch (Exception ex) when (IsOperationFailure(ex, ct))
         {
-            return Failed(FailureReason(operation, ex), reference);
+            return reference is null ? Failed(FailureReason(operation, ex))
+                : AutoMergeOff(reference, FailureReason(operation, ex), "Auto-complete");
         }
     }
 
@@ -264,6 +351,26 @@ internal sealed class OpenPullRequestAction(
         return results.GetArrayLength() > 0 ? results[0] : null;
     }
 
+    private async Task<JsonElement?> FindMergedAsync(string lookup, string headSha, string secret, CancellationToken ct)
+    {
+        const int pageSize = 100;
+        const int maxPages = 10;
+        for (var page = 1; page <= maxPages; page++)
+        {
+            using var response = await SendAsync(HttpMethod.Get, $"{lookup}&per_page={pageSize}&page={page}", secret, null, ct)
+                .ConfigureAwait(false);
+            var results = await ReadJsonAsync(response, ct).ConfigureAwait(false);
+            foreach (var pull in results.EnumerateArray())
+            {
+                if (pull.TryGetProperty("merged_at", out var mergedAt) && mergedAt.ValueKind == JsonValueKind.String
+                    && pull.GetProperty("head").GetProperty("sha").GetString()?.Equals(headSha, StringComparison.OrdinalIgnoreCase) == true)
+                    return pull;
+            }
+            if (results.GetArrayLength() < pageSize) break;
+        }
+        return null;
+    }
+
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string secret, JsonObject? body, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, new Uri(http?.BaseAddress ?? GitHubApi, path));
@@ -282,28 +389,99 @@ internal sealed class OpenPullRequestAction(
         return json.RootElement.Clone();
     }
 
-    private static async Task<string> DescriptionAsync(RunnerActionContext context, string[] steps, CancellationToken ct)
+    private static async Task<string> DescriptionAsync(RunnerActionContext context, string[] steps, string branch,
+        string repositoryName, bool github, CancellationToken ct)
     {
-        var body = new StringBuilder();
+        var parameters = context.Delivery.RunnerAction!.OpenPullRequest!;
+        var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, parameters.Base, branch, ct)
+            .ConfigureAwait(false);
+        var evidence = new StringBuilder();
         foreach (var step in steps)
         {
-            var summary = await ReadInputAsync(context, step, "summary.txt", ct).ConfigureAwait(false);
             var exhibits = await ReadInputAsync(context, step, "exhibits.json", ct).ConfigureAwait(false);
-            if (summary is null && exhibits is null) continue;
-            body.Append("## ").AppendLine(step).AppendLine();
-            if (!string.IsNullOrWhiteSpace(summary)) body.AppendLine(summary.Trim()).AppendLine();
             if (exhibits is null) continue;
+            if (SecretScanner.Scan(exhibits).Count > 0) throw new RunnerGit.CredentialInOutputException();
             using var json = JsonDocument.Parse(exhibits);
             foreach (var entry in json.RootElement.EnumerateArray())
             {
                 var exhibit = MessageBusJson.Deserialize<ExhibitRef>(entry.GetRawText())!;
-                body.Append("- ").Append(exhibit.Name);
-                if (!string.IsNullOrWhiteSpace(exhibit.Caption)) body.Append(" — ").Append(exhibit.Caption);
-                body.AppendLine();
+                if (SecretScanner.Scan(exhibit.Name).Count > 0 || SecretScanner.Scan(exhibit.Caption).Count > 0)
+                    throw new RunnerGit.CredentialInOutputException();
+                if (evidence.Length >= 1000) continue;
+                evidence.Append("- ").Append(LimitText(exhibit.Name.ReplaceLineEndings(" "), 200));
+                if (!string.IsNullOrWhiteSpace(exhibit.Caption))
+                    evidence.Append(" — ").Append(LimitText(exhibit.Caption.ReplaceLineEndings(" "), 500));
+                evidence.Append('\n');
             }
-            body.AppendLine();
         }
-        return body.ToString().TrimEnd();
+
+        // StepContext supplies pointers, not commands or outcomes. Prepared inputs contain only
+        // free-text reports and exhibits; neither is a reliable record of testing. Omit that section.
+        var tail = new StringBuilder();
+        if (evidence.Length > 0)
+            tail.Append("\n\n## Evidence\n\n").Append(evidence.ToString().TrimEnd());
+        if (WorkItemLine(context, repositoryName, github) is { } workItem)
+            tail.Append("\n\n").Append(workItem);
+
+        var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
+        var ending = "\n\n" + size.ReplaceLineEndings("\n") + tail;
+        const string heading = "## What changed and why\n\n";
+        var commits = changes is null ? "Commit history unavailable (base or head history is missing)."
+            : string.IsNullOrWhiteSpace(changes.Value.Commits) ? "No commits since the base branch." : changes.Value.Commits;
+        commits = string.Join('\n', commits.ReplaceLineEndings("\n").Split('\n').Where(line =>
+            !line.TrimStart().StartsWith("Co-Authored-By:", StringComparison.OrdinalIgnoreCase)
+            && !line.TrimStart().StartsWith("Signed-off-by:", StringComparison.OrdinalIgnoreCase)));
+        commits = Regex.Replace(commits, @"@[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)?", "`$0`");
+        // Reserve space for evidence and the closing reference, including for Azure DevOps.
+        var description = heading + LimitText(commits, 4000 - heading.Length - ending.Length) + ending;
+        if (SecretScanner.Scan(description).Count > 0)
+            throw new RunnerGit.CredentialInOutputException();
+        return description;
+    }
+
+    private static string LimitText(string text, int length)
+    {
+        if (text.Length <= length) return text;
+        var end = Math.Max(0, length - 1);
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end] + "…";
+    }
+
+    private static string? WorkItemLine(RunnerActionContext context, string repositoryName, bool github)
+    {
+        var references = context.Delivery.Envelope.Refs;
+        foreach (var reference in references)
+        {
+            var url = Uri.TryCreate(reference.Url, UriKind.Absolute, out var parsed)
+                && parsed.Scheme == "https" && parsed.IsDefaultPort && parsed.UserInfo.Length == 0
+                && parsed.Query.Length == 0 && parsed.Fragment.Length == 0 ? parsed : null;
+            if (reference.Kind == RefKinds.GitHubIssue)
+            {
+                var parts = url?.Host == "github.com" ? url.AbsolutePath.Trim('/').Split('/') : [];
+                var repo = reference.Repo ?? (parts is [var owner, var name, "issues", _] ? owner + "/" + name : null);
+                var number = reference.Number ?? (parts is [_, _, "issues", var id]
+                    && long.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                        out var issue) ? issue : 0);
+                if (number <= 0 || repo is null || repo.Length > 200 || repo.Split('/') is not [var user, var project]
+                    || user.Length == 0 || project.Length == 0
+                    || !repo.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')) continue;
+                var issueNumber = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (!github) return "Work item: https://github.com/" + repo + "/issues/" + issueNumber;
+                return "Fixes " + (string.Equals(repositoryName, repo, StringComparison.OrdinalIgnoreCase) ? "#" : repo + "#")
+                    + issueNumber;
+            }
+            if (reference.Kind == RefKinds.AdoWorkItem)
+            {
+                if (url is not null && url.AbsoluteUri.Length <= 500
+                    && (url.Host == "dev.azure.com" || url.Host.EndsWith(".visualstudio.com", StringComparison.Ordinal)))
+                    return "Work item: " + url.AbsoluteUri;
+                if (reference.Number is > 0 && reference.Repo is { Length: <= 200 }
+                    && reference.Repo.Split('/') is [var org, var project, _])
+                    return $"Work item: https://dev.azure.com/{Uri.EscapeDataString(org)}/{Uri.EscapeDataString(project)}/_workitems/edit/"
+                        + reference.Number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+        return null;
     }
 
     private static bool IsStepDirectory(string step) =>
@@ -325,7 +503,11 @@ internal sealed class OpenPullRequestAction(
         if (!File.Exists(file)) return null;
         if (File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
             throw new IOException("Workflow input files must be local.");
-        return await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
+        using var reader = File.OpenText(file);
+        var buffer = new char[65537];
+        var length = await reader.ReadBlockAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
+        if (length == buffer.Length) throw new IOException("Workflow input files are too large.");
+        return new string(buffer, 0, length);
     }
 
     private static bool IsOperationFailure(Exception ex, CancellationToken ct) =>
@@ -339,20 +521,22 @@ internal sealed class OpenPullRequestAction(
             ? $"{operation} failed (HTTP {(int)status})."
             : $"{operation} failed.";
 
-    private static SettleResult Failed(string reason, Ref? reference = null) => new()
+    private static SettleResult Failed(string reason) => new()
     {
         Status = SettleStatus.Failed,
         Outcome = "failed",
         Summary = reason,
         Error = reason,
-        Refs = reference is null ? [] : [reference],
     };
 
-    private static SettleResult Opened(Ref reference) => new()
+    private static SettleResult AutoMergeOff(Ref reference, string reason, string feature = "Auto-merge") =>
+        Opened(reference, $"Pull request #{reference.Number} is open. {feature} is off: {reason}");
+
+    private static SettleResult Opened(Ref reference, string? summary = null) => new()
     {
         Status = SettleStatus.Succeeded,
         Outcome = "opened",
-        Summary = $"Pull request #{reference.Number} is open.",
+        Summary = summary ?? $"Pull request #{reference.Number} is open.",
         Refs = [reference],
     };
 }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using MessageBus.Cli.Agents;
+using MessageBus.Cli.Runner;
 using MessageBus.Cli.Runner.Actions;
 using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Messaging;
@@ -16,15 +17,20 @@ public sealed class OpenPullRequestActionTests
 
     [Theory]
     [InlineData(false, true)]
+    [InlineData(false, true, "Pull request is in CLEAN status.")]
+    [InlineData(false, true, "Pull request is in CLEAN status.", HttpStatusCode.MethodNotAllowed)]
+    [InlineData(false, true, "Auto-merge refused for " + Token)]
+    [InlineData(false, true, "Auto-merge\n  is disabled.\u0000")]
     [InlineData(true, false)]
-    public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge)
+    public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge,
+        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
         using var log = new StringWriter();
         var context = CreateContext(harness, directory.Path, log, autoMerge);
         var remote = Path.Combine(directory.Path, "remote.git");
-        var api = new FakeGitHub(existing);
+        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus);
         using var http = new HttpClient(api);
         var credentials = new Credentials();
         var action = new OpenPullRequestAction(credentials, http, remote);
@@ -51,10 +57,226 @@ public sealed class OpenPullRequestActionTests
         Assert.Equal("refs/heads/topic/reviewed", await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
         Assert.True(credentials.Request?.CanPush);
         Assert.Equal("https://github.com/example/repo.git", credentials.Request?.Repository.AbsoluteUri);
-        Assert.Equal(existing ? ["GET"] : ["GET", "POST", "POST"], api.Methods);
+        switch (refusal)
+        {
+            case "Pull request is in CLEAN status.":
+                Assert.Equal(["GET", "GET", "POST", "POST", "PUT"], api.Methods);
+                if (squashStatus == HttpStatusCode.OK)
+                    Assert.Contains("squash merged right away", result.Summary);
+                else
+                    Assert.Equal("Pull request #42 is open. Auto-merge is off: Squash merge the pull request failed (HTTP 405).",
+                        result.Summary);
+                break;
+            case "Auto-merge refused for " + Token:
+                Assert.Equal(["GET", "GET", "POST", "POST"], api.Methods);
+                Assert.Equal("Pull request #42 is open. Auto-merge is off: GitHub did not enable auto-merge.", result.Summary);
+                break;
+            case not null:
+                Assert.Equal(["GET", "GET", "POST", "POST"], api.Methods);
+                Assert.Equal("Pull request #42 is open. Auto-merge is off: Auto-merge is disabled.", result.Summary);
+                break;
+            default:
+                Assert.Equal(existing ? ["GET"] : ["GET", "GET", "POST", "POST"], api.Methods);
+                break;
+        }
         Assert.DoesNotContain(Token, log.ToString());
-        Assert.DoesNotContain(Token, result.Summary!);
+        Assert.DoesNotContain(Token, JsonSerializer.Serialize(result));
         Assert.DoesNotContain(Token, await File.ReadAllTextAsync(Path.Combine(remote, "config"), TestContext.Current.CancellationToken));
+        if (!existing)
+        {
+            Assert.Contains("- Reviewed work", api.Description);
+            Assert.Contains("Support due dates in the editor.", api.Description);
+            Assert.Contains("1 file changed", api.Description);
+            Assert.DoesNotContain("How it was tested", api.Description);
+            Assert.DoesNotContain("No test step ran", api.Description);
+            Assert.DoesNotContain('\r', api.Description);
+            Assert.Contains("## Evidence", api.Description);
+            Assert.Contains("- preview.png — Due date editor", api.Description);
+            Assert.EndsWith("Fixes #17", api.Description);
+            Assert.DoesNotContain("## implement", api.Description);
+            Assert.DoesNotContain("## review", api.Description);
+            Assert.DoesNotContain("Implemented due dates.", api.Description);
+            Assert.DoesNotContain("Tests reviewed.", api.Description);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Credential_in_commit_body_fails_before_credentials_push_or_post(bool beyondCaptureCap)
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        var token = "ghp_" + new string('a', 36);
+        await PreparePushAsync(context, remote, new string('x', beyondCaptureCap ? 34000 : 4500) + "\n" + token);
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+        var credentials = new Credentials();
+
+        var result = await new OpenPullRequestAction(credentials, http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Failed, result.Status);
+        Assert.Equal("The branch's commit messages, change summary or evidence appear to contain a credential; remove it and run the step again.", result.Summary);
+        Assert.Equal(result.Summary, result.Error);
+        Assert.Null(credentials.Request);
+        Assert.Empty(api.Methods);
+        Assert.Empty(await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
+        Assert.DoesNotContain(token, result.Summary);
+        Assert.DoesNotContain(token, log.ToString());
+    }
+
+    [Fact]
+    public async Task Description_preserves_unicode_and_removes_trailers_and_notification_mentions()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote,
+            "Réglage 🚀 requested by @example and @example/team.\n\nCo-Authored-By: Example <dev@example.test>\nSigned-off-by: Example <dev@example.test>");
+        await GitAsync(context.WorkDirectory, "config", "i18n.logOutputEncoding", "ISO-8859-1");
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+
+        var result = await new OpenPullRequestAction(new Credentials(), http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.Contains("Réglage 🚀 requested by `@example` and `@example/team`.", api.Description);
+        Assert.DoesNotContain("Co-Authored-By:", api.Description);
+        Assert.DoesNotContain("Signed-off-by:", api.Description);
+        Assert.DoesNotContain('\r', api.Description);
+    }
+
+    [Fact]
+    public async Task Git_capture_keeps_surrogate_pairs_intact_at_the_cap()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false);
+        await PreparePushAsync(context, Path.Combine(directory.Path, "remote.git"),
+            new string('x', 32768 - "- Reviewed work\n".Length - 1) + "🚀more text");
+
+        var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, "main", "topic/reviewed",
+            TestContext.Current.CancellationToken);
+
+        Assert.NotNull(changes);
+        Assert.Equal(32767, changes.Value.Commits.Length);
+        Assert.EndsWith("x", changes.Value.Commits);
+    }
+
+    [Fact]
+    public async Task Credential_in_exhibit_text_is_checked_before_shortening()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote);
+        var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(input, "exhibits.json"),
+            $$"""[{"name":"preview.png","caption":"{{new string('x', 1000)}} ghp_{{new string('a', 36)}}","mediaType":"image/png","size":12}]""",
+            TestContext.Current.CancellationToken);
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+        var credentials = new Credentials();
+
+        var result = await new OpenPullRequestAction(credentials, http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Failed, result.Status);
+        Assert.Contains("appear to contain a credential", result.Summary!);
+        Assert.Null(credentials.Request);
+        Assert.Empty(api.Methods);
+        Assert.Empty(await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
+    }
+
+    [Theory]
+    [InlineData("github.issue", "example/repo", null, "Fixes #17")]
+    [InlineData("github.issue", "another/repo", null, "Fixes another/repo#17")]
+    [InlineData("ado.workitem", "acme/project/repo", "https://dev.azure.com/acme/project/_workitems/edit/17",
+        "Work item: https://dev.azure.com/acme/project/_workitems/edit/17")]
+    [InlineData(null, null, null, null)]
+    public async Task Description_links_the_work_item_when_present(string? kind, string? repo, string? url, string? ending)
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false);
+        context = context with
+        {
+            Delivery = context.Delivery with
+            {
+                Envelope = context.Delivery.Envelope with
+                {
+                    Refs = [new Ref { Kind = "git.repository", Url = "https://github.com/example/repo" },
+                        .. kind is null ? Array.Empty<Ref>() : [new Ref { Kind = kind, Repo = repo, Url = url, Number = 17 }]],
+                },
+            },
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote);
+        var api = new FakeGitHub(false);
+        using var http = new HttpClient(api);
+
+        var result = await new OpenPullRequestAction(new Credentials(), http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        if (ending is not null) Assert.EndsWith(ending, api.Description);
+        else
+        {
+            Assert.DoesNotContain("Fixes ", api.Description);
+            Assert.DoesNotContain("Work item:", api.Description);
+        }
+    }
+
+    [Fact]
+    public async Task Retry_reuses_merged_pull_request_for_the_source_head()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, true) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote);
+        // Use distinct commits to ensure the lookup resolves the named source branch.
+        await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
+            "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
+            "commit", "--allow-empty", "-m", "Unrelated work");
+        var sha = await GitAsync(context.WorkDirectory, "rev-parse", "refs/heads/topic/reviewed");
+        var api = new FakeGitHub(false, mergedHead: sha);
+        using var http = new HttpClient(api);
+
+        var result = await new OpenPullRequestAction(new Credentials(), http, remote)
+            .RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.Equal("opened", result.Outcome);
+        Assert.Equal("Pull request #42 was already merged.", result.Summary);
+        Assert.Equal(42, Assert.Single(result.Refs).Number);
+        Assert.Equal(["GET", "GET"], api.Methods);
+        Assert.Equal("", await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
     }
 
     [Fact]
@@ -80,6 +302,7 @@ public sealed class OpenPullRequestActionTests
 
     [Theory]
     [InlineData("create", "POST,PATCH", true)]
+    [InlineData("patch-reject", "POST,PATCH", false)]
     [InlineData("existing", "", false)]
     [InlineData("conflict", "POST,GET", false)]
     [InlineData("reject", "", false)]
@@ -101,8 +324,19 @@ public sealed class OpenPullRequestActionTests
         {
             InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
         };
+        context = context with
+        {
+            Delivery = context.Delivery with
+            {
+                Envelope = context.Delivery.Envelope with
+                {
+                    Refs = [.. context.Delivery.Envelope.Refs,
+                        new Ref { Kind = "github.issue", Repo = "example/repo", Number = 17 }],
+                },
+            },
+        };
         var remote = Path.Combine(directory.Path, "remote.git");
-        await PreparePushAsync(context, remote);
+        await PreparePushAsync(context, remote, new string('x', 4000));
         var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
         var summary = "Implemented due dates. " + new string('x', 4000);
         await File.WriteAllTextAsync(Path.Combine(input, "summary.txt"), summary, ct);
@@ -140,8 +374,15 @@ public sealed class OpenPullRequestActionTests
                 Assert.Equal(source, body.GetProperty("sourceRefName").GetString());
                 Assert.Equal(target, body.GetProperty("targetRefName").GetString());
                 Assert.Equal("Add due dates", body.GetProperty("title").GetString());
-                Assert.Equal(($"## implement{Environment.NewLine}{Environment.NewLine}{summary}")[..4000],
-                    body.GetProperty("description").GetString());
+                var description = body.GetProperty("description").GetString()!;
+                Assert.Equal(4000, description.Length);
+                Assert.Contains("- Reviewed work", description);
+                Assert.DoesNotContain("How it was tested", description);
+                Assert.DoesNotContain("No test step ran", description);
+                Assert.DoesNotContain('\r', description);
+                Assert.DoesNotContain("Fixes ", description);
+                Assert.EndsWith("Work item: https://github.com/example/repo/issues/17", description);
+                Assert.DoesNotContain(summary, description);
                 return scenario == "conflict" ? new(HttpStatusCode.Conflict)
                     : new(HttpStatusCode.Created) { Content = new StringContent(azurePull) };
             }
@@ -151,7 +392,9 @@ public sealed class OpenPullRequestActionTests
             Assert.Equal("example-creator", body.GetProperty("autoCompleteSetBy").GetProperty("id").GetString());
             Assert.Equal("squash", body.GetProperty("completionOptions").GetProperty("mergeStrategy").GetString());
             Assert.Equal(2, body.EnumerateObject().Count());
-            return new(HttpStatusCode.OK);
+            return scenario == "patch-reject"
+                ? new(HttpStatusCode.Forbidden) { Content = new StringContent(secret) }
+                : new(HttpStatusCode.OK);
         })) { BaseAddress = new Uri("https://api.example.test/") };
 
         var result = await new OpenPullRequestAction(credentials, pushDestination: remote, azureDevOpsHttp: http)
@@ -178,15 +421,28 @@ public sealed class OpenPullRequestActionTests
         Assert.Equal(repo, reference.Repo);
         Assert.Equal(42, reference.Number);
         Assert.Equal(repositoryUrl + "/pullrequest/42", reference.Url);
+        if (scenario == "patch-reject")
+            Assert.Equal("Pull request #42 is open. Auto-complete is off: Request pull request auto-complete failed (HTTP 403).",
+                result.Summary);
+        Assert.DoesNotContain(secret, JsonSerializer.Serialize(result));
     }
 
-    private static async Task PreparePushAsync(RunnerActionContext context, string remote)
+    private static async Task PreparePushAsync(RunnerActionContext context, string remote,
+        string commitBody = "Support due dates in the editor.")
     {
         await GitAsync(context.WorkDirectory, "init");
-        await GitAsync(context.WorkDirectory, "switch", "-c", "topic/reviewed");
+        await GitAsync(context.WorkDirectory, "switch", "-c", "main");
         await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
             "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
-            "commit", "--allow-empty", "-m", "Reviewed work");
+            "commit", "--allow-empty", "-m", "Initial work");
+        await GitAsync(context.WorkDirectory, "switch", "-c", "topic/reviewed");
+        await File.WriteAllTextAsync(Path.Combine(context.WorkDirectory, "due-dates.txt"), "Due dates", TestContext.Current.CancellationToken);
+        await GitAsync(context.WorkDirectory, "add", "due-dates.txt");
+        var messageFile = Path.Combine(context.RunDirectory, "commit-message.txt");
+        await File.WriteAllTextAsync(messageFile, "Reviewed work\n\n" + commitBody, TestContext.Current.CancellationToken);
+        await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
+            "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
+            "commit", "-F", messageFile);
         await GitAsync(context.WorkDirectory, "switch", "-c", "unrelated");
         await GitAsync(context.RunDirectory, "init", "--bare", remote);
     }
@@ -201,7 +457,7 @@ public sealed class OpenPullRequestActionTests
             {
                 Envelope = delivery.Envelope with
                 {
-                    Refs = [azureRepo is null ? new Ref { Kind = "github.issue", Repo = "example/repo" }
+                    Refs = [azureRepo is null ? new Ref { Kind = "github.issue", Repo = "example/repo", Number = 17 }
                         : new Ref { Kind = "ado.workitem", Repo = azureRepo }],
                 },
                 RunnerAction = new RunnerAction
@@ -263,9 +519,14 @@ public sealed class OpenPullRequestActionTests
             respond(request, ct);
     }
 
-    private sealed class FakeGitHub(bool existing, bool reject = false) : HttpMessageHandler
+    private sealed class FakeGitHub(bool existing, bool reject = false, string? refusal = null, string? mergedHead = null,
+        HttpStatusCode squashStatus = HttpStatusCode.OK)
+        : HttpMessageHandler
     {
+        private const string PullHeadSha = "0123456789abcdef0123456789abcdef01234567";
+
         public List<string> Methods { get; } = [];
+        public string Description { get; private set; } = "";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -276,22 +537,38 @@ public sealed class OpenPullRequestActionTests
             if (request.Method == HttpMethod.Get)
             {
                 Assert.Equal("/repos/example/repo/pulls", request.RequestUri.AbsolutePath);
-                Assert.Equal("?state=open&head=example:topic/reviewed", Uri.UnescapeDataString(request.RequestUri.Query));
+                var query = Uri.UnescapeDataString(request.RequestUri.Query);
+                if (query == "?state=closed&head=example:topic/reviewed&base=main&per_page=100&page=1")
+                {
+                    return Response(HttpStatusCode.OK, mergedHead is null ? "[]" :
+                        "[" + Pull[..^1] + $$$""","merged_at":"2026-01-01T00:00:00Z","head":{"sha":"{{{mergedHead}}}"}}]""");
+                }
+                Assert.Equal("?state=open&head=example:topic/reviewed", query);
                 return reject ? Response(HttpStatusCode.Forbidden, Token)
                     : Response(HttpStatusCode.OK, existing ? "[" + Pull + "]" : "[]");
             }
 
-            Assert.Equal(HttpMethod.Post, request.Method);
             var content = await request.Content!.ReadAsStringAsync(ct);
             Assert.DoesNotContain(Token, content);
             using var json = JsonDocument.Parse(content);
             var body = json.RootElement;
+            if (request.Method == HttpMethod.Put)
+            {
+                Assert.Equal("/repos/example/repo/pulls/42/merge", request.RequestUri.AbsolutePath);
+                Assert.Equal("squash", body.GetProperty("merge_method").GetString());
+                Assert.Equal(PullHeadSha, body.GetProperty("sha").GetString());
+                return Response(squashStatus, squashStatus == HttpStatusCode.OK ? """{"merged":true}""" : Token);
+            }
+
+            Assert.Equal(HttpMethod.Post, request.Method);
             if (request.RequestUri.AbsolutePath == "/graphql")
             {
                 var query = body.GetProperty("query").GetString()!;
                 Assert.Contains("enablePullRequestAutoMerge", query);
                 Assert.Contains("mergeMethod: SQUASH", query);
                 Assert.Equal("PR_example", body.GetProperty("variables").GetProperty("id").GetString());
+                if (refusal is not null)
+                    return Response(HttpStatusCode.OK, JsonSerializer.Serialize(new { errors = new[] { new { message = refusal } } }));
                 return Response(HttpStatusCode.OK, """{"data":{"enablePullRequestAutoMerge":{"pullRequest":{"id":"PR_example"}}}}""");
             }
 
@@ -299,13 +576,8 @@ public sealed class OpenPullRequestActionTests
             Assert.Equal("topic/reviewed", body.GetProperty("head").GetString());
             Assert.Equal("main", body.GetProperty("base").GetString());
             Assert.Equal("Add due dates", body.GetProperty("title").GetString());
-            var description = body.GetProperty("body").GetString()!;
-            Assert.Contains("## implement", description);
-            Assert.Contains("Implemented due dates.", description);
-            Assert.Contains("- preview.png — Due date editor", description);
-            Assert.Contains("## review", description);
-            Assert.Contains("Tests reviewed.", description);
-            return Response(HttpStatusCode.Created, Pull);
+            Description = body.GetProperty("body").GetString()!;
+            return Response(HttpStatusCode.Created, Pull[..^1] + $$$""","head":{"sha":"{{{PullHeadSha}}}"}}""");
         }
 
         private static HttpResponseMessage Response(HttpStatusCode status, string body) =>
