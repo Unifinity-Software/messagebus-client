@@ -14,8 +14,9 @@ namespace MessageBus.Cli.Runner.Actions;
 
 internal sealed class OpenPullRequestAction(
     IRepoCredentialSource credentials, HttpClient? http = null, string? pushDestination = null,
-    HttpClient? azureDevOpsHttp = null) : IRunnerAction
+    HttpClient? azureDevOpsHttp = null, TimeProvider? time = null) : IRunnerAction
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
     private static readonly HttpClient GitHub = new(new HttpClientHandler { AllowAutoRedirect = false });
     private static readonly Uri GitHubApi = new("https://api.github.com/");
     private static readonly HttpClient AzureDevOps = new(new HttpClientHandler { AllowAutoRedirect = false });
@@ -105,11 +106,12 @@ internal sealed class OpenPullRequestAction(
             operation = "Look up the open pull request";
             var found = await FindAsync(lookup, credential.Secret, cancellationToken).ConfigureAwait(false);
 
+            string? headSha = null;
             var alreadyMerged = false;
             if (found is null)
             {
                 operation = "Look up the merged pull request";
-                var headSha = await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
+                headSha = await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
                     .ConfigureAwait(false);
                 if (string.IsNullOrEmpty(headSha))
                     return Failed("Git could not read the source branch head.");
@@ -154,8 +156,12 @@ internal sealed class OpenPullRequestAction(
 
             if (parameters.AutoMerge is true
                 && (!found.Value.TryGetProperty("auto_merge", out var autoMerge) || autoMerge.ValueKind == JsonValueKind.Null))
-                return await EnableAutoMergeAsync(pulls, found.Value, reference, credential.Secret, cancellationToken)
+            {
+                headSha ??= await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
                     .ConfigureAwait(false);
+                return await EnableAutoMergeAsync(pulls, found.Value, reference, headSha, credential.Secret, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             return Opened(reference);
         }
@@ -170,7 +176,7 @@ internal sealed class OpenPullRequestAction(
     }
 
     private async Task<SettleResult> EnableAutoMergeAsync(string pulls, JsonElement pull, Ref reference,
-        string secret, CancellationToken ct)
+        string? headSha, string secret, CancellationToken ct)
     {
         var operation = "Request pull request auto-merge";
         HttpStatusCode? mergeStatus = null;
@@ -196,16 +202,16 @@ internal sealed class OpenPullRequestAction(
             }
 
             var note = GitHubErrorNote(errors, secret, out var cleanStatus);
-            if (!cleanStatus)
+            var number = reference.Number!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var pullPath = $"{pulls}/{number}";
+            if (!cleanStatus && !await IsCleanPullRequestAsync(pullPath, secret, ct).ConfigureAwait(false))
                 return AutoMergeOff(reference, note ?? "GitHub did not enable auto-merge.");
 
             operation = "Squash merge the pull request";
-            var number = reference.Number!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var headSha = pull.GetProperty("head").GetProperty("sha").GetString();
             if (string.IsNullOrWhiteSpace(headSha))
-                return AutoMergeOff(reference, "GitHub did not return the pull request head SHA.");
+                return AutoMergeOff(reference, "Git did not return the source branch head SHA.");
 
-            using var merge = await SendAsync(HttpMethod.Put, $"{pulls}/{number}/merge", secret,
+            using var merge = await SendAsync(HttpMethod.Put, $"{pullPath}/merge", secret,
                 new JsonObject { ["merge_method"] = "squash", ["sha"] = headSha }, ct).ConfigureAwait(false);
             mergeStatus = merge.StatusCode;
             var merged = await ReadJsonAsync(merge, ct).ConfigureAwait(false);
@@ -219,6 +225,35 @@ internal sealed class OpenPullRequestAction(
                 ? $"{operation} failed (HTTP {(int)status})."
                 : FailureReason(operation, ex));
         }
+    }
+
+    private async Task<bool> IsCleanPullRequestAsync(string pullPath, string secret, CancellationToken ct)
+    {
+        try
+        {
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                if (attempt > 0)
+                    await Task.Delay(TimeSpan.FromSeconds(2), _time, ct).ConfigureAwait(false);
+
+                using var response = await SendAsync(HttpMethod.Get, pullPath, secret, null, ct).ConfigureAwait(false);
+                var pull = await ReadJsonAsync(response, ct).ConfigureAwait(false);
+                if (pull.ValueKind != JsonValueKind.Object || !pull.TryGetProperty("mergeable", out var mergeable))
+                    return false;
+                if (mergeable.ValueKind == JsonValueKind.Null)
+                    continue;
+
+                return mergeable.ValueKind == JsonValueKind.True
+                    && pull.TryGetProperty("mergeable_state", out var state)
+                    && state.ValueKind == JsonValueKind.String && state.ValueEquals("clean");
+            }
+        }
+        catch (Exception ex) when (IsOperationFailure(ex, ct))
+        {
+            // Keep the original auto-merge refusal when mergeability cannot be confirmed.
+            return false;
+        }
+        return false;
     }
 
     // Only the GraphQL error message is eligible for display. Remote text can echo the credential.
@@ -238,7 +273,8 @@ internal sealed class OpenPullRequestAction(
             var printable = new string(raw.Where(c => char.IsWhiteSpace(c)
                 || (!char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)).ToArray());
             var text = string.Join(' ', printable.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-            cleanStatus |= text.Contains("clean status", StringComparison.OrdinalIgnoreCase);
+            cleanStatus |= text.Contains("clean status", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Protected branch rules not configured for this branch", StringComparison.OrdinalIgnoreCase);
             if (raw.Contains(secret, StringComparison.Ordinal) || text.Contains(secret, StringComparison.Ordinal))
                 continue;
 
