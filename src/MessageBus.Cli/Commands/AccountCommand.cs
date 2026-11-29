@@ -25,7 +25,10 @@ internal static class AccountCommand
         var central = new Option<bool>("--central") { Description = "Keep the account on the service, sealed to each machine you assign, so they don't sign in themselves." };
         var credential = new Option<string?>("--credential") { Description = "With --central: oauth-token (Claude, default), auth-file (Codex, default), access-token (Codex) or api-key." };
         var machines = new Option<string?>("--machines") { Description = "With --central: more machines to assign, by name (comma-separated), or all of yours. Assign more later on the dashboard." };
-        var add = new Command("add", "Add another Claude Code or Codex account and sign in to it.") { agent, name, noLogin, central, credential, machines };
+        // Set by the window the runner opens for the dashboard's "Add account": says where it came from, and keeps the window
+        // open at the end so the person can read how it went.
+        var fromDashboard = new Option<bool>("--from-dashboard") { Description = "Started from the messagebus.ai dashboard.", Hidden = true };
+        var add = new Command("add", "Add another Claude Code or Codex account and sign in to it.") { agent, name, noLogin, central, credential, machines, fromDashboard };
         add.SetAction(async (parse, ct) =>
         {
             var context = CommandContext.Load(host, parse, options);
@@ -33,8 +36,30 @@ internal static class AccountCommand
             var label = parse.GetValue(name)?.Trim() is { Length: > 0 } typed ? typed : AskName(context, kind);
             if (parse.GetValue(central))
             {
-                await CentralAccountCapture.AddAsync(context, kind, label, parse.GetValue(credential)?.Trim().ToLowerInvariant(), parse.GetValue(machines), ct);
-                return await ReportAsync(context, ct);
+                if (!parse.GetValue(fromDashboard))
+                {
+                    await CentralAccountCapture.AddAsync(context, kind, label, parse.GetValue(credential)?.Trim().ToLowerInvariant(), parse.GetValue(machines), ct);
+                    return await ReportAsync(context, ct);
+                }
+                context.Console.MarkupLineInterpolated($"Adding the {AgentKinds.DisplayName(kind)} account [bold]{label}[/], as asked on the messagebus.ai dashboard.");
+                try
+                {
+                    await CentralAccountCapture.AddAsync(context, kind, label, parse.GetValue(credential)?.Trim().ToLowerInvariant(), parse.GetValue(machines), ct);
+                    var reported = await ReportAsync(context, ct);
+                    context.Console.MarkupLine("Done. The account is on the dashboard now.");
+                    return reported;
+                }
+                catch (CliException ex)
+                {
+                    context.Console.MarkupLineInterpolated($"[red]{ex.Message}[/]");
+                    return 1;
+                }
+                finally
+                {
+                    await host.Out.WriteLineAsync("Press Enter to close this window.");
+                    await host.Out.FlushAsync(ct);
+                    await host.In.ReadLineAsync(ct);
+                }
             }
             var store = Store(host);
             var account = store.Add(kind, label, host.Time.GetUtcNow());

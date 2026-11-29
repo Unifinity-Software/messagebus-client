@@ -175,6 +175,8 @@ public static class MessageBusJson
 [JsonSerializable(typeof(RescanRequest))]
 [JsonSerializable(typeof(ConnectAgentRequest))]
 [JsonSerializable(typeof(ConnectAgentResult))]
+[JsonSerializable(typeof(AccountSignInRequest))]
+[JsonSerializable(typeof(AccountSignInResult))]
 [JsonSerializable(typeof(UpdateRequest))]
 [JsonSerializable(typeof(RunnerReleasePolicy))]
 [JsonSerializable(typeof(RunnerUpdateReport))]

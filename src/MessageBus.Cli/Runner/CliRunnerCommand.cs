@@ -185,6 +185,8 @@ namespace MessageBus.Cli.Runner
                     var confirmer = new TerminalConfirmer(host.In, log, interactive, host.Time);
                     RunnerEngine? engine = null;
                     var connect = new AgentConnectRequests(host, confirmer, log, c => engine?.RescanAsync(c) ?? Task.CompletedTask);
+                    // The dashboard's "Add account" opens the sign-in in a window here, in the person's own session.
+                    var accountSignIn = new AccountSignInRequests(host, new SystemTerminalWindow(context.Store.Directory));
                     // the original issue: a run waiting for its owner's approval is asked about here too, and answered as the person
                     // signed in to mbus (never the machine); without that sign-in the runner says how to answer instead.
                     var runApprovals = new RunApprovalPrompt(confirmer, Approvals.ApprovalsClient.For(context) is { } approvals
@@ -203,6 +205,7 @@ namespace MessageBus.Cli.Runner
                         lines, host.Time, ct, updater, http => new RunnerExtensions
                         {
                             Bundles = MachineBundleSource.Create(context, http), Tools = RunToolsServer.Create(context), Connect = connect.RequestAsync,
+                            AccountSignIn = accountSignIn.RequestAsync,
                             SendKeptAnswer = RunToolsServer.KeptAnswerSender(context),
                             ReturnCommits = RunCodeReturn.Create(context),
                             // the original issue: the sessions this machine's mbus tools opened inboxes for, to resume them.

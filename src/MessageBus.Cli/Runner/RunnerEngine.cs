@@ -58,6 +58,9 @@ public sealed record RunnerExtensions
     /// <summary>Sets up an agent to use mbus after the person at the machine says yes (the original issue); null: this runner can't ask anyone.</summary>
     public Func<ConnectAgentRequest, CancellationToken, Task<ConnectAgentResult>>? Connect { get; init; }
 
+    /// <summary>Opens a window that signs in to a new central account (the dashboard's "Add account"); null: this runner can't.</summary>
+    public Func<AccountSignInRequest, CancellationToken, Task<AccountSignInResult>>? AccountSignIn { get; init; }
+
     /// <summary>
     /// The sessions this machine's agents opened inboxes for (the original issue, written by the local mbus tools); with them a reply to a
     /// closed session resumes that session. Null: every message to a session inbox starts a new session.
@@ -711,6 +714,15 @@ public sealed class RunnerEngine : IAsyncDisposable
         {
             Status = ConnectAgentStatus.NeedsTerminal,
             Message = "This runner can't ask anyone on its machine. Run mbus connect there.",
+        });
+
+    /// <summary>The dashboard's "Add account": opens a sign-in window on this computer, never signs in by itself.</summary>
+    public Task<AccountSignInResult> AccountSignInAsync(AccountSignInRequest request, CancellationToken cancellationToken) =>
+        _ext.AccountSignIn?.Invoke(request, cancellationToken)
+        ?? Task.FromResult(new AccountSignInResult
+        {
+            Status = AccountSignInStatus.Unsupported,
+            Message = "This runner can't open a window on its machine. Run mbus account add there.",
         });
 
     /// <summary>The runner's opt-in Git setup state.</summary>

@@ -522,6 +522,8 @@ internal static class ContractSamples
         new RescanRequest { RequestedBy = Subject },
         new ConnectAgentRequest { Agent = AgentKind.Codex, RequestedBy = "Ada Lovelace" },
         new ConnectAgentResult { Status = ConnectAgentStatus.NeedsTerminal, Message = "Run mbus connect codex on build-01." },
+        new AccountSignInRequest { Agent = AgentKind.ClaudeCode, Label = "Max 2", Machines = ["mch_build01"], RequestedBy = "Ada Lovelace" },
+        new AccountSignInResult { Status = AccountSignInStatus.Opened, Message = "A window opened on build-01." },
         new UpdateRequest { Pinned = true, Via = RunnerInstallKind.DotnetTool, Version = "0.2.0", Channel = "stable", Mirror = "https://mirror.example.com/mbus" },
         ReleasePolicySample,
         UpdateReportSample,

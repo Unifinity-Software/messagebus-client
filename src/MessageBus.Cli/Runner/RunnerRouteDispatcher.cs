@@ -34,6 +34,8 @@ public sealed class RunnerRouteDispatcher(RunnerEngine engine, TextWriter log)
             return ConnectAsync(method, body, cancellationToken);
         if (route == RunnerRoutes.ToolSetup)
             return ToolSetupAsync(method, cancellationToken);
+        if (route == RunnerRoutes.AccountSignIn)
+            return AccountSignInAsync(method, body, cancellationToken);
         try
         {
             return Task.FromResult((method.ToUpperInvariant(), route) switch
@@ -65,6 +67,19 @@ public sealed class RunnerRouteDispatcher(RunnerEngine engine, TextWriter log)
         try
         {
             return Ok(await engine.ConnectAgentAsync(Read<ConnectAgentRequest>(body), cancellationToken).ConfigureAwait(false));
+        }
+        catch (JsonException)
+        {
+            return new RunnerRouteResponse(400, null);
+        }
+    }
+
+    private async Task<RunnerRouteResponse> AccountSignInAsync(string method, string? body, CancellationToken cancellationToken)
+    {
+        if (!method.Equals("POST", StringComparison.OrdinalIgnoreCase)) return new RunnerRouteResponse(405, null);
+        try
+        {
+            return Ok(await engine.AccountSignInAsync(Read<AccountSignInRequest>(body), cancellationToken).ConfigureAwait(false));
         }
         catch (JsonException)
         {

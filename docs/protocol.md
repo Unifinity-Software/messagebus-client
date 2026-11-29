@@ -742,7 +742,7 @@ complete. Native runtime, old-server and combined review gates remain required b
    with `X-Mbus-Session` (its process's session id) and `X-Mbus-Slots` (free slots).
 2. HTTP/2 runs over that socket with the **service as the HTTP client**: the service calls the runner's routes
    (`RunnerRoutes`): `/deliveries` (offer a task; the runner answers within seconds), `/deliveries/cancel`, `/drain`,
-   `/rescan`, `/update`, `/status`, `/slots`, `/policy`, `/connect` and `/tool-setup`.
+   `/rescan`, `/update`, `/status`, `/slots`, `/policy`, `/connect`, `/tool-setup` and `/account-sign-in`.
 3. The runner calls the service back over ordinary HTTPS (`ServiceRoutes`, all under `/api/runner/`): `heartbeat`
    (keeps its tasks' leases), `progress`, `settle`, `inventory`, `policy`, `run-approval`, `update-progress`,
    `agent-capacity`, `repo-credential`, `telemetry-credential` and the `tool-setup/*` routes.
@@ -870,6 +870,12 @@ sealed to machines' device keys, and can't read it. Without the capability the c
   runner gives it back with `DELETE …/lease/{leaseId}`. A lease that isn't given back ends at `until`.
 - A run that can't open its seal (removed, not yet sealed here) settles as abandoned, so the task can go to another
   machine.
+- The dashboard can start the sign-in on the owner's own computer: the service sends `POST /account-sign-in`
+  (`AccountSignInRequest`: `agent`, `label`, `machines`, `requestedBy`) over that computer's runner connection. The runner
+  answers at once with `AccountSignInResult` (`status` `opened`, `not-installed` or `unsupported`, and a `message`) and,
+  for `opened`, opens a terminal window (Windows, macOS) that runs `mbus account add <agent> --central --name <label>
+  --machines <ids> --from-dashboard`. The person signs in in the browser that opens; the window then adds the account as
+  above. A runner without the route answers 404, and the service falls back to showing the command.
 
 ## End-to-end encryption
 
