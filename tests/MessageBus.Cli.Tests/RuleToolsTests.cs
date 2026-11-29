@@ -42,8 +42,10 @@ public sealed class RuleToolsTests
         }
     }
 
-    [Fact]
-    public async Task Search_and_propose_use_the_agent_rule_routes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Search_and_propose_use_the_agent_rule_routes(bool tidyUp)
     {
         using var machine = new TestMachine();
         SetCapability(machine, true);
@@ -61,8 +63,15 @@ public sealed class RuleToolsTests
 
         var found = McpToolCatalog.ReadResult<RulesSearchResult>(await Call(tools, McpToolNames.RulesSearch,
             """{"query":"login test","tags":["tests"," ci "],"kind":"known-issue"}"""));
-        var proposed = McpToolCatalog.ReadResult<RuleProposalResult>(await Call(tools, McpToolNames.RulesPropose,
-            """{"action":"add","rule":{"kind":"tip","title":"Seed the database","text":"Run the seed script before the API tests."},"reason":"Tests failed without it.","jobId":"job_test"}"""));
+        var proposal = JsonNode.Parse("""
+            {"action":"add","rule":{"kind":"tip","title":"Seed the database","text":"Run the seed script before the API tests."},
+             "reason":"Tests failed without it."}
+            """)!;
+        if (tidyUp)
+            proposal["rule"]!["scope"] = new JsonObject { ["factory"] = "fac_test" };
+        else
+            proposal["jobId"] = "job_test";
+        var proposed = McpToolCatalog.ReadResult<RuleProposalResult>(await Call(tools, McpToolNames.RulesPropose, proposal.ToJsonString()));
 
         var rule = Assert.Single(found.Rules);
         Assert.Equal(("rul_test", 2, "gh:owner/repo"), (rule.Id, rule.Version, rule.Scope!.Repo));
@@ -70,10 +79,8 @@ public sealed class RuleToolsTests
         Assert.Equal("?q=login%20test&tags=tests%2Cci&kind=known-issue", search.Uri.Query);
         Assert.Equal(("rpr_test", "pending"), (proposed.Id, proposed.State));
         var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, "/api/w/ws_test/agent-rules/proposals").BodyText)!;
-        Assert.True(JsonNode.DeepEquals(body, JsonNode.Parse("""
-            {"action":"add","rule":{"kind":"tip","title":"Seed the database","text":"Run the seed script before the API tests.","tags":[]},
-             "reason":"Tests failed without it.","jobId":"job_test"}
-            """)));
+        proposal["rule"]!["tags"] = new JsonArray();
+        Assert.True(JsonNode.DeepEquals(body, proposal));
 
         var invalid = await Call(tools, McpToolNames.RulesPropose, """{"action":"retire"}""");
         Assert.Equal("ruleIds", Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<RuleProposalResult>(invalid)).Error.Field);
