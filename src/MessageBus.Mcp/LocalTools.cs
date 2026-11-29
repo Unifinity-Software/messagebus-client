@@ -576,7 +576,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
     }
 
     private async Task<AttachmentRef> PackageAsync(AttachSpec spec, MessageTarget to, PublicKeyInfo key, string? threadId, string field, CancellationToken ct,
-        List<SentBundle>? bundles = null, bool primary = false)
+        List<SentBundle>? bundles = null, bool primary = false, IReadOnlyList<string>? exclusions = null)
     {
         if (spec.ExpectedHead is { } expectedHead)
         {
@@ -609,7 +609,8 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 case AttachmentFormat.GitBundle when bundles is not null:
                     return await PackageTaskBundleAsync(spec, path, to, key, threadId, bundles, primary, ct);
                 case AttachmentFormat.GitBundle:
-                    return (await _attachments.SendGitBundleAsync(path, to, key, spec.Branch, spec.Base, threadId, spec.ExpectedHead, ct)).Attachment;
+                    return (await _attachments.SendGitBundleAsync(path, to, key, spec.Branch, spec.Base, threadId, spec.ExpectedHead,
+                        usePublishedBaseFallback: false, exclusions, ct)).Attachment;
                 case AttachmentFormat.Patch:
                 {
                     if (spec.Base is not { Length: > 0 } baseCommit) throw McpToolException.Invalid(field + ".base", "A patch needs base: the commit it starts after.");
@@ -1390,8 +1391,11 @@ internal sealed partial class LocalTools : IAsyncDisposable
                     try
                     {
                         var forceFull = fullBundleFriction is not null && spec.Format == AttachmentFormat.GitBundle;
-                        var package = forceFull ? spec with { Base = "" } : await WithTaskBaseAsync(spec, asked, ct);
-                        attachments.Add(await PackageAsync(package, to, key, input.ThreadId, $"attach[{i}]", ct));
+                        var workflowBundle = runnerTask && Delivery?.StepContext is not null && spec.Format == AttachmentFormat.GitBundle;
+                        var exclusions = workflowBundle && !forceFull && spec.Base != ""
+                            ? await ReadWorkflowExclusionsAsync(spec, ct) : null;
+                        var package = forceFull || workflowBundle ? spec with { Base = "" } : await WithTaskBaseAsync(spec, asked, ct);
+                        attachments.Add(await PackageAsync(package, to, key, input.ThreadId, $"attach[{i}]", ct, exclusions: exclusions));
                         sentFullBundle |= forceFull;
                     }
                     catch (Exception e) when (runnerTask && !pinned && (e as McpToolException)?.Error.Field != $"attach[{i}].expectedHead"
@@ -1497,6 +1501,27 @@ internal sealed partial class LocalTools : IAsyncDisposable
         if (scope.Check(McpToolNames.Settle, arguments, new HashSet<string>(StringComparer.Ordinal)) is not null) return false;
         await SettleRunnerTaskAsync(kept with { DeliveryId = scope.DeliveryId }, ct);
         return true;
+    }
+
+    internal const string WorkflowExclusionsFile = "workflow-return-exclusions";
+
+    private async Task<IReadOnlyList<string>> ReadWorkflowExclusionsAsync(AttachSpec spec, CancellationToken ct)
+    {
+        if (_o.Scope is not { } scope || !string.Equals(Path.TrimEndingDirectorySeparator(LocalPath(spec.Path, "attach.path")),
+                Path.TrimEndingDirectorySeparator(_o.WorkingDirectory), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            return [];
+
+        var file = new FileInfo(Path.Combine(scope.Root, WorkflowExclusionsFile));
+        try
+        {
+            if (file.LinkTarget is not null || !file.Exists || file.Length is 0 or > 1_000_000) return [];
+            var ids = await File.ReadAllLinesAsync(file.FullName, ct);
+            return ids.All(id => id.Length is 40 or 64 && id.All(char.IsAsciiHexDigit)) ? ids : [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     /// <summary>

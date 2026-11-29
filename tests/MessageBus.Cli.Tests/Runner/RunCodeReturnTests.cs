@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -9,6 +10,7 @@ using MessageBus.Contracts.Attachments;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Mcp;
 using MessageBus.Contracts.Messaging;
+using MessageBus.Contracts.Runner;
 using MessageBus.Contracts.Security;
 using MessageBus.Crypto;
 using MessageBus.Mcp;
@@ -119,7 +121,15 @@ public sealed class RunCodeReturnTests
         // Agent changes to remote-tracking refs must not make unpublished commits prerequisites.
         await Git.RunAsync(second.WorkTree, ["update-ref", "refs/remotes/origin/main", firstHead], ct);
         var secondHead = await CommitAsync(second.WorkTree, "Second step");
-        var secondBundle = await AssertReturnAsync(h, second, task, "main", firstHead);
+        // Model an older settle tool that sent a thin bundle requiring the unpublished first step.
+        string? agentBundle = null;
+        if (importStepInput)
+        {
+            agentBundle = Path.Combine(second.Root, "agent.bundle");
+            await GitBundles.CreateAsync(second.WorkTree, agentBundle, "main", firstHead, ct);
+            Assert.Equal(firstHead, Assert.Single(GitBundles.ReadHeader(agentBundle).Prerequisites));
+        }
+        var secondBundle = await AssertReturnAsync(h, second, task, "main", firstHead, agentBundle: agentBundle);
         var secondHeader = GitBundles.ReadHeader(secondBundle!);
         Assert.Equal(checkout, Assert.Single(secondHeader.Prerequisites));
         Assert.Null(await third.ImportStepBranchAsync(git!, task, secondBundle!, secondHeader, "main", launch => launch, ct));
@@ -136,7 +146,7 @@ public sealed class RunCodeReturnTests
 
     internal static async Task<string?> AssertReturnAsync(RunnerHarness h, RunWorkspace run,
         MessageBus.Contracts.Runner.TaskDelivery task, string branch, string? baseCommit,
-        bool roleReply = false, bool rotationNeeded = false, bool supportsAttempt = true, bool staleAttempt = false)
+        bool roleReply = false, bool rotationNeeded = false, bool supportsAttempt = true, bool staleAttempt = false, string? agentBundle = null)
     {
         using var pair = KeyPair.GenerateP256();
         var key = new PublicKeyInfo
@@ -157,7 +167,32 @@ public sealed class RunCodeReturnTests
                 ? """{"product":"messagebus.ai","capabilities":["settleAttemptV1"]}"""
                 : """{"product":"messagebus.ai"}""");
         });
-        server.On(HttpMethod.Get, "/api/w/ws_test/threads/thr_dlv_code/messages", _ => Json("[]"));
+        using var ring = new KeyRing().Add(key.KeyId, KeyPair.FromPkcs8(pair.ExportPkcs8()));
+        Task<bool> WithKeysAsync(Func<IKeyRing, Task<bool>> open, CancellationToken _) => open(ring);
+        var threadMessages = "[]";
+        server.On(HttpMethod.Get, "/api/w/ws_test/threads/thr_dlv_code/messages", _ => Json(threadMessages));
+        MessageEnvelope Reply(AttachmentRef attachment) => task.Envelope with
+        {
+            Id = "msg_return", Type = task.Envelope.Type + ".reply", ParentId = task.Envelope.Id,
+            Sender = new SenderIdentity { Kind = SenderKind.Agent, AgentId = task.AgentId },
+            Refs = [], Attachments = [attachment],
+        };
+        void SetReply(AttachmentRef attachment, byte[] bytes)
+        {
+            threadMessages = "[" + MessageBusJson.Serialize(Reply(attachment)) + "]";
+            server.On(HttpMethod.Post, $"/api/w/ws_test/attachments/{attachment.Id}/download-link", _ =>
+                FakeServer.Json(new DownloadLink { Id = attachment.Id, Url = FakeServer.Url + "/download", ExpiresAt = h.Time.GetUtcNow().AddHours(1) }));
+            server.On(HttpMethod.Get, "/download", _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+        }
+        if (agentBundle is not null)
+        {
+            var bytes = File.ReadAllBytes(agentBundle);
+            SetReply(new AttachmentRef
+            {
+                Id = "att_agent", Format = AttachmentFormat.GitBundle, Branch = branch, Name = "agent.bundle",
+                SizeBytes = bytes.Length, Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            }, bytes);
+        }
         server.On(HttpMethod.Get, "/api/w/ws_test/keys", _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([key]));
         server.On(HttpMethod.Post, "/api/w/ws_test/attachments/upload-link", _ => FakeServer.Json(new UploadLink
         {
@@ -216,7 +251,7 @@ public sealed class RunCodeReturnTests
 
         if (rotationNeeded)
         {
-            await Assert.ThrowsAsync<McpToolException>(() => RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync));
+            await Assert.ThrowsAsync<McpToolException>(() => RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync, WithKeysAsync));
             Assert.DoesNotContain(server.Requests, r => r.Method == HttpMethod.Put);
             Assert.True(Directory.Exists(run.WorkTree));
             return null;
@@ -230,7 +265,7 @@ public sealed class RunCodeReturnTests
         {
             var verified = run.VerifiedReturnRevision;
             var error = await Assert.ThrowsAsync<McpToolException>(() => RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit,
-                TestContext.Current.CancellationToken, keys.RecipientAsync));
+                TestContext.Current.CancellationToken, keys.RecipientAsync, WithKeysAsync));
             Assert.Equal(McpErrorCodes.Conflict, error.Error.Code);
             Assert.NotNull(uploaded);
             Assert.Equal(1, settleCalls);
@@ -240,7 +275,7 @@ public sealed class RunCodeReturnTests
             return null;
         }
 
-        Assert.True(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync));
+        Assert.True(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync, WithKeysAsync));
         Assert.Equal(2, server.Requests.Count(r => r.Uri.AbsolutePath == "/api/server"));
         Assert.NotNull(uploaded);
         Assert.NotNull(sent);
@@ -252,7 +287,6 @@ public sealed class RunCodeReturnTests
         Assert.True(Directory.Exists(run.WorkTree));
 
         var attachment = Assert.Single(sent.Attachments);
-        using var ring = new KeyRing().Add(key.KeyId, KeyPair.FromPkcs8(pair.ExportPkcs8()));
         using var cipher = new MemoryStream(uploaded);
         using var plaintext = new MemoryStream();
         await MessageCrypto.OpenAsync(cipher, plaintext, attachment.Encryption!, ring, TestContext.Current.CancellationToken);
@@ -276,20 +310,16 @@ public sealed class RunCodeReturnTests
             // A moved branch must fail before a second upload or reply.
             await Git.RunAsync(run.WorkTree, ["update-ref", "refs/heads/" + branch, baseCommit!]);
             Assert.False(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit,
-                TestContext.Current.CancellationToken, keys.RecipientAsync));
+                TestContext.Current.CancellationToken, keys.RecipientAsync, WithKeysAsync));
             Assert.Single(server.Requests, r => r.Method == HttpMethod.Put);
             return bundle;
         }
 
         // Match the fake agent's settle: a bundle attachment, without a commit ref.
-        var accepted = task.Envelope with
-        {
-            Id = "msg_return", Type = task.Envelope.Type + ".reply", ParentId = task.Envelope.Id,
-            Sender = new SenderIdentity { Kind = SenderKind.Agent, AgentId = task.AgentId },
-            Refs = [], Attachments = sent.Attachments,
-        };
-        server.On(HttpMethod.Get, "/api/w/ws_test/threads/thr_dlv_code/messages", _ => Json("[" + MessageBusJson.Serialize(accepted) + "]"));
-        Assert.True(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync));
+        if (agentBundle is not null)
+            Assert.Contains(server.Requests, r => r.Uri.AbsolutePath == "/download");
+        SetReply(attachment, uploaded);
+        Assert.True(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync, WithKeysAsync));
         Assert.Single(server.Requests, r => r.Method == HttpMethod.Put);
         return bundle;
     }
