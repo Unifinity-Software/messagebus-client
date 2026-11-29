@@ -33,10 +33,11 @@
   <!-- the original issue: the fake agent the runner tests start instead of claude/codex. It is its own small
        program, built and copied next to the tests, so its files stay out of this project. -->
   <PropertyGroup>
-    <DefaultItemExcludes>$(DefaultItemExcludes);Runner/FakeAgent/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Runner/FakeAgent/**;Runner/ProcessFixture/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="Runner\FakeAgent\FakeAgent.csproj" />
+    <ProjectReference Include="Runner/ProcessFixture/ProcessFixture.csproj" />
   </ItemGroup>
 
 </Project>

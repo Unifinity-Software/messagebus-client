@@ -168,12 +168,13 @@ public sealed class RunIsolation : IRunSandbox
     private readonly string? _aciQuarantineProblem;
     private readonly GitIdentity _identity;
     private readonly ConcurrentDictionary<string, RunState> _runs = new(StringComparer.Ordinal);
-    private int _jobWarned;
+    private readonly WindowsRunJobs _jobs;
 
     private RunIsolation(RunIsolationOptions options, TextWriter log, OsSandboxAttempt os, GitIdentity identity,
         AciSandbox? aci = null, string? aciProblem = null)
     {
         _options = options;
+        _jobs = new WindowsRunJobs(log);
         _log = log;
         _mac = os.Mac;
         _linux = os.Linux;
@@ -381,7 +382,7 @@ public sealed class RunIsolation : IRunSandbox
             log.WriteLine("Run isolation: off. Runs inherit this machine's environment and git settings.");
             log.WriteLine($"  Push: a role that can't push is stopped only by the agent's own command rules. {NetworkLimit}");
             if (options.KeyStore == "file") log.WriteLine("Warning: " + MachineKeyLimit(false, "file"));
-            return new NoSandbox();
+            return new NoSandbox(log);
         }
         var isolation = new RunIsolation(options, log, TryOsSandbox(options, macProbe, linuxProbe, bubblewrap), ReadIdentity(options));
         log.WriteLine(isolation.SandboxProblem is { } why
@@ -523,7 +524,7 @@ public sealed class RunIsolation : IRunSandbox
             : _runs.GetOrAdd(workspace.Root, _ => NewState(workspace, null, null, profile.CanPush, null));
         var environment = RunEnvironmentScrubber.Build(Environment.GetEnvironmentVariables(), _options.RequireAciSandbox ? [] : _options.PassEnvironment,
             launch.Environment.Concat(state.Variables));
-        var wrapped = launch with { Environment = environment };
+        var wrapped = _jobs.Wrap(launch with { Environment = environment }, workspace.Root);
         if (_aci is not null && workspace.PrivateSocketDirectory is { } sockets)
         {
             return _aci.Wrap(wrapped, workspace.Root, sockets, profile.CanEditFiles, useUserspace: workspace.AgentKind == AgentKind.Codex);
@@ -543,26 +544,7 @@ public sealed class RunIsolation : IRunSandbox
     /// <inheritdoc />
     public void Started(RunWorkspace workspace, int processId)
     {
-        if (!OperatingSystem.IsWindows() || !_runs.TryGetValue(workspace.Root, out var state))
-        {
-            return;
-        }
-        try
-        {
-            lock (state)
-            {
-                state.Job ??= WindowsJob.Create();
-                state.Job.Add(processId);
-            }
-        }
-        catch (Win32Exception ex)
-        {
-            // Rare (a runner inside a job that forbids it); the process tree is still ended on cancel.
-            if (Interlocked.Exchange(ref _jobWarned, 1) == 0)
-            {
-                _log.WriteLine($"Couldn't group a run's processes to end them together: {ex.Message}");
-            }
-        }
+        // Windows launches already joined the run's job atomically, before they could start children.
     }
 
     /// <inheritdoc />
@@ -575,12 +557,7 @@ public sealed class RunIsolation : IRunSandbox
         }
         if (OperatingSystem.IsWindows())
         {
-            lock (state)
-            {
-                state.Job?.Terminate();
-                state.Job?.Dispose();
-                state.Job = null;
-            }
+            _jobs.End(workspace.Root);
         }
         else
         {
@@ -704,8 +681,5 @@ public sealed class RunIsolation : IRunSandbox
         public IReadOnlyDictionary<string, string?> Variables { get; } = variables;
 
         public RunNetwork? Network { get; } = network;
-
-        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-        public WindowsJob? Job { get; set; }
     }
 }

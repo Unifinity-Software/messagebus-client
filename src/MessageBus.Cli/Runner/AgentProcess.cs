@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using MessageBus.Cli.Agents;
+using MessageBus.Cli.Runner.Sandbox;
 
 namespace MessageBus.Cli.Runner;
 
@@ -30,6 +31,8 @@ public sealed record ProcessLaunch
     // commands must retain their role's file restrictions.
     internal bool TrustedCheckout { get; init; }
 
+    internal WindowsJob? WindowsJob { get; init; }
+
     // Captured before an OS wrapper replaces its host environment. Never serialized
     // into launch plans, arguments or helper environment variables.
     internal Func<string, string>? OutputFilter { get; init; }
@@ -45,17 +48,25 @@ public sealed class AgentProcess : IDisposable
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private readonly Process _process;
     private readonly Task _readers;
+    private readonly IDisposable? _ownedJob;
+    private readonly StreamWriter _input;
+    private readonly StreamReader _output, _error;
     private readonly Queue<string> _tail = new();
     private readonly int _tailLines;
 
-    private AgentProcess(Process process, Action<string>? onOutputLine, int tailLines, string? input, Func<string, string>? filterOutput)
+    private AgentProcess(Process process, Action<string>? onOutputLine, int tailLines, string? input, Func<string, string>? filterOutput,
+        StreamWriter? stdin = null, StreamReader? stdoutReader = null, StreamReader? stderrReader = null, IDisposable? ownedJob = null)
     {
         _process = process;
+        _ownedJob = ownedJob;
+        _input = stdin ?? process.StandardInput;
+        _output = stdoutReader ?? process.StandardOutput;
+        _error = stderrReader ?? process.StandardError;
         _tailLines = tailLines;
-        var stdout = Task.Run(() => PumpAsync(process.StandardOutput, onOutputLine, filterOutput));
-        var stderr = Task.Run(() => PumpAsync(process.StandardError, null, filterOutput));
+        var stdout = Task.Run(() => PumpAsync(_output, onOutputLine, filterOutput));
+        var stderr = Task.Run(() => PumpAsync(_error, null, filterOutput));
         _readers = Task.WhenAll(stdout, stderr);
-        _ = WriteInputAsync(process.StandardInput, input);
+        _ = WriteInputAsync(_input, input);
     }
 
     /// <summary>The process id.</summary>
@@ -128,6 +139,17 @@ public sealed class AgentProcess : IDisposable
             }
         }
 
+        if (OperatingSystem.IsWindows())
+        {
+            var ownedJob = launch.WindowsJob is null ? WindowsJob.Create() : null;
+            try
+            {
+                var child = WindowsAgentProcess.Start(info, launch.WindowsJob ?? ownedJob!);
+                return new AgentProcess(child.Process, onOutputLine, tailLines, launch.StandardInput, filterOutput,
+                    child.Input, child.Output, child.Error, ownedJob);
+            }
+            catch { ((IDisposable?)ownedJob)?.Dispose(); throw; }
+        }
         var process = Process.Start(info) ?? throw new Win32Exception($"Couldn't start {launch.FileName}.");
         return new AgentProcess(process, onOutputLine, tailLines, launch.StandardInput, filterOutput);
     }
@@ -176,7 +198,14 @@ public sealed class AgentProcess : IDisposable
     }
 
     /// <inheritdoc />
-    public void Dispose() => _process.Dispose();
+    public void Dispose()
+    {
+        _ownedJob?.Dispose();
+        _process.Dispose();
+        _input.Dispose();
+        _output.Dispose();
+        _error.Dispose();
+    }
 
     /// <summary>A shell command line: <c>cmd.exe /d /s /c "…"</c> on Windows, <c>/bin/sh -c …</c> elsewhere.</summary>
     public static ProcessLaunch Shell(string command, string workingDirectory, IReadOnlyDictionary<string, string?>? environment = null) =>

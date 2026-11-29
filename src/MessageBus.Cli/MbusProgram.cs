@@ -38,6 +38,7 @@ public static class MbusProgram
         }
         // UTF-8 before anything captures Console.Out, so tables draw on Windows consoles too.
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        using var consoleLog = Runner.Service.RunnerConsoleLog.Capture(args);
         // OpenTelemetry (the original issue): exports only when OTEL_EXPORTER_OTLP_ENDPOINT is set; continues an agent run's TRACEPARENT.
         // Started before the host takes Console.Error, which the runner's log export (the original issue) wraps.
         using var telemetry = MessageBus.Cli.Telemetry.CliTelemetry.Start(Environment.GetEnvironmentVariable, args);
