@@ -51,6 +51,15 @@ internal static class RunnerGit
     internal static Task<bool> IsValidRefAsync(string reference, CancellationToken ct) =>
         RunAsync(null, ["check-ref-format", reference], "", ct);
 
+    internal static async Task<string?> ResolveCommitAsync(string checkout, string reference, CancellationToken ct)
+    {
+        using var output = new MemoryStream();
+        return await RunAsync(checkout, ["rev-parse", "--verify", "--end-of-options", reference + "^{commit}"], "", ct,
+            output: output).ConfigureAwait(false)
+            ? System.Text.Encoding.ASCII.GetString(output.ToArray()).Trim()
+            : null;
+    }
+
     internal static async Task<bool> PushBranchAsync(string checkout, string runDirectory, string reference,
         Uri repository, string destination, RepoCredential credential, CancellationToken ct)
     {
@@ -94,7 +103,7 @@ internal static class RunnerGit
     }
 
     private static async Task<bool> RunAsync(string? directory, string[] args, string protocol, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? credentials = null)
+        IReadOnlyDictionary<string, string>? credentials = null, Stream? output = null)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -126,8 +135,8 @@ internal static class RunnerGit
             process.StandardInput.Close();
             try
             {
-                // Git and remotes can emit arbitrary text. Drain both streams without retaining it.
-                await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct),
+                // Drain both streams. Retain stdout only when a caller requests it.
+                await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(output ?? Stream.Null, ct),
                     process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct),
                     process.WaitForExitAsync(ct)).ConfigureAwait(false);
             }
