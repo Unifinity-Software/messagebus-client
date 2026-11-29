@@ -28,9 +28,11 @@ public sealed class RunnerTransportBindingTests(ITestOutputHelper output)
     private const string Isolated = """{"product":"messagebus.ai","stamp":{"stampId":"eu","geography":"eu","azureRegion":"westeurope","url":"https://eu.runner.example.test","aliases":[]},"signIn":{"authority":{"version":1,"stampId":"eu","issuer":"https://eu.runner.example.test","audience":"https://eu.runner.example.test"},"machineSignature":{"version":2,"required":true}}}""";
 
     [Theory(Timeout = 30_000)]
-    [InlineData(403, true)]
-    [InlineData(401, false)]
-    public async Task Reconnect_recovers_from_outages_then_stops_on_uncoded_refusal(int refusalStatus, bool refuseDiscovery)
+    [InlineData(403, true, false)]
+    [InlineData(401, false, false)]
+    [InlineData(null, true, true)]
+    public async Task Reconnect_recovers_from_stale_send_and_outages_then_stops_on_refusal(
+        int? refusalStatus, bool refuseDiscovery, bool changeBinding)
     {
         var ct = TestContext.Current.CancellationToken;
         using var machine = new TestMachine();
@@ -38,6 +40,8 @@ public sealed class RunnerTransportBindingTests(ITestOutputHelper output)
         machine.Env[EnvVars.Server] = server.Selected;
         machine.Env[EnvVars.ApiKey] = "fixture-runner-key";
         machine.Env[EnvVars.Home] = machine.MbusFolder;
+        var discovery = changeBinding ? Isolated.Replace(Origin, new Uri(server.Selected).GetLeftPart(UriPartial.Authority),
+            StringComparison.Ordinal) : Legacy;
         var discoveries = 0;
         var host = new EnvironmentRunnerHostContext(name => machine.Env.GetValueOrDefault(name), machine.Home,
             () => new Handler(_ => ++discoveries switch
@@ -45,10 +49,20 @@ public sealed class RunnerTransportBindingTests(ITestOutputHelper output)
                 2 or 3 => new(HttpStatusCode.BadGateway),
                 4 => throw new HttpRequestException("Fixture connection failure."),
                 5 => throw new TaskCanceledException("Fixture discovery timeout."),
-                8 when refuseDiscovery => new((HttpStatusCode)refusalStatus),
+                8 when changeBinding => new(HttpStatusCode.OK) { Content = new StringContent(
+                    discovery.Replace("\"eu\"", "\"us\"", StringComparison.Ordinal)) },
+                8 when refuseDiscovery => new((HttpStatusCode)refusalStatus!.Value),
                 > 8 => new(HttpStatusCode.NotFound),
-                _ => new(HttpStatusCode.OK) { Content = new StringContent(Legacy) },
+                _ => new(HttpStatusCode.OK) { Content = new StringContent(discovery) },
             }));
+        var endpoint = new Uri(server.Selected);
+        var store = new ConfigStore(machine.MbusFolder, "file");
+        var target = new Uri(server.Selected + "/api/runner/connect");
+        using var gate = new ServerSendGate(store, endpoint,
+            () => new Handler(_ => new(HttpStatusCode.OK) { Content = new StringContent(discovery) }), _ => null);
+        using var unavailableGate = new ServerSendGate(store, endpoint,
+            () => new Handler(_ => new(HttpStatusCode.BadGateway)), _ => null);
+        var attempts = 0;
         var upgrades = 0;
         server.Respond = async (request, stream, token) =>
         {
@@ -77,8 +91,20 @@ public sealed class RunnerTransportBindingTests(ITestOutputHelper output)
             CertificateChainPolicy = server.ChainPolicy(),
             TimeProvider = machine.Time,
             LoggerFactory = logger,
-            ExecuteConnect = host.ConnectAsync,
-            IsTerminalPreparationException = RunnerHandshake.IsTerminal,
+            ExecuteConnect = async (request, connect, token) =>
+            {
+                if (++attempts == 2)
+                {
+                    var prepared = await gate.PrepareSendAsync(target, token);
+                    var outage = await Assert.ThrowsAsync<ServerBindingException>(
+                        () => unavailableGate.PrepareSendAsync(target, token));
+                    Assert.True(outage.IsTransientDiscoveryFailure);
+                    await prepared.ConsumeAsync<bool>(target,
+                        _ => throw new Xunit.Sdk.XunitException("A stale send must not reach the transport."), token);
+                }
+                await host.ConnectAsync(request, connect, token);
+            },
+            IsTerminalPreparationException = ex => RunnerHandshake.IsTerminal(ex) || ex is Xunit.Sdk.XunitException,
             OnStatus = status =>
             {
                 if (status.State == ReverseConnectionState.Connected)
@@ -102,12 +128,13 @@ public sealed class RunnerTransportBindingTests(ITestOutputHelper output)
         Assert.Equal(2, dropped);
         Assert.Equal(8, discoveries);
         Assert.Equal(refuseDiscovery ? 3 : 4, upgrades);
-        Assert.Equal(7, retryDelays.Count);
+        Assert.Equal(8, retryDelays.Count);
         Assert.All(retryDelays, delay => Assert.InRange(delay, TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(60)));
-        Assert.InRange(retryDelays[5], TimeSpan.FromSeconds(54), TimeSpan.FromSeconds(60));
-        Assert.Equal([1, 1, 1, 1, 1, 1, 2], retryLogCounts);
+        Assert.InRange(retryDelays[6], TimeSpan.FromSeconds(54), TimeSpan.FromSeconds(60));
+        Assert.Equal([1, 1, 1, 1, 1, 1, 1, 2], retryLogCounts);
         Assert.Equal(ReverseConnectionStopReason.Refused, stop.Reason);
         Assert.Equal(refuseDiscovery ? null : refusalStatus, stop.StatusCode);
+        if (changeBinding) Assert.Equal("Isolated authority changed.", stop.Message);
     }
 
     [Theory]

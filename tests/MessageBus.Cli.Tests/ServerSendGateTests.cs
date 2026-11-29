@@ -321,18 +321,29 @@ public sealed class ServerSendGateTests
         Assert.Empty(fixture.Authenticated);
     }
 
-    [Fact]
-    public async Task Failed_current_discovery_invalidates_outstanding_context_and_context_cannot_be_reused()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_current_discovery_invalidates_outstanding_context_and_context_cannot_be_reused(bool priorRefusal)
     {
         using var fixture = new Fixture();
         using var gate = new ServerSendGate(fixture.Host(), fixture.Store, new Uri(Origin + "/gateway"));
         using var secondGate = new ServerSendGate(fixture.Host(), fixture.Store, new Uri(Origin + "/other-base"));
         var target = new Uri(Origin + "/gateway/api/items");
         var prepared = await gate.PrepareSendAsync(target, TestContext.Current.CancellationToken);
-        fixture.DiscoveryStatus = HttpStatusCode.ServiceUnavailable;
-        await Assert.ThrowsAsync<ServerBindingException>(() => secondGate.PrepareSendAsync(new Uri(Origin + "/other-base/api/items"), TestContext.Current.CancellationToken));
-        await Assert.ThrowsAsync<ServerBindingException>(() => prepared.ConsumeAsync(target,
+        var otherTarget = new Uri(Origin + "/other-base/api/items");
+        if (priorRefusal)
+        {
+            fixture.DiscoveryStatus = HttpStatusCode.Forbidden;
+            await Assert.ThrowsAsync<ServerBindingException>(
+                () => secondGate.PrepareSendAsync(otherTarget, TestContext.Current.CancellationToken));
+        }
+        fixture.DiscoveryStatus = HttpStatusCode.BadGateway;
+        await Assert.ThrowsAsync<ServerBindingException>(
+            () => secondGate.PrepareSendAsync(otherTarget, TestContext.Current.CancellationToken));
+        var stale = await Assert.ThrowsAsync<ServerBindingException>(() => prepared.ConsumeAsync(target,
             _ => Task.FromResult(true), TestContext.Current.CancellationToken));
+        Assert.Equal(!priorRefusal, stale.IsTransientDiscoveryFailure);
         fixture.DiscoveryStatus = HttpStatusCode.OK;
         prepared = await gate.PrepareSendAsync(target, TestContext.Current.CancellationToken);
         await prepared.ConsumeAsync(target, _ => Task.FromResult(true), TestContext.Current.CancellationToken);
