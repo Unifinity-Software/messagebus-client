@@ -429,7 +429,9 @@ internal sealed class OpenPullRequestAction(
         string repositoryName, bool github, CancellationToken ct)
     {
         var parameters = context.Delivery.RunnerAction!.OpenPullRequest!;
-        if (SecretScanner.Scan(parameters.HowTested).Count > 0 || SecretScanner.Scan(parameters.DocsImpact).Count > 0)
+        var howTested = parameters.HowTested ?? context.BranchReport?.HowTested;
+        var reportedDocsImpact = parameters.DocsImpact ?? context.BranchReport?.DocsImpact;
+        if (SecretScanner.Scan(howTested).Count > 0 || SecretScanner.Scan(reportedDocsImpact).Count > 0)
             throw new RunnerGit.CredentialInOutputException();
 
         var changes = await RunnerGit.DescribeChangesAsync(context.WorkDirectory, parameters.Base, branch, ct)
@@ -458,15 +460,15 @@ internal sealed class OpenPullRequestAction(
         const string heading = "## What changed and why\n\n";
         var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
         var ending = "\n\n" + size.ReplaceLineEndings("\n");
-        if (!string.IsNullOrWhiteSpace(parameters.HowTested))
-            ending += "\n\n## How tested\n\n" + LimitText(parameters.HowTested.Trim().ReplaceLineEndings("\n"), 1000);
+        if (!string.IsNullOrWhiteSpace(howTested))
+            ending += "\n\n## How tested\n\n" + LimitText(howTested.Trim().ReplaceLineEndings("\n"), 1000);
 
         var footer = new StringBuilder();
         if (WorkItemLine(context, repositoryName, github) is { } workItem)
             footer.Append("\n\n").Append(workItem);
-        var docsImpact = string.IsNullOrWhiteSpace(parameters.DocsImpact)
+        var docsImpact = string.IsNullOrWhiteSpace(reportedDocsImpact)
             ? "not reported"
-            : LimitText(parameters.DocsImpact.Trim().ReplaceLineEndings(" "), 200);
+            : LimitText(reportedDocsImpact.Trim().ReplaceLineEndings(" "), 200);
         footer.Append("\n\nDocs impact: ").Append(docsImpact);
 
         const string evidenceHeading = "\n\n## Evidence\n\n";
