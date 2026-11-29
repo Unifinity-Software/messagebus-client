@@ -562,6 +562,27 @@ plaintext, which is protected in transit and at rest but not end to end.
 Adding a tool, or a field to a tool's input or result, follows the compatibility rules above: an older local server
 must keep working against a newer service, and the reverse.
 
+### Factories (optional, `factoriesV1`)
+
+A workspace can hold several factories, each with its own repositories, workflows and rules. `find_project`,
+`ensure_project` (and `find_job`, `ensure_job`) take an optional `factory`: a factory name or id the person gave.
+Services without factories ignore it. Services with factories return the factory a call resolved to as
+`factory {id, name, how?}` in the result; an `ensure_project` that nothing pointed at a factory lands in the
+default factory and adds `factoryChoices` (the other factories' names). `directory` also takes `factory`. When a service can't tell which factory a request is for, the call fails with
+`invalid-input`, `field: "factory"` and `factories: [{id, name}]`; the agent asks the person and calls again with
+their choice.
+
+`list_factories {}` returns `{factories}`, each with `id`, `name`, optional `description`, `isDefault`,
+`repositories` (`platform`, `repository`, optional `kind`), optional `role` and `canStartWork`. The local server
+lists it only when `GET /api/server` advertises `factoriesV1`, and answers it from `GET /api/w/{workspaceId}/factories`
+(a `viewer` role reads as `canStartWork: false`). The remote `/mcp` lists it when the service enables the `factories`
+catalog feature.
+
+The CLI: `mbus factory list [--json]` reads `GET factories` (a 404 reports "This server has no factories yet.").
+`mbus job find|ensure --factory <name>` passes `factory` to the MCP tools and prints any `factories` choices on
+stderr. `mbus job list --factory`, `mbus job start --factory` and `mbus workflow list --factory` resolve the name or
+id (either case) through `GET factories` and add `factory=<id>` to `GET jobs` and `GET workflows`.
+
 ## Role proposals (optional version 1)
 
 `GET /api/server` identifies `product: "messagebus.ai"` and keeps `capabilities` as an optional
@@ -753,6 +774,22 @@ For HTTPS workflow runs that use the machine owner's Git sign-in, the runner can
 `repo-credential` with `canPush: false` to check whether the workspace has a repository
 connection. The runner discards any credential returned by that check. HTTP 204 signals an
 absent connection. Request failures leave connection status unknown.
+
+### Other repositories in a task
+
+A task can name repositories beside its main one with `repository` refs (`RefKinds.Repository`): `repo` is
+`owner/repo` on GitHub or `org/project/repo` on Azure DevOps, and `url` the clone URL (without one, the runner uses
+`https://github.com/<repo>.git` or `https://dev.azure.com/<org>/<project>/_git/<repo>`). The main repository is the
+first repository-naming ref of any other kind, or the first `repository` ref when there is none, so services list
+`repository` refs after the work's own refs. Older runners ignore `repository` refs whose `url` doesn't end in `.git`.
+
+The runner checks the main repository out as before, then each other HTTPS or SSH repository (at most 10, repeats and
+the main one left out) into a folder beside the main working folder named after the repository (`../app-tests`;
+`-2`, `-3` … when the name is taken), at the ref's `sha` or its `path` branch when given. Each one asks
+`repo-credential` with its own `repository` address and the role's `canPush`, and the run's credential helper answers
+each address only with its own credential. A failed checkout of another repository doesn't fail the task: the prompt
+lists the folders the agent has and marks the ones that failed. Code comes back with the task from the main folder only;
+agents push branches in the others.
 
 Runner status and machine inventory report `slotCeiling`, the maximum concurrency the runner
 accepts. Current runners report 64 and clamp startup and dashboard settings to the range 1–64.

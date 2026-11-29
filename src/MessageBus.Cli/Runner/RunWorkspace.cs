@@ -337,6 +337,71 @@ public sealed partial class RunWorkspace : IDisposable
         Func<ProcessLaunch, ProcessLaunch>? wrap = null, Func<ProgressRequest, CancellationToken, Task>? ask = null, TimeSpan? historyWait = null)
     {
         wrap ??= launch => launch;
+        var error = await CheckOutMainAsync(delivery, locate, bundles, cancellationToken, wrap, ask, historyWait).ConfigureAwait(false);
+        if (error is null && delivery.RunEnvironment.Checkout != CheckoutMode.Empty && SessionFolder is null && locate("git") is { } git)
+            await CheckOutOtherRepositoriesAsync(git, delivery, wrap, cancellationToken).ConfigureAwait(false);
+        return error;
+    }
+
+    /// <summary>One of the task's other repositories (<see cref="RefKinds.Repository"/>), checked out beside the main one.</summary>
+    /// <param name="Repository">How the task names it (<c>owner/repo</c>, <c>org/project/repo</c> or its address).</param>
+    /// <param name="Folder">Its folder, beside <see cref="WorkTree"/>.</param>
+    /// <param name="Error">Why it couldn't be checked out; then the folder doesn't exist.</param>
+    public sealed record OtherRepository(string Repository, string Folder, string? Error);
+
+    /// <summary>The task's other repositories, after <see cref="CheckOutAsync"/>.</summary>
+    public IReadOnlyList<OtherRepository> OtherRepositories { get; private set; } = [];
+
+    // Each other repository goes into a folder named after it, beside the main checkout. A failed one is noted, not fatal:
+    // the agent is told which folders it has.
+    private async Task CheckOutOtherRepositoriesAsync(string git, TaskDelivery delivery, Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken cancellationToken)
+    {
+        var parent = Path.GetDirectoryName(Path.GetFullPath(WorkTree))!;
+        var checkedOut = new List<OtherRepository>();
+        foreach (var reference in RunnerGit.OtherRepositoryRefs(delivery.Envelope.Refs))
+        {
+            var url = RepositoryUrl(reference)!;
+            var folder = Path.Combine(parent, OtherFolderName(parent, reference, url));
+            var mirrors = RepoMirrors.For(Path.GetDirectoryName(Root)!);
+            var error = mirrors.Has(url) ? await CopyFromMirrorAsync(git, mirrors, url, wrap, cancellationToken, folder).ConfigureAwait(false) : "no mirror";
+            if (error is not null)
+            {
+                TryDelete(folder);
+                error = await GitAsync(git, ["clone", "--quiet", "--", url, folder], RemoteGit(wrap), cancellationToken).ConfigureAwait(false);
+            }
+            if (error is null && reference.Sha is { Length: > 0 } sha)
+                error = await GitAsync(git, ["-C", folder, "checkout", "--quiet", sha], wrap, cancellationToken).ConfigureAwait(false);
+            else if (error is null && reference.Path is { Length: > 0 } branch)
+                error = await GitAsync(git, ["-C", folder, "checkout", "--quiet", "-B", branch, "refs/remotes/origin/" + branch], wrap, cancellationToken).ConfigureAwait(false);
+            var name = reference.Repo is { Length: > 0 } repo ? repo : url;
+            if (error is null)
+                await mirrors.UpdateFromAsync(git, url, folder, cancellationToken).ConfigureAwait(false);
+            else
+            {
+                TryDelete(folder);
+                GitLog?.Invoke($"Couldn't check out {name}: {error}");
+            }
+            checkedOut.Add(new(name, folder, error));
+        }
+        OtherRepositories = checkedOut;
+    }
+
+    // The repository's own name, made safe for a folder, and never a name the run folder already uses.
+    private static string OtherFolderName(string parent, Ref reference, string url)
+    {
+        var last = (reference.Repo is { Length: > 0 } repo ? repo : url).TrimEnd('/').Split('/', ':').Last();
+        if (last.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) last = last[..^4];
+        var name = new string([.. last.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '-')]).Trim('.');
+        if (name.Length == 0) name = "repository";
+        var candidate = name;
+        for (var n = 2; Directory.Exists(Path.Combine(parent, candidate)) || File.Exists(Path.Combine(parent, candidate)); n++)
+            candidate = name + "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return candidate;
+    }
+
+    private async Task<string?> CheckOutMainAsync(TaskDelivery delivery, Func<string, string?> locate, IBundleSource? bundles, CancellationToken cancellationToken,
+        Func<ProcessLaunch, ProcessLaunch> wrap, Func<ProgressRequest, CancellationToken, Task>? ask, TimeSpan? historyWait)
+    {
         var mode = delivery.RunEnvironment.Checkout;
         if (mode == CheckoutMode.Empty)
         {
@@ -543,15 +608,17 @@ public sealed partial class RunWorkspace : IDisposable
     /// The working copy from this machine's mirror (the original issue), then brought up to date from the real remote with the run's
     /// credential: only what is new comes over the network. Null when ready, else why it couldn't be (then it is cloned).
     /// </summary>
-    private async Task<string?> CopyFromMirrorAsync(string git, RepoMirrors mirrors, string url, Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken cancellationToken)
+    private async Task<string?> CopyFromMirrorAsync(string git, RepoMirrors mirrors, string url, Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken cancellationToken,
+        string? target = null)
     {
+        target ??= WorkTree;
         // The runner copies its own mirror (no shared files, so the run can't change it); the run's git does the rest.
-        var error = await GitAsync(git, ["clone", "--quiet", "--no-hardlinks", "--no-checkout", mirrors.PathFor(url), WorkTree], launch => launch, cancellationToken).ConfigureAwait(false)
-                    ?? await GitAsync(git, ["-C", WorkTree, "remote", "set-url", "origin", url], wrap, cancellationToken).ConfigureAwait(false)
-                    ?? await GitAsync(git, ["-C", WorkTree, "fetch", "--quiet", "--prune", "--tags", "origin"], RemoteGit(wrap), cancellationToken).ConfigureAwait(false);
-        if (error is null && RepoMirrors.CurrentBranch(WorkTree) is { } branch)
+        var error = await GitAsync(git, ["clone", "--quiet", "--no-hardlinks", "--no-checkout", mirrors.PathFor(url), target], launch => launch, cancellationToken).ConfigureAwait(false)
+                    ?? await GitAsync(git, ["-C", target, "remote", "set-url", "origin", url], wrap, cancellationToken).ConfigureAwait(false)
+                    ?? await GitAsync(git, ["-C", target, "fetch", "--quiet", "--prune", "--tags", "origin"], RemoteGit(wrap), cancellationToken).ConfigureAwait(false);
+        if (error is null && RepoMirrors.CurrentBranch(target) is { } branch)
         {
-            error = await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", "-B", branch, "refs/remotes/origin/" + branch], wrap, cancellationToken).ConfigureAwait(false);
+            error = await GitAsync(git, ["-C", target, "checkout", "--quiet", "-B", branch, "refs/remotes/origin/" + branch], wrap, cancellationToken).ConfigureAwait(false);
         }
         return error;
     }
@@ -729,6 +796,17 @@ public sealed partial class RunWorkspace : IDisposable
     /// <summary>The clone URL a ref points at, or null.</summary>
     public static string? RepositoryUrl(Ref r)
     {
+        if (r.Kind == RefKinds.Repository)
+        {
+            // Its clone URL, else the address its name implies: owner/repo on GitHub, org/project/repo on Azure DevOps.
+            if (r.Url is { Length: > 0 } clone) return clone;
+            return r.Repo?.Split('/') switch
+            {
+                [var owner, var name] when owner.Length > 0 && name.Length > 0 => $"https://github.com/{owner}/{name}.git",
+                [var org, var project, var name] when org.Length > 0 && project.Length > 0 && name.Length > 0 => $"https://dev.azure.com/{org}/{project}/_git/{name}",
+                _ => null,
+            };
+        }
         if (r.Repo is { Length: > 0 } repo)
         {
             if (r.Kind.StartsWith("github.", StringComparison.Ordinal))

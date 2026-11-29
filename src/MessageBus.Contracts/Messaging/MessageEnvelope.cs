@@ -202,6 +202,12 @@ public static class RefKinds
     public const string Attachment = "attachment";
     /// <summary>An MCP resource URI.</summary>
     public const string McpResource = "mcp.resource";
+    /// <summary>
+    /// Another repository a task works in, beside its main one: <see cref="Ref.Repo"/> is <c>owner/repo</c> on GitHub or
+    /// <c>org/project/repo</c> on Azure DevOps, and <see cref="Ref.Url"/> its clone URL. Runners check each one out into a
+    /// folder beside the main checkout, named after the repository.
+    /// </summary>
+    public const string Repository = "repository";
 }
 
 /// <summary>An attached file, git bundle or patch. The message carries this, never a link; links are minted when a receiver takes the message.</summary>

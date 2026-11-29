@@ -13,8 +13,44 @@ internal static class RunnerGit
 
     internal static Ref? RepositoryRef(IEnumerable<Ref> references)
     {
-        var named = references.Where(r => RunWorkspace.RepositoryUrl(r) is not null).ToArray();
-        return named.FirstOrDefault(r => IsRemoteRepository(RunWorkspace.RepositoryUrl(r)!)) ?? named.FirstOrDefault();
+        // The main repository: the work's own refs first; a task that names only other repositories works in the first one.
+        var all = references.ToArray();
+        return Pick(all.Where(r => r.Kind != RefKinds.Repository)) ?? Pick(all.Where(r => r.Kind == RefKinds.Repository));
+
+        static Ref? Pick(IEnumerable<Ref> refs)
+        {
+            var named = refs.Where(r => RunWorkspace.RepositoryUrl(r) is not null).ToArray();
+            return named.FirstOrDefault(r => IsRemoteRepository(RunWorkspace.RepositoryUrl(r)!)) ?? named.FirstOrDefault();
+        }
+    }
+
+    /// <summary>At most this many other repositories are checked out beside the main one.</summary>
+    internal const int MaxOtherRepositories = 10;
+
+    /// <summary>
+    /// The task's other repositories (<see cref="RefKinds.Repository"/> refs with an HTTPS or SSH address), apart from the main
+    /// one and without repeats, in the order the task gives them.
+    /// </summary>
+    internal static IReadOnlyList<Ref> OtherRepositoryRefs(IEnumerable<Ref> references)
+    {
+        var all = references.ToArray();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (RepositoryRef(all) is { } main && SameRepositoryKey(RunWorkspace.RepositoryUrl(main)) is { } mainKey) seen.Add(mainKey);
+        return [.. all.Where(r => r.Kind == RefKinds.Repository
+                && SameRepositoryKey(RunWorkspace.RepositoryUrl(r)) is { } key && seen.Add(key))
+            .Take(MaxOtherRepositories)];
+    }
+
+    internal static IReadOnlyList<Uri> OtherRepositoryUris(IEnumerable<Ref> references) =>
+        [.. OtherRepositoryRefs(references).Select(r => RepositoryUri(RunWorkspace.RepositoryUrl(r))!)];
+
+    // host/path without .git, so https://github.com/a/b and https://GITHUB.com/a/b.git are one repository.
+    private static string? SameRepositoryKey(string? address)
+    {
+        if (RepositoryUri(address) is not { } uri) return null;
+        var path = Uri.UnescapeDataString(uri.AbsolutePath).Trim('/');
+        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) path = path[..^4];
+        return uri.Host + "/" + path;
     }
 
     internal static bool IsRemoteRepository(string address) => RepositoryUri(address) is not null;

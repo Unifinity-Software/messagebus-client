@@ -62,6 +62,25 @@ public static class TaskPrompt
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The prompt's section on the task's other repositories (each in its own folder beside the working folder), or null when
+    /// it has none.
+    /// </summary>
+    public static string? OtherRepositories(RunWorkspace workspace)
+    {
+        if (workspace.OtherRepositories.Count == 0) return null;
+        var sb = new StringBuilder("\n## Other repositories\n\n");
+        sb.Append("This task works across several repositories. The current folder holds the main one; each other one is checked out in its own folder beside it:\n\n");
+        foreach (var other in workspace.OtherRepositories)
+        {
+            var folder = "../" + Path.GetFileName(other.Folder);
+            sb.Append("- `").Append(other.Repository.ReplaceLineEndings(" ")).Append("`: ")
+                .Append(other.Error is null ? $"`{folder}`" : "not available (its checkout failed)").Append('\n');
+        }
+        sb.Append("\nCommit in each repository you change, on a branch of its own, and push it: only the main folder's code comes back with the task. List every branch and pull request in your settle refs.\n");
+        return sb.ToString();
+    }
+
     private static void AppendWorkflowStep(StringBuilder sb, StepContext step)
     {
         sb.Append("## Workflow step\n\n");

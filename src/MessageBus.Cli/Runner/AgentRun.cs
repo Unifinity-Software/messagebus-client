@@ -362,6 +362,11 @@ internal sealed class AgentRun
                 {
                     Note("Received the code from the sender");
                 }
+                if (failure is null && _action is null && TaskPrompt.OtherRepositories(workspace) is { } others)
+                {
+                    prompt += others;
+                    await File.WriteAllTextAsync(workspace.PromptFile, prompt).ConfigureAwait(false);
+                }
             }
 
             // Runner actions use this same preparation point and consume PreparedInputs.InputBranches.

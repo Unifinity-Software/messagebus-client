@@ -103,6 +103,8 @@ internal sealed partial class LocalTools
             features |= McpCatalogFeatures.Workflows;
         if (allowed.Any(name => McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Rules) && await RulesSupportedAsync(ct))
             features |= McpCatalogFeatures.Rules;
+        if (allowed.Any(name => McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Factories) && await FactoriesSupportedAsync(ct))
+            features |= McpCatalogFeatures.Factories;
         return McpToolCatalog.Tools(local: true, allowed, features);
     }
 

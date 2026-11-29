@@ -87,6 +87,8 @@ internal sealed class Script(CliHost host, ScriptSession session, bool json, str
     public async Task<int> FailAsync(McpError error)
     {
         await host.Error.WriteLineAsync($"mbus {command}: {error.Message}");
+        if (error.Factories is { Count: > 0 } factories)
+            await host.Error.WriteLineAsync($"Choose one with --factory: {string.Join(", ", factories.Select(f => f.Name))}.");
         if (json)
         {
             var element = JsonSerializer.SerializeToElement(error, MessageBus.Contracts.Json.MessageBusJson.Options.GetTypeInfo(typeof(McpError)));
