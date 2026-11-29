@@ -75,6 +75,13 @@ from the standalone feed.
 install once on this machine so it can update itself." Terminal runners, local manifest tools and Linux services
 can't use this handoff.
 
+Windows scheduled tasks installed with this release let mbus open `runner-errors.log` itself, with sharing enabled.
+If that file is locked, the runner still starts and writes its normal status to `runner.log`.
+Updating the executable does not re-register an existing scheduled task: run `mbus runner install` again once
+on Windows to replace the old shell-redirection loop. Task processes inherit only their own I/O pipes and join
+a per-run kill-on-close Windows job before they execute. At task completion, the runner stops and reports any
+leftover processes, including detached children whose parents already exited; this applies with isolation off too.
+
 The runner keeps taking work while legacy direct MCP sessions or other processes hold this install, reporting `waiting-for-sessions` and only the
 number of holders (its local log lists their process ids and names). Once clear, it drains its tasks, checks again,
 prepares the update and exits 75. It never kills sessions. Before each service start, `update/wrapper.sh` or

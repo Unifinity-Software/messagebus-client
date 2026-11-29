@@ -636,9 +636,13 @@ internal static class RunnerServiceCommand
                     for (var i = 0; i + 3 < line.Length; i++)
                     {
                         if (line[i] == '"') quoted = !quoted;
-                        if (!quoted && line.AsSpan(i).StartsWith(") & ")) { tokens = CmdTokens(line[(i + 4)..]); break; }
+                        if (!quoted && line.AsSpan(i).StartsWith(") & ")) { line = line[(i + 4)..]; break; }
                     }
                 }
+                if (line.StartsWith($"set \"{RunnerConsoleLog.Variable}=", StringComparison.Ordinal)
+                    && line.IndexOf("\" & ", StringComparison.Ordinal) is var logEnd && logEnd >= 0)
+                    line = line[(logEnd + 4)..];
+                tokens = CmdTokens(line);
             }
             var command = tokens.ToList();
             return command.Count > 0 ? command : null;

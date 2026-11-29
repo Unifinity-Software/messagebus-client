@@ -66,11 +66,21 @@ public interface IRunSandbox
 /// <summary>No sandbox: the agent runs as this user, in its worktree, with the CLI's own permission flags.</summary>
 public sealed class NoSandbox : IRunSandbox
 {
+    private readonly Sandbox.WindowsRunJobs _jobs;
+
+    /// <summary>Creates a sandbox with process cleanup and no file or network restrictions.</summary>
+    public NoSandbox() : this(TextWriter.Null) { }
+
+    internal NoSandbox(TextWriter log) => _jobs = new(log);
+
+    /// <inheritdoc />
+    public void Ended(RunWorkspace workspace) => _jobs.End(workspace.Root);
+
     /// <inheritdoc />
     public bool IsolationEnabled => false;
 
     /// <inheritdoc />
-    public ProcessLaunch Wrap(ProcessLaunch launch, RunWorkspace workspace, PermissionProfile profile) => launch;
+    public ProcessLaunch Wrap(ProcessLaunch launch, RunWorkspace workspace, PermissionProfile profile) => _jobs.Wrap(launch, workspace.Root);
 
     /// <inheritdoc />
     public Contracts.Machines.RunIsolationReport? Report { get; } = new()

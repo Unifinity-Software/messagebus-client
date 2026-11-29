@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
@@ -22,6 +23,8 @@ internal sealed class WindowsJob : IDisposable
 
     private readonly SafeFileHandle _job;
 
+    internal SafeFileHandle Handle => _job;
+
     private WindowsJob(SafeFileHandle job)
     {
         _job = job;
@@ -39,6 +42,7 @@ internal sealed class WindowsJob : IDisposable
         var limits = new JobObjectExtendedLimitInformation
         {
             // No crash dialog waiting for someone to click it: a crashing process just exits.
+            // Neither breakaway flag is allowed: detached descendants still belong to this task.
             BasicLimitInformation = new JobObjectBasicLimitInformation { LimitFlags = KillOnJobClose | DieOnUnhandledException },
         };
         if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, Marshal.SizeOf<JobObjectExtendedLimitInformation>()))
@@ -62,7 +66,64 @@ internal sealed class WindowsJob : IDisposable
     }
 
     /// <summary>Ends every process in the job.</summary>
-    public void Terminate() => TerminateJobObject(_job, 1);
+    public void Terminate()
+    {
+        if (!TerminateJobObject(_job, 1)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+    }
+
+    internal void StopLeftovers(TextWriter log)
+    {
+        var processes = new List<Process>();
+        try
+        {
+            var capacity = 32;
+            while (true)
+            {
+                var size = 8 + IntPtr.Size * capacity;
+                var buffer = Marshal.AllocHGlobal(size);
+                try
+                {
+                    if (!QueryInformationJobObject(_job, 3, buffer, size, out _))
+                    {
+                        var code = Marshal.GetLastPInvokeError();
+                        if (code == 234) { capacity = checked(capacity * 2); continue; }
+                        throw new Win32Exception(code);
+                    }
+                    var count = Marshal.ReadInt32(buffer, 4);
+                    for (var i = 0; i < count; i++)
+                    {
+                        Process? process = null;
+                        try
+                        {
+                            var pid = checked((int)Marshal.ReadIntPtr(buffer, 8 + IntPtr.Size * i));
+                            using var membership = OpenProcess(0x0400, false, pid); // PROCESS_QUERY_INFORMATION
+                            if (membership.IsInvalid || !IsProcessInJob(membership, _job, out var belongs) || !belongs) continue;
+                            process = Process.GetProcessById(pid);
+                            if (!process.HasExited)
+                            {
+                                processes.Add(process);
+                                process = null;
+                            }
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception) { }
+                        finally { process?.Dispose(); }
+                    }
+                    break;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            var names = processes.Select(p =>
+            {
+                try { return p.ProcessName; }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { return "unknown"; }
+            }).Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
+            Terminate();
+            foreach (var process in processes) process.WaitForExit();
+            if (processes.Count > 0)
+                log.WriteLine($"Stopped {processes.Count} leftover processes from the task: {string.Join(", ", names)}");
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
 
     /// <inheritdoc />
     public void Dispose() => _job.Dispose();
@@ -84,6 +145,14 @@ internal sealed class WindowsJob : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryInformationJobObject(SafeFileHandle job, int infoClass, IntPtr info, int length, out int returned);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, [MarshalAs(UnmanagedType.Bool)] out bool belongs);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct JobObjectBasicLimitInformation

@@ -14,6 +14,69 @@ namespace MessageBus.Cli.Tests.Runner;
 /// </summary>
 public sealed class RunnerServiceTests
 {
+    [Fact]
+    public void Runner_console_capture_shares_the_log_and_a_locked_log_does_not_block_startup()
+    {
+        using var machine = new TestMachine();
+        var path = Path.Combine(machine.Home, "runner-errors.log");
+        using (var writer = RunnerConsoleLog.Open(path))
+        {
+            Assert.NotNull(writer);
+            writer.WriteLine("startup error");
+            using var reader = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            Assert.True(reader.Length > 0);
+        }
+        Assert.Contains("startup error", File.ReadAllText(path));
+        using var held = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.Null(RunnerConsoleLog.Open(path));
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 75)]
+    [InlineData(true, 0)]
+    [InlineData(true, 75)]
+    public async Task Windows_loop_starts_once_per_attempt_even_when_its_errors_log_is_locked(bool locked, int runnerCode)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows cmd restart loop.");
+        using var machine = new TestMachine();
+        var marker = Path.Combine(machine.Home, "started.txt");
+        var manager = new ServiceManager(ServicePlatform.Windows, "dev", 0, (_, _) => throw new Exception("Plan only"));
+        var plan = RunnerServiceDefinitions.Plan(manager,
+            [WindowsTaskProcessTests.FixturePath, "--service-attempt", marker, runnerCode.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+            [], machine.Home, machine.MbusFolder, new Dictionary<string, string>());
+        var log = Path.Combine(machine.MbusFolder, "logs", "runner-errors.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+        using var held = locked ? File.Open(log, FileMode.Create, FileAccess.ReadWrite, FileShare.None) : null;
+        var root = XDocument.Parse(plan.Definition).Root!;
+        var args = root.Descendants().Single(e => e.Name.LocalName == "Arguments").Value;
+        args = args[args.IndexOf(" /d /s /c ", StringComparison.Ordinal)..];
+        // End the test after the first failed attempt instead of waiting on the loop's ping delay.
+        var ping = $"\"{Environment.SystemDirectory}\\ping.exe\" -n {RunnerServiceDefinitions.WindowsRestartDelaySeconds + 1} 127.0.0.1 >nul";
+        Assert.Contains(ping, args);
+        args = args.Replace(ping, "exit 42", StringComparison.Ordinal);
+        using var loop = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+        {
+            Arguments = args, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+        })!;
+        var output = loop.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        var error = loop.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            await loop.WaitForExitAsync(TestContext.Current.CancellationToken);
+            await Task.WhenAll(output, error);
+            Assert.Equal(runnerCode == 0 ? 0 : 42, loop.ExitCode);
+            Assert.Single(File.ReadAllLines(marker));
+            Assert.Equal(WindowsTaskProcessTests.FixturePath, RunnerServiceCommand.RegisteredCommand(ServicePlatform.Windows, plan.Definition)![0]);
+        }
+        finally
+        {
+            if (!loop.HasExited) loop.Kill(entireProcessTree: true);
+        }
+    }
+
     [Theory]
     [InlineData("%")]
     [InlineData("!")]
@@ -193,12 +256,13 @@ public sealed class RunnerServiceTests
         var arguments = task.Element(t + "Actions")!.Element(t + "Exec")!.Element(t + "Arguments")!.Value;
         // the original issue: the runner keeps (and rotates) its own log; the redirect only catches a crash.
         var logs = Path.Combine(machine.MbusFolder, "logs");
-        var runner = $"\"{machine.MbusCommand.Command}\" runner --log-file \"{Path.Combine(logs, "runner.log")}\" >> \"{Path.Combine(logs, "runner-errors.log")}\" 2>&1";
+        var runner = $"\"{machine.MbusCommand.Command}\" runner --log-file \"{Path.Combine(logs, "runner.log")}\"";
         Assert.Contains(runner, arguments);
         Assert.StartsWith("--headless ", arguments);
         // the original issue: the task itself starts the runner again after any exit but a clean stop (an update's 75, a crash); the
         // trigger's repeat alone doesn't run for a task started outside a sign-in.
         Assert.Contains($"{runner} && exit 0 & ", arguments);
+        Assert.Contains($"set \"{RunnerConsoleLog.Variable}={Path.Combine(logs, "runner-errors.log")}\" & ", arguments);
         Assert.Contains("wrapper.cmd", arguments);
 
         // the original issue: nothing was registered to stop first; then it is registered.

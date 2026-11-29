@@ -209,13 +209,15 @@ public static class RunnerServiceDefinitions
         // when the connection gave up, a crash) waits a few seconds (ping, which needs no console input) and runs it again.
         // Ending the task (schtasks /End, mbus runner uninstall) ends the loop with it. Every path is quoted: a bare
         // parenthesis would end the loop's block.
-        var runner = string.Join(' ', command.Select(QuoteAlways)) + $" >> {QuoteAlways(console)} 2>&1";
+        var runner = string.Join(' ', command.Select(QuoteAlways));
+        // mbus opens this file itself. A failed cmd redirect would skip the command entirely.
+        var start = $"set \"{RunnerConsoleLog.Variable}={console}\" & {runner} && exit 0";
         var hook = Path.Combine(configDirectory, "update", "wrapper.cmd");
         string? updateUnavailable = null;
         try { Update.DotnetToolUpdater.ValidatePaths(true, hook); }
         catch (IOException ex) { updateUnavailable = ex.Message; }
         var step = updateUnavailable is null ? $"(if exist {QuoteAlways(hook)} call {QuoteAlways(hook)}) & " : "";
-        var line = $"for /l %i in () do ({step}{runner} && exit 0 & {QuoteAlways(system + @"\ping.exe")} -n {WindowsRestartDelaySeconds + 1} 127.0.0.1 >nul)";
+        var line = $"for /l %i in () do ({step}{start} & {QuoteAlways(system + @"\ping.exe")} -n {WindowsRestartDelaySeconds + 1} 127.0.0.1 >nul)";
         var arguments = $"--headless {Quote(system + @"\cmd.exe")} /d /s /c \"{line}\"";
         var task = new XDocument(new XDeclaration("1.0", "UTF-16", null),
             new XElement(TaskXml + "Task", new XAttribute("version", "1.2"),
