@@ -72,6 +72,15 @@ internal static class RunnerGit
         return null;
     }
 
+    internal static async Task<string?> ResolveCommitAsync(string checkout, string reference, CancellationToken ct)
+    {
+        var output = new StringBuilder();
+        return await RunAsync(checkout, ["rev-parse", "--verify", "--end-of-options", reference + "^{commit}"], "", ct,
+            output: output).ConfigureAwait(false)
+            ? output.ToString().Trim()
+            : null;
+    }
+
     internal static async Task<bool> PushBranchAsync(string checkout, string runDirectory, string reference,
         Uri repository, string destination, RepoCredential credential, CancellationToken ct)
     {
