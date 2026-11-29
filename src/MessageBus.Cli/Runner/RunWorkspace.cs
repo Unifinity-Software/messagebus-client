@@ -108,9 +108,9 @@ public sealed partial class RunWorkspace : IDisposable
         var error = await GitAsync(git, ["-C", WorkTree, "check-ref-format", "refs/heads/" + branch], wrap, ct).ConfigureAwait(false)
             ?? await ApplyBundleAsync(git, file, repository, branch, reference, wrap, ct, stepInput: header).ConfigureAwait(false)
             ?? await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", "-B", branch, reference], wrap, ct).ConfigureAwait(false);
-        // Carry the imported commits forward, using only history the input bundle could omit.
+        // Carry the imported commits forward even when the checkout came from a bundle without a repository ref.
         // For zero or multiple prerequisites, include the whole history.
-        if (error is null && repoRef is not null)
+        if (error is null)
             StepInputReturnBase = header.Prerequisites is [var prerequisite] ? prerequisite : "";
         return error is null || repositoryError is null ? error : repositoryError + " " + error;
     }

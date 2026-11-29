@@ -21,6 +21,80 @@ public sealed class StepInputsTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Agent_return_carries_the_input_branch_into_a_fresh_clone(bool repositoryRef)
+    {
+        Assert.SkipWhen(CommandLocator.Find("git", Environment.GetEnvironmentVariable, []) is null, "git isn't installed.");
+        await WindowsRunCapabilities.RequireGitShellAsync();
+        using var inputs = new InputServer();
+        var sandbox = new RecordingSandbox();
+        RunnerHarness? runnerForReturn = null;
+        string? returned = null;
+        string? secondHead = null;
+        await using var runner = new RunnerHarness(bundles: inputs.Source, sandbox: _ => sandbox, extensions: e => e with
+        {
+            ReturnCommits = async (run, delivery, branch, baseCommit, ct) =>
+            {
+                secondHead = await Git.CommitIdAsync(run.WorkTree, "HEAD", ct);
+                returned = await RunCodeReturnTests.AssertReturnAsync(runnerForReturn!, run, delivery, branch, baseCommit);
+                return returned is not null;
+            },
+        });
+        runnerForReturn = runner;
+        var producer = Directory.CreateDirectory(Path.Combine(runner.Scratch, "producer")).FullName;
+        await Git.RunAsync(producer, ["init", "--quiet", "--initial-branch=main"], Ct);
+        string[] commit = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m"];
+        await Git.RunAsync(producer, [.. commit, "Published base"], Ct);
+        var published = await Git.CommitIdAsync(producer, "HEAD", Ct);
+        var remote = Path.Combine(runner.Scratch, "origin.git");
+        await Git.RunAsync(producer, ["clone", "--quiet", "--bare", producer, remote], Ct);
+        const string url = "https://git.example.test/team/source.git";
+        sandbox.Checkout = launch => TestRepositoryRemote.Map(launch, url, remote);
+
+        AttachmentRef? checkout = null;
+        if (!repositoryRef)
+        {
+            var seed = await GitBundles.CreateAsync(producer, Path.Combine(runner.Scratch, "checkout.bundle"), ct: Ct);
+            checkout = await inputs.AttachmentAsync("att_checkout", "checkout.bundle", await File.ReadAllBytesAsync(seed.Path, Ct),
+                AttachmentFormat.GitBundle, seed.Branch);
+        }
+
+        await Git.RunAsync(producer, ["switch", "--quiet", "-c", "feature/example"], Ct);
+        await Git.RunAsync(producer, [.. commit, "Step A"], Ct);
+        var first = await GitBundles.CreateAsync(producer, Path.Combine(runner.Scratch, "code.bundle"), baseCommit: published, ct: Ct);
+        var input = await inputs.AttachmentAsync("att_code", "code.bundle", await File.ReadAllBytesAsync(first.Path, Ct),
+            AttachmentFormat.GitBundle, first.Branch);
+        var task = runner.Task("dlv_code", environment: new RunEnvironment { Checkout = CheckoutMode.Bundle },
+            attachments: checkout is null ? [] : [checkout], directives: d => d["commit"] = "Step B");
+        var delivery = task with
+        {
+            Envelope = task.Envelope with { Refs = repositoryRef ? [new Ref { Kind = "git.repository", Url = url }] : [] },
+            Links = checkout is null ? [] : [new DownloadLink
+            {
+                Id = checkout.Id, Url = FakeServer.Url + "/blobs/" + checkout.Id, ExpiresAt = DateTimeOffset.MaxValue,
+            }],
+            StepContext = Context(new Input("code", "branch")),
+        };
+        inputs.Reply(delivery, "code", "Step A", "Step A completed.", [input]);
+
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var settle = await runner.Service.SettledAsync(delivery.DeliveryId);
+        await runner.Engine.StopAsync();
+
+        Assert.True(settle.Result.Status == SettleStatus.Succeeded, settle.Result.Error);
+        Assert.NotNull(returned);
+        var receiver = Path.Combine(runner.Scratch, "receiver");
+        await Git.RunAsync(producer, ["clone", "--quiet", "--no-local", remote, receiver], Ct);
+        await GitBundles.FetchAsync(returned, receiver, first.Branch, "returned", Ct);
+        Assert.Equal(published, Assert.Single(GitBundles.ReadHeader(returned).Prerequisites));
+        Assert.NotEqual(first.HeadCommit, secondHead);
+        Assert.Equal(secondHead, await Git.CommitIdAsync(receiver, "returned", Ct));
+        Assert.Equal(first.HeadCommit, await Git.CommitIdAsync(receiver, "returned^", Ct));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Full_bundles_from_shallow_steps_apply_without_a_repository_connection(bool multiple)
