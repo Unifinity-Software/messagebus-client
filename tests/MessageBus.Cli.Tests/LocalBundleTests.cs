@@ -248,7 +248,7 @@ public sealed class LocalBundleTests
                 node => (string?)node?["params"]?["name"] == McpToolNames.Settle);
             var sent = MessageBusJson.Deserialize<SettleInput>(request!["params"]!["arguments"]!.ToJsonString())!;
             var attachment = Assert.Single(sent.Attachments);
-            var expectThin = hasCredential || publicRepository || (ownerGit && credentialServiceFailed);
+            var expectThin = publicRepository || (ownerGit && (hasCredential || credentialServiceFailed));
             Assert.Equal(expectThin ? baseCommit : null, attachment.BaseCommit);
             using var keys = new KeyRing();
             keys.Add(attachment.Encryption!.KeyId, KeyPair.FromPem(pair.ExportPem()));
@@ -260,13 +260,16 @@ public sealed class LocalBundleTests
                     file, attachment.Encryption, keys, Ct);
             var prerequisites = GitBundles.ReadHeader(bundle).Prerequisites;
             if (expectThin)
-            {
                 Assert.Contains(baseCommit, prerequisites);
+            else
+                Assert.Empty(prerequisites);
+
+            if (producer.FullBundleFriction is null)
+            {
                 Assert.Empty(body.Friction);
                 Assert.Empty(recorded.Result.FrictionKinds);
                 return;
             }
-            Assert.Empty(prerequisites);
             Assert.Equal(credentialServiceFailed
                 ? "Repository checkout failed: code was passed as a full bundle"
                 : "No repository connection for git.example.test/team/private: code was passed as a full bundle",
@@ -308,6 +311,98 @@ public sealed class LocalBundleTests
         finally { isolation.Ended(producer); }
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(null, true)]
+    public async Task Workflow_settle_bundle_imports_both_steps_into_a_fresh_clone(bool? explicitBase, bool bundleCheckout)
+    {
+        var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
+        Assert.SkipWhen(git is null, "git isn't installed.");
+        using var machine = new TestMachine();
+        using var pair = KeyPair.GenerateP256();
+        using var http = ConfigureServer(machine, pair);
+        await using var harness = new RunnerHarness();
+        using var run = RunWorkspace.Create(harness.WorkRoot, "dlv_code", 1);
+        var remote = await InitAsync(machine);
+        var published = await CommitAsync(remote, "Published");
+        const string remoteUrl = "https://git.example.test/team/source.git";
+        var task = harness.Task("dlv_code", environment: new RunEnvironment { Checkout = bundleCheckout ? CheckoutMode.Bundle : CheckoutMode.Clone });
+        var earlier = new AttachmentRef
+        {
+            Id = "att_earlier", Name = "feature.bundle", Format = AttachmentFormat.GitBundle, Branch = "feature",
+            SizeBytes = 1, Sha256 = new string('0', 64),
+        };
+        var delivery = task with
+        {
+            Envelope = task.Envelope with
+            {
+                Refs = [new Ref { Kind = "git.repo", Url = remoteUrl }],
+                Attachments = [earlier],
+            },
+            StepContext = new StepContext
+            {
+                JobId = "job_test", StepId = "test", StepName = "Test", Round = 1, AllowedOutcomes = ["done"], Inputs = [],
+            },
+        };
+        var first = Path.Combine(machine.Home, "first-step");
+        await Git.RunAsync(remote, ["clone", "--quiet", "--no-local", "--", remote, first], Ct);
+        await Git.RunAsync(first, ["switch", "--quiet", "-c", "feature"], Ct);
+        var firstHead = await CommitAsync(first, "First step");
+        var inputBundle = Path.Combine(machine.Home, "first-step.bundle");
+        await GitBundles.CreateAsync(first, inputBundle, "feature", ct: Ct);
+
+        var source = new WorkflowBundleSource(new ReceivedMessage { Envelope = delivery.Envelope }, inputBundle, checkout: true);
+        Assert.Null(await run.CheckOutAsync(delivery, _ => git, source, Ct, launch => TestRepositoryRemote.Map(launch, remoteUrl, remote)));
+        if (!bundleCheckout)
+        {
+            Assert.Null(await run.ImportStepBranchAsync(git!, delivery, inputBundle, GitBundles.ReadHeader(inputBundle), "feature", launch => launch, Ct));
+            // Also model the tracking ref used by older settle tools.
+            await Git.RunAsync(run.WorkTree, ["update-ref", "refs/remotes/origin/feature", firstHead], Ct);
+        }
+        Assert.Equal(firstHead, await Git.CommitIdAsync(run.WorkTree, "HEAD", Ct));
+        var secondHead = await CommitAsync(run.WorkTree, "Second step");
+
+        await using var tools = new LocalTools(ToolOptions(machine, http) with
+        {
+            Delivery = delivery, SettleFile = run.SettleFile, Scope = RunToolScope.For(delivery, run.Root),
+            WorkingDirectory = run.WorkTree,
+        });
+        var input = new SettleInput
+        {
+            ThreadId = delivery.Envelope.ThreadId, DeliveryId = delivery.DeliveryId,
+            Reply = new MessageBody { Summary = "Code ready" },
+            Result = new SettleResult { Status = SettleStatus.Succeeded },
+            Attach = [new AttachSpec
+            {
+                Format = AttachmentFormat.GitBundle, Branch = "feature", ExpectedHead = secondHead,
+                Base = explicitBase switch { true => firstHead, false => "", null => null },
+            }],
+        };
+        using var json = JsonDocument.Parse(MessageBusJson.Serialize(input));
+        var arguments = json.RootElement.EnumerateObject().ToDictionary(property => property.Name, property => property.Value.Clone());
+        arguments["outcome"] = JsonSerializer.SerializeToElement("done");
+        var call = await tools.CallAsync("codex", McpToolNames.Settle, arguments, Ct);
+        Assert.False(call.IsError ?? false, call.StructuredContent.ToString());
+
+        var request = Assert.Single(machine.Server.Requests.Select(r => r.Uri.AbsolutePath == "/mcp" ? JsonNode.Parse(r.BodyText) : null),
+            node => (string?)node?["params"]?["name"] == McpToolNames.Settle);
+        var sent = MessageBusJson.Deserialize<SettleInput>(request!["params"]!["arguments"]!.ToJsonString())!;
+        var attachment = Assert.Single(sent.Attachments);
+        using var keys = new KeyRing().Add(attachment.Encryption!.KeyId, KeyPair.FromPem(pair.ExportPem()));
+        var bundle = Path.Combine(machine.Home, "returned.bundle");
+        await using (var file = File.Create(bundle))
+            await MessageCrypto.OpenAsync(new MemoryStream(machine.Server.Single(HttpMethod.Put, $"/blobs/{attachment.Id}").Body),
+                file, attachment.Encryption, keys, Ct);
+        Assert.Equal(bundleCheckout || explicitBase == false ? [] : new[] { published }, GitBundles.ReadHeader(bundle).Prerequisites);
+
+        var fresh = Path.Combine(machine.Home, "fresh");
+        await Git.RunAsync(remote, ["clone", "--quiet", "--no-local", "--", remote, fresh], Ct);
+        Assert.Equal(secondHead, await GitBundles.FetchAsync(bundle, fresh, "feature", ct: Ct));
+        Assert.Equal(firstHead, await Git.CommitIdAsync(fresh, secondHead + "^", Ct));
+    }
+
     private sealed class RepositorySandbox(IRunSandbox inner, string git, string remote, string local) : IRunSandbox
     {
         public Task PrepareAsync(RunWorkspace workspace, TaskDelivery delivery, PermissionProfile profile, CancellationToken cancellationToken) =>
@@ -322,7 +417,7 @@ public sealed class LocalBundleTests
         public Task EndedAsync(RunWorkspace workspace) => inner.EndedAsync(workspace);
     }
 
-    private sealed class WorkflowBundleSource(ReceivedMessage result, string bundle) : IBundleSource
+    private sealed class WorkflowBundleSource(ReceivedMessage result, string bundle, bool checkout = false) : IBundleSource
     {
         public Task<ReceivedMessage?> ReadStepResultAsync(TaskDelivery delivery, StepInput input, CancellationToken cancellationToken) =>
             Task.FromResult<ReceivedMessage?>(result);
@@ -331,7 +426,7 @@ public sealed class LocalBundleTests
             Task.FromResult<string?>(bundle);
 
         public Task<string?> FetchAsync(TaskDelivery delivery, AttachmentRef attachment, string runDirectory, CancellationToken cancellationToken) =>
-            Task.FromResult<string?>(null);
+            Task.FromResult(checkout ? bundle : null);
     }
 
     [Theory]

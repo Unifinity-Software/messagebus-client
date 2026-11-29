@@ -3,6 +3,7 @@ using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Mcp;
 using MessageBus.Contracts.Roles;
 using MessageBus.Contracts.Runner;
+using MessageBus.Mcp;
 
 namespace MessageBus.Cli.Runner;
 
@@ -116,8 +117,7 @@ public sealed partial class RunWorkspace : IDisposable
         if (git is null || delivery.StepContext is null || !Directory.Exists(Path.Combine(WorkTree, ".git"))
             || RunnerGit.RepositoryRef(delivery.Envelope.Refs) is not { } repoRef) return;
 
-        // Capture before agent code runs. A checkout from a bundle can also have an origin,
-        // but only tracking refs from the task repository are useful to a fresh clone.
+        // Called on a repository checkout before importing any task or step bundle.
         var (origin, originError) = await RunGitAsync(git,
             ["-C", WorkTree, "config", "--local", "--get", "remote.origin.url"], wrap, ct).ConfigureAwait(false);
         if (originError is not null || origin.Trim() != RepositoryUrl(repoRef)) return;
@@ -126,8 +126,19 @@ public sealed partial class RunWorkspace : IDisposable
             ["-C", WorkTree, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"],
             wrap, ct).ConfigureAwait(false);
         if (refsError is null)
+        {
             WorkflowReturnExclusions = [.. refs.Split('\n', StringSplitOptions.TrimEntries)
                 .Where(id => (id.Length is 40 or 64) && id.All(char.IsAsciiHexDigit)).Distinct(StringComparer.Ordinal)];
+            if (WorkflowReturnExclusions.Count > 0)
+                await File.WriteAllLinesAsync(Path.Combine(Root, LocalTools.WorkflowExclusionsFile), WorkflowReturnExclusions, ct).ConfigureAwait(false);
+        }
+    }
+
+    private void ClearWorkflowReturnExclusions()
+    {
+        if (WorkflowReturnExclusions.Count == 0) return;
+        WorkflowReturnExclusions = [];
+        File.Delete(Path.Combine(Root, LocalTools.WorkflowExclusionsFile));
     }
 
     private async Task<string?> ApplyBundleAsync(string git, string file, string repository, string branch, string destination,
@@ -514,6 +525,7 @@ public sealed partial class RunWorkspace : IDisposable
     private async Task<string?> CheckOutRepositoryAsync(string git, TaskDelivery delivery, Ref repoRef,
         Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken cancellationToken)
     {
+        ClearWorkflowReturnExclusions();
         var url = RepositoryUrl(repoRef)!;
         if (!RunnerGit.IsRemoteRepository(url))
         {
@@ -552,6 +564,7 @@ public sealed partial class RunWorkspace : IDisposable
         }
         if (error is null)
         {
+            await CaptureWorkflowReturnExclusionsAsync(git, delivery, wrap, cancellationToken).ConfigureAwait(false);
             // the original issue: before the agent starts, the mirror takes in what this run fetched, for the next run.
             await mirrors.UpdateFromAsync(git, url, WorkTree, cancellationToken).ConfigureAwait(false);
         }
@@ -613,6 +626,7 @@ public sealed partial class RunWorkspace : IDisposable
                     ?? await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", "-B", branch, reference], wrap, cancellationToken).ConfigureAwait(false);
                 if (repositoryError is null) return null;
                 if (RepositoryRefused) return repositoryError;
+                ClearWorkflowReturnExclusions();
                 TryDelete(WorkTree);
             }
 

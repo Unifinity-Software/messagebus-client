@@ -125,6 +125,8 @@ internal static class RunToolsServer
                 start.Environment[name] = value;
             }
         }
+        if (isGit && request.Delivery.StepContext is not null)
+            start.Environment["GIT_NO_REPLACE_OBJECTS"] = "1";
         CodexAuthentication.RemoveKeys(start.Environment);
     }
 }

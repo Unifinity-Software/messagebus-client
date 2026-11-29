@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using MessageBus.Attachments.Client;
 using MessageBus.Cli.Commands;
@@ -28,12 +29,14 @@ internal static class RunCodeReturn
         {
             using var keys = new MachineKeys(http, workspace, context.Settings.Stored.MachineId,
                 context.Store.Directory, context.Host.Error, context.Host.Time, context.Store.LoadKeyPem);
-            return await ReturnAsync(http, Links, workspace, run, delivery, branch, @base, ct, keys.RecipientAsync).ConfigureAwait(false);
+            return await ReturnAsync(http, Links, workspace, run, delivery, branch, @base, ct, keys.RecipientAsync,
+                (open, token) => keys.WithRingAsync(open, token)).ConfigureAwait(false);
         };
     }
 
     internal static async Task<bool> ReturnAsync(HttpClient http, HttpClient links, string workspace, RunWorkspace run,
-        TaskDelivery delivery, string branch, string? baseCommit, CancellationToken ct, Func<MessageTarget?, CancellationToken, Task<PublicKeyInfo>> recipient)
+        TaskDelivery delivery, string branch, string? baseCommit, CancellationToken ct, Func<MessageTarget?, CancellationToken, Task<PublicKeyInfo>> recipient,
+        Func<Func<IKeyRing, Task<bool>>, CancellationToken, Task<bool>>? withKeys = null)
     {
         if (!(run.LocalRepositoryAfterExit ?? RunCommits.IsLocalRepository(run))) throw new InvalidOperationException("The run's repository links to files outside its own checkout; keeping it for recovery.");
         using var gitSettings = Git.PrepareWith(start =>
@@ -46,9 +49,10 @@ internal static class RunCodeReturn
                 start.Environment.Clear();
                 start.Environment["PATH"] = "/usr/bin:/bin";
                 start.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
-                start.Environment["GIT_NO_REPLACE_OBJECTS"] = "1";
             }
             foreach (var entry in RunCommits.GitEnvironment(run)) start.Environment[entry.Key] = entry.Value;
+            if (delivery.StepContext is not null || run.VerifiedReturnRevision is not null)
+                start.Environment["GIT_NO_REPLACE_OBJECTS"] = "1";
             MessageBus.Cli.Agents.CodexAuthentication.RemoveKeys(start.Environment);
             if (!RunCommits.IsLocalRepository(run) || !RunCommits.HasSafeConfigAsync(start.FileName, run).GetAwaiter().GetResult())
                 throw new InvalidOperationException("The run repository is unsafe; keeping it for recovery.");
@@ -56,6 +60,9 @@ internal static class RunCodeReturn
         });
         var task = delivery.Envelope;
         var head = await Git.CommitIdAsync(run.WorkTree, "refs/heads/" + branch, ct).ConfigureAwait(false);
+        var temp = Directory.CreateDirectory(Path.Combine(run.Root, "tmp")).FullName;
+        var attachments = new AttachmentClient(http, links, workspace, temp);
+        var exclusions = run.FullBundleFriction is null && delivery.StepContext is not null ? run.WorkflowReturnExclusions : null;
         if (run.VerifiedReturnRevision is { } expected)
         {
             if (head != expected) return false;
@@ -66,21 +73,34 @@ internal static class RunCodeReturn
             using var response = await http.GetAsync($"api/w/{Uri.EscapeDataString(workspace)}/threads/{Uri.EscapeDataString(task.ThreadId)}/messages", ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            var messages = document.RootElement.EnumerateArray().Select(e => e.Deserialize<MessageEnvelope>(MessageBusJson.Options)).OfType<MessageEnvelope>();
-            // Agents can return bundles without commit refs (as the local settle tool does).
-            foreach (var attachment in messages.Where(m => m.Type == task.Type + ".reply" && m.ParentId == task.Id
-                && m.Sender.AgentId == delivery.AgentId).SelectMany(m => m.Attachments)
-                .Where(a => a.Format == AttachmentFormat.GitBundle))
+            var replies = document.RootElement.EnumerateArray()
+                .Select(e => e.Deserialize<MessageEnvelope>(MessageBusJson.Options)).OfType<MessageEnvelope>()
+                .Where(m => m.Type == task.Type + ".reply" && m.ParentId == task.Id);
+            if (delivery.StepContext is not null)
             {
-                if (attachment.Branch == branch) return true;
-                if (attachment.Branch is not { Length: > 0 } returnedBranch) continue;
-                try
+                // Match how downstream steps choose the latest reply and its first bundle.
+                var attachment = replies.OrderBy(m => m.Time).ThenBy(m => m.Id, StringComparer.Ordinal).LastOrDefault()?
+                    .Attachments.FirstOrDefault(a => a.Format == AttachmentFormat.GitBundle);
+                if (attachment is not null && withKeys is not null
+                    && await IsUsableWorkflowBundleAsync(attachments, attachment, temp, run.WorkTree, head, exclusions ?? [], withKeys, ct).ConfigureAwait(false))
+                    return true;
+            }
+            else
+            {
+                // Agents can return bundles without commit refs (as the local settle tool does).
+                foreach (var attachment in replies.Where(m => m.Sender.AgentId == delivery.AgentId)
+                    .SelectMany(m => m.Attachments).Where(a => a.Format == AttachmentFormat.GitBundle))
                 {
-                    if (await Git.CommitIdAsync(run.WorkTree, "refs/heads/" + returnedBranch, ct).ConfigureAwait(false) == head) return true;
-                }
-                catch (GitException)
-                {
-                    // A reply may name a branch that is absent from this checkout.
+                    if (attachment.Branch == branch) return true;
+                    if (attachment.Branch is not { Length: > 0 } returnedBranch) continue;
+                    try
+                    {
+                        if (await Git.CommitIdAsync(run.WorkTree, "refs/heads/" + returnedBranch, ct).ConfigureAwait(false) == head) return true;
+                    }
+                    catch (GitException)
+                    {
+                        // A reply may name a branch that is absent from this checkout.
+                    }
                 }
             }
         }
@@ -90,9 +110,7 @@ internal static class RunCodeReturn
         // Use the local settle path, including rotation, trust, and grants to current holders.
         // A person with no ReplyTo reads the workspace key, just as in LocalTools.SettleAsync.
         var key = await recipient(task.ReplyTo as RoleTarget, ct).ConfigureAwait(false);
-        var attachments = new AttachmentClient(http, links, workspace, Directory.CreateDirectory(Path.Combine(run.Root, "tmp")).FullName);
         var returnBase = run.FullBundleFriction is null && delivery.StepContext is null ? baseCommit : null;
-        var exclusions = run.FullBundleFriction is null && delivery.StepContext is not null ? run.WorkflowReturnExclusions : null;
         var (attachmentRef, bundle) = await attachments.SendGitBundleAsync(run.WorkTree, target, key, branch, returnBase,
             task.ThreadId, expectedHead: null, usePublishedBaseFallback: false, exclusions, ct).ConfigureAwait(false);
         if (run.VerifiedReturnRevision is { } verified && bundle.HeadCommit != verified) return false;
@@ -133,5 +151,38 @@ internal static class RunCodeReturn
         }, ct).ConfigureAwait(false);
         McpToolCatalog.ReadResult<SettleOutput>(result);
         return true;
+    }
+
+    private static async Task<bool> IsUsableWorkflowBundleAsync(AttachmentClient client, AttachmentRef attachment,
+        string temp, string repository, string head, IReadOnlyList<string> exclusions,
+        Func<Func<IKeyRing, Task<bool>>, CancellationToken, Task<bool>> withKeys, CancellationToken ct)
+    {
+        var file = Path.Combine(temp, Guid.NewGuid().ToString("N") + ".bundle");
+        try
+        {
+            var link = await client.DownloadLinkAsync(attachment.Id, ct).ConfigureAwait(false);
+            return await withKeys(async keys =>
+            {
+                await client.DownloadToFileAsync(attachment, link, file, keys, ct).ConfigureAwait(false);
+                var header = GitBundles.ReadHeader(file);
+                if (attachment.Branch is not { Length: > 0 } branch
+                    || !header.Refs.TryGetValue("refs/heads/" + branch, out var advertised) || advertised != head)
+                    return false;
+
+                return header.Prerequisites.Count == 0 || exclusions.Count > 0 &&
+                    string.IsNullOrWhiteSpace(await Git.RunAsync(repository,
+                        ["rev-list", "--max-count=1", .. header.Prerequisites, "--not", .. exclusions], ct).ConfigureAwait(false));
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is AttachmentTransferException or HttpRequestException or IOException or UnauthorizedAccessException
+            or CryptographicException or MissingKeyException or McpToolException or GitException or JsonException)
+        {
+            // If the sender can't open its reply or verify its prerequisite commits, return a fresh bundle.
+            return false;
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 }
