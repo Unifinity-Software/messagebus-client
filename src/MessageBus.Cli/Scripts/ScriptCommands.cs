@@ -302,6 +302,8 @@ internal static class ScriptCommands
             return await script.ReportAsync(await script.Session.CallAsync(McpToolNames.EnsureProject, args, ct), value =>
             {
                 if (Script.Child(value, "project") is { } project) WriteProject(script, project, Script.Child(value, "factory"));
+                if (Script.Child(value, "factoryChoices") is { ValueKind: JsonValueKind.Array } choices && choices.GetArrayLength() > 0)
+                    script.Line($"No factory was named, so the default one was used. Others: {string.Join(", ", choices.EnumerateArray().Select(c => c.GetString()))}. Use --factory to pick one.");
                 if (claims.Length > 0 && Script.Text(value, "coordinatorInboxId") is { } id)
                     script.Line($"Claims acquired. To resume, repeat the claims with --coordinator-inbox {id}.");
             });

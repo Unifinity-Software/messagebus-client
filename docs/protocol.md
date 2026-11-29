@@ -567,7 +567,8 @@ must keep working against a newer service, and the reverse.
 A workspace can hold several factories, each with its own repositories, workflows and rules. `find_project`,
 `ensure_project` (and `find_job`, `ensure_job`) take an optional `factory`: a factory name or id the person gave.
 Services without factories ignore it. Services with factories return the factory a call resolved to as
-`factory {id, name}` in the result. When a service can't tell which factory a request is for, the call fails with
+`factory {id, name, how?}` in the result; an `ensure_project` that nothing pointed at a factory lands in the
+default factory and adds `factoryChoices` (the other factories' names). `directory` also takes `factory`. When a service can't tell which factory a request is for, the call fails with
 `invalid-input`, `field: "factory"` and `factories: [{id, name}]`; the agent asks the person and calls again with
 their choice.
 

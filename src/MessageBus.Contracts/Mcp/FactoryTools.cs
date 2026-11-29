@@ -66,4 +66,7 @@ public sealed record FactoryRef
 
     /// <summary>Factory name.</summary>
     public required string Name { get; init; }
+
+    /// <summary>How the service picked it (for example named, work item, repository, only or default), on a resolved factory.</summary>
+    public string? How { get; init; }
 }

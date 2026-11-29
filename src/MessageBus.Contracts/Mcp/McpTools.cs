@@ -750,6 +750,12 @@ public sealed record EnsureProjectResult
 
     /// <summary>The factory the project belongs to, from services with factories.</summary>
     public FactoryRef? Factory { get; init; }
+
+    /// <summary>
+    /// When nothing picked a factory and the service put the project in the default one: the names of the other
+    /// factories the person could have meant. Tell the person which factory was used.
+    /// </summary>
+    public IReadOnlyList<string>? FactoryChoices { get; init; }
 }
 
 /// <summary>Input of <c>complete_project</c>.</summary>
@@ -799,6 +805,9 @@ public sealed record DirectoryInput
 
     /// <summary>Local MCP only: discover verification approvals for this stable <c>github:&lt;numeric-id&gt;</c> repository identity.</summary>
     public string? VerificationRepositoryId { get; init; }
+
+    /// <summary>Only agents that serve this factory, by name or id. Services without factories ignore it.</summary>
+    public string? Factory { get; init; }
 }
 
 /// <summary>Result of <c>directory</c>.</summary>

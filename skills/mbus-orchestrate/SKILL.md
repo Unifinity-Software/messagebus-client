@@ -24,7 +24,10 @@ and rules each). If the user named one ("in the Shop factory"), pass it as `fact
 `ensure_job`, `find_project` and `ensure_project`; otherwise leave it out and the service picks the
 factory from the work item. When one of those calls fails with `field: "factory"` and a `factories`
 list, the service couldn't tell: show the user those names, ask which factory, and call again with
-`factory` set to their answer. Never guess. `list_factories {}` (when listed) shows each factory's
+`factory` set to their answer. Never guess. When `ensure_job`/`ensure_project` returns
+`factoryChoices`, nothing picked a factory and the service used `factory` (the default): tell the
+user which factory the job is in and that they can name another (cancel and ensure again with
+`factory`) before you dispatch. Pass the same `factory` to `directory`. `list_factories {}` (when listed) shows each factory's
 repositories and whether the user can start work in it.
 
 1. Read the work item and identify its repository ([reference/work-items.md](reference/work-items.md)).
