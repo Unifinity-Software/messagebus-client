@@ -248,6 +248,7 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
 {
     internal const string Disabled = "Workflows are not switched on for this workspace.";
     private const string MachineWriteUnavailable = "This server doesn't let a machine create or publish workflows yet; use the dashboard.";
+    private const string OldPathRefusal = "Supply a path with steps and arrows.";
     private const string FileCheckUnavailable = "This server can only check JSON workflow paths; update the server or check a JSON path file.";
     internal CommandContext Context => context;
     internal HttpClient Http => http;
@@ -268,8 +269,12 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
         var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         try
         {
-            if (fileCheck && response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound)
+            // An older service reads {content} as an empty path and refuses it; a newer one names what is wrong with the file.
+            if (fileCheck && response.StatusCode == HttpStatusCode.NotFound)
                 throw new CliException(FileCheckUnavailable, ScriptExitCodes.InvalidInput);
+            if (fileCheck && response.StatusCode == HttpStatusCode.BadRequest)
+                throw new CliException(await ErrorMessageAsync(response, ct) is { } reason && reason != OldPathRefusal ? reason : FileCheckUnavailable,
+                    ScriptExitCodes.InvalidInput);
             if (machineWrite && response.StatusCode == HttpStatusCode.Forbidden && await ErrorMessageAsync(response, ct) is null)
                 throw new CliException(MachineWriteUnavailable, ScriptExitCodes.Forbidden);
             if (machineWrite && path == "workflows" && response.StatusCode == HttpStatusCode.Conflict && await ErrorMessageAsync(response, ct) is null)

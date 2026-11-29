@@ -489,18 +489,22 @@ public sealed class JobWorkflowCommandTests
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.BadRequest)]
-    [InlineData(HttpStatusCode.NotFound)]
-    public async Task Workflow_check_explains_when_the_server_only_accepts_json_paths(HttpStatusCode status)
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"Supply a path with steps and arrows.\"}", "This server can only check JSON workflow paths; update the server or check a JSON path file.")]
+    [InlineData(HttpStatusCode.NotFound, "", "This server can only check JSON workflow paths; update the server or check a JSON path file.")]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"Line 2: name is missing.\"}", "Line 2: name is missing.")]
+    public async Task Workflow_check_explains_an_older_server_and_reports_file_errors(HttpStatusCode status, string response, string message)
     {
         using var machine = Machine();
         var file = machine.WriteHomeFile("workflow.yaml", "messagebusWorkflow: 1\n");
-        machine.Server.On(HttpMethod.Post, Root + "workflows/check", _ => new(status));
+        machine.Server.On(HttpMethod.Post, Root + "workflows/check", _ => new(status)
+        {
+            Content = new StringContent(response, Encoding.UTF8, "application/json"),
+        });
 
         var run = await machine.RunAsync("workflow", "check", file);
 
         Assert.Equal(ScriptExitCodes.InvalidInput, run.ExitCode);
-        Assert.Equal("This server can only check JSON workflow paths; update the server or check a JSON path file.", run.Error.Trim());
+        Assert.Equal(message, run.Error.Trim());
     }
 
     [Theory]
