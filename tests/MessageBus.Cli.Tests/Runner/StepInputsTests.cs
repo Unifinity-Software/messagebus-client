@@ -417,7 +417,7 @@ public sealed class StepInputsTests
         }
     }
 
-    private sealed class InputServer : IDisposable
+    internal sealed class InputServer : IDisposable
     {
         private readonly KeyPair _key = KeyPair.GenerateP256();
         private readonly KeyPair _missingKey = KeyPair.GenerateP256();

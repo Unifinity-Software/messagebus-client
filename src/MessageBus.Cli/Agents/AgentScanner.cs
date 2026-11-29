@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using MessageBus.Cli.Connect;
 using MessageBus.Cli.Hosting;
@@ -42,48 +41,22 @@ internal static partial class AgentScanner
     [
         new(AgentKind.ClaudeCode, "claude", "anthropic",
             (loc, _) => JsonConfigFile.HasEntry(loc.ClaudeUserConfig, "mcpServers"),
-            (loc, env) => HasAny(env, "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
-                || File.Exists(loc.ClaudeCredentials)
-                // macOS keeps the token in the Keychain; the account Claude Code signed in with is in .claude.json everywhere.
-                || JsonConfigFile.TryRead(loc.ClaudeUserConfig)?["oauthAccount"] is JsonObject,
+            SavedSignIns.Claude,
             SignInChecks.ClaudeAsync),
         new(AgentKind.Codex, "codex", "openai",
             (loc, _) => CodexTomlConfig.HasMbus(loc.CodexConfig),
-            (loc, _) => File.Exists(loc.CodexAuth),
+            SavedSignIns.Codex,
             SignInChecks.CodexAsync),
         new(AgentKind.Copilot, "copilot", "github",
             (loc, _) => JsonConfigFile.HasEntry(loc.CopilotMcpConfig, "mcpServers"),
-            (loc, env) => HasAny(env, "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
-                || JsonConfigFile.TryRead(loc.CopilotConfig)?["logged_in_users"] is JsonArray { Count: > 0 }),
+            SavedSignIns.Copilot),
         new(AgentKind.OpenCode, "opencode", null,
             (loc, _) => OpenCodeConfig.HasMbus(loc.OpenCodeConfig),
-            (loc, _) => File.Exists(loc.OpenCodeAuth)),
+            SavedSignIns.OpenCode),
         new(AgentKind.Antigravity, "agy", "google",
             (loc, _) => JsonConfigFile.HasEntry(loc.AntigravityMcpConfig, "mcpServers"),
-            IsAntigravitySignedIn),
+            SavedSignIns.Antigravity),
     ];
-
-    private static bool IsAntigravitySignedIn(AgentLocations loc, Func<string, string?> env)
-    {
-        if (string.Equals(env("AGY_ADC_AUTH"), "true", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-        if (JsonConfigFile.TryRead(loc.AntigravityConfig)?["userSettings"] is JsonObject userSettings
-            && userSettings["enableAdc"] is JsonValue adc && adc.TryGetValue<bool>(out var adcEnabled) && adcEnabled)
-        {
-            return true;
-        }
-        if (HasAny(env, "GEMINI_API_KEY")
-            && JsonConfigFile.TryRead(loc.AntigravitySettings)?["modelProvider"] is JsonValue provider
-            && provider.TryGetValue<string>(out var providerName)
-            && string.Equals(providerName, "gemini", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-        return JsonConfigFile.TryRead(loc.AntigravityOnboarding)?["onboardingComplete"] is JsonValue onboarded
-            && onboarded.TryGetValue<bool>(out var complete) && complete;
-    }
 
     /// <summary>The command each agent kind is started with.</summary>
     public static string CommandFor(AgentKind kind) => Specs.First(s => s.Kind == kind).Command;
@@ -125,7 +98,7 @@ internal static partial class AgentScanner
         {
             CapabilityNames.Format(CapabilityNames.OsPrefix, os == MachineOs.MacOs ? "macos" : os.ToString()),
         };
-        capabilities.AddRange(AgentCapabilities(agents, requireSignIn: true));
+        capabilities.AddRange(AgentCapabilities(agents));
         capabilities.AddRange(MachineTools.Capabilities(scan.Tools));
         capabilities = [.. capabilities.Distinct(StringComparer.Ordinal)];
 
@@ -147,8 +120,8 @@ internal static partial class AgentScanner
         };
     }
 
-    internal static IEnumerable<string> AgentCapabilities(IEnumerable<DetectedAgent> agents, bool requireSignIn) =>
-        agents.Where(a => a is { Found: true, NotReady: null } && (!requireSignIn || a.SignedIn))
+    internal static IEnumerable<string> AgentCapabilities(IEnumerable<DetectedAgent> agents) =>
+        agents.Where(a => a is { Found: true, SignedIn: true, NotReady: null })
             .Select(a => CapabilityNames.Format(CapabilityNames.AgentPrefix, KindName(a.Kind)));
 
     /// <summary>The contract name of an agent kind (<c>claude-code</c>).</summary>
@@ -175,9 +148,9 @@ internal static partial class AgentScanner
 
     private static async Task<IReadOnlyList<AgentScan>> ScanAgentsAsync(CliHost host, CancellationToken cancellationToken)
     {
-        var locations = new AgentLocations(host);
         // the original issue: what the runner's agents see, with the sign-ins stored for the runner service.
-        var env = new SignInEnvironment(host.GetEnvironmentVariable, Runner.Service.AgentEnvironmentStore.ReadFrom(host.ConfigDirectory));
+        var env = SignInEnvironment.ForScan(host);
+        var locations = new AgentLocations(host, env.Get);
         var scans = Specs.Select(async spec =>
         {
             var scan = await ScanOneAsync(host, env, locations, spec, cancellationToken).ConfigureAwait(false);
@@ -264,7 +237,7 @@ internal static partial class AgentScanner
         {
             var settings = OpenCodeSettings.Read(env.Get, host.HomeDirectory, version);
             models = settings.Inventory;
-            check = await OpenCodeReadiness.ScanAsync(settings, File.Exists(locations.OpenCodeAuth), cancellationToken,
+            check = await OpenCodeReadiness.ScanAsync(settings, spec.SignedIn(locations, env.Get) || settings.HasCloudApiKey, cancellationToken,
                 host.CreateLocalModelHttpHandler, host.Time).ConfigureAwait(false);
         }
         var configured = spec.McpConfigured(locations, host.GetEnvironmentVariable);
@@ -283,7 +256,9 @@ internal static partial class AgentScanner
             Models = models.Models,
             ModelsPartial = models.Partial,
         };
-        if (agent.Kind == AgentKind.Antigravity && configured)
+        if (!agent.SignedIn && agent.NotReady is null)
+            agent = agent with { NotReady = SignInChecks.NotSignedIn(spec.Kind) };
+        if (agent.Kind == AgentKind.Antigravity && configured && agent.SignedIn)
             agent = await AntigravityReadiness.CheckAsync(agent, host.CreateAntigravityHttpHandler, host.Time, cancellationToken).ConfigureAwait(false);
         return new(agent, check?.Warning);
     }
@@ -307,6 +282,4 @@ internal static partial class AgentScanner
         string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"your PATH is longer than the command prompt can read ({length:N0} of {CmdPathLimit:N0} characters). Remove folders you no longer need from your user PATH.");
 
-    private static bool HasAny(Func<string, string?> env, params string[] names) =>
-        names.Any(name => !string.IsNullOrWhiteSpace(env(name)));
 }

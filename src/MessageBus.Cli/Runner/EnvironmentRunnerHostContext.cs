@@ -3,6 +3,9 @@ using System.Runtime.InteropServices;
 using MessageBus.Cli.Agents;
 using MessageBus.Cli.Configuration;
 using MessageBus.Cli.Hosting;
+using MessageBus.Cli.Connect;
+using MessageBus.Cli.Mcp;
+using MessageBus.Cli.SignIn;
 using MessageBus.Cli.Security;
 using MessageBus.Cli.Server;
 using MessageBus.Cli.Runner.Agents;
@@ -151,7 +154,7 @@ public static class RunnerEnvironment
             return new DetectedAgent { Kind = kind, Found = path is not null, ExecutablePath = path, OnPath = path is not null };
         }).ToList();
         var capabilities = new List<string> { CapabilityNames.Format(CapabilityNames.OsPrefix, os == MachineOs.MacOs ? "macos" : os.ToString()) };
-        capabilities.AddRange(AgentScanner.AgentCapabilities(agents, requireSignIn: false));
+        capabilities.AddRange(AgentScanner.AgentCapabilities(agents));
         return new MachineInventory
         {
             MachineId = host.MachineId ?? "",
@@ -285,19 +288,24 @@ public sealed class EnvironmentRunnerHostContext : IRunnerHostContext
     // Container runners use environment configuration and have no persisted workspace trust to check.
     public async Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken)
     {
-        var inventory = RunnerEnvironment.BasicInventory(this, slots, _time.GetUtcNow());
-        var agent = inventory.Agents.FirstOrDefault(a => a is { Kind: AgentKind.Antigravity, Found: true });
-        if (agent is null) return inventory;
-
-        var checkedAgent = await AntigravityReadiness.CheckAsync(agent, CreateAntigravityHttpHandler, _time, cancellationToken).ConfigureAwait(false);
-        var agents = inventory.Agents.Select(a => a.Kind == agent.Kind ? checkedAgent : a).ToArray();
-        var otherCapabilities = inventory.Capabilities.Except(AgentScanner.AgentCapabilities(inventory.Agents, requireSignIn: false));
-        return inventory with
+        // Containers need the same credential and toolchain checks as doctor and connect --rescan.
+        var host = new CliHost
         {
-            Agents = agents,
-            Capabilities = [.. otherCapabilities, .. AgentScanner.AgentCapabilities(agents, requireSignIn: false)],
+            Out = TextWriter.Null, Error = TextWriter.Null, In = TextReader.Null,
+            OpenStandardInput = () => Stream.Null, OpenStandardOutput = () => Stream.Null,
+            GetEnvironmentVariable = _env, HomeDirectory = HomeDirectory, MachineName = MachineName,
+            ExtraAgentDirectories = _extraDirectories, Time = _time,
+            CreateHttpHandler = _createHandler, CreateAntigravityHttpHandler = CreateAntigravityHttpHandler,
+            MbusCommand = McpLaunchCommand.ForCurrentProcess(), Browser = new SystemBrowser(_env),
+            Skills = new EmbeddedSkillSource(), McpServer = LocalMcpServerRegistration.Create(),
         };
+        var inventory = await AgentScanner.BuildInventoryAsync(host, MachineId, Location, cancellationToken).ConfigureAwait(false);
+        return inventory with { Slots = slots };
     }
+
+    /// <inheritdoc />
+    public IReadOnlyDictionary<string, string> AgentEnvironment() => Service.AgentEnvironmentStore.ReadFrom(
+        _env(EnvVars.Home) ?? Path.Combine(HomeDirectory, ".mbus"));
 
     /// <inheritdoc />
     public string? GetEnvironmentVariable(string name) => _env(name);

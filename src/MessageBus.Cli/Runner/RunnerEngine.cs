@@ -302,7 +302,7 @@ public sealed class RunnerEngine : IAsyncDisposable
                 return Decline(DeclineReason.MachineNotReady, isolationNotReady);
             if (_ext.Sandbox.UsesPrivateHome && (delivery.Envelope.Target is InboxTarget || delivery.RunEnvironment.KeepAgentTools is { Count: > 0 }))
                 return Decline(DeclineReason.MachineNotReady, "Protected ACI tasks need a fresh harness session without tools from the runner's own home.");
-            if (_ext.Readiness?.Admit(delivery, agent.Adapter.Kind) is { } notReady)
+            if (_ext.Readiness?.Admit(delivery, agent.Adapter.Kind, agent.Account?.Id) is { } notReady)
             {
                 return Decline(DeclineReason.MachineNotReady, notReady);
             }

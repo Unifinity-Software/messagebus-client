@@ -10,7 +10,8 @@ using MessageBus.Mcp;
 
 namespace MessageBus.Cli.Runner;
 
-internal sealed record PreparedStepInputs(IReadOnlyList<string> Files, IReadOnlyDictionary<string, string> InputBranches);
+internal sealed record PreparedStepInputs(IReadOnlyList<string> Files, IReadOnlyDictionary<string, string> InputBranches,
+    PullRequestReport? BranchReport);
 
 internal sealed class UnreadableStepInputException(string step, Exception inner)
     : IOException($"Could not read the result from step '{step}': {inner.Message}" + KeyRecoveryHint(inner), inner)
@@ -48,7 +49,9 @@ internal static class StepInputs
                 var previous = prepared.FirstOrDefault(p => p.Input.FromStep == input.FromStep);
                 if (previous.Input is not null && previous.Input.ThreadId != input.ThreadId)
                     throw new IOException("The same input step names different result threads.");
-                var result = source is null ? null : await source.ReadStepResultAsync(delivery, input, ct).ConfigureAwait(false);
+                var result = previous.Result ?? (source is null
+                    ? null
+                    : await source.ReadStepResultAsync(delivery, input, ct).ConfigureAwait(false));
                 if (result?.Body is null) throw new IOException("The result reply is unavailable or could not be decrypted.");
 
                 // Import code before writing inputs: a checkout must never replace a prepared input folder.
@@ -75,12 +78,16 @@ internal static class StepInputs
             }
         }
 
+        PullRequestReport? branchReport = null;
         // All code checkouts finish before local inputs are written.
         foreach (var (input, result) in prepared)
         {
             try
             {
                 var body = result.Body!;
+                if (branches.ContainsKey(input.FromStep)
+                    && delivery.RunnerAction?.OpenPullRequest?.BranchFrom == input.FromStep)
+                    branchReport = PullRequestReport.Read(body);
                 var relative = $".mbus/inputs/{input.FromStep}";
                 var directory = Path.Combine(workspace.WorkTree, ".mbus", "inputs", input.FromStep);
 
@@ -116,7 +123,7 @@ internal static class StepInputs
                 throw new UnreadableStepInputException(input.FromStep, ex);
             }
         }
-        return new PreparedStepInputs(files, branches);
+        return new PreparedStepInputs(files, branches, branchReport);
     }
 
     private static void SafeName(string name)

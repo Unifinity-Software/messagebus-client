@@ -35,6 +35,7 @@ public sealed class ConnectTests
         machine.InstallAgent("codex", "codex-cli 0.50.0");
         // Claude Code: signed in, with mbus as a user MCP server. Codex: no mbus entry, no sign-in.
         machine.WriteHomeFile(".claude.json", """{ "oauthAccount": { "emailAddress": "a@contoso.com" }, "mcpServers": { "mbus": { "command": "mbus", "args": ["mcp"] } } }""");
+        machine.WriteHomeFile(".claude/.credentials.json", """{"claudeAiOauth":{"refreshToken":"fixture-refresh"}}""");
         machine.WriteHomeFile(Path.Combine(".codex", "config.toml"), "model = \"gpt-5\"\n[mcp_servers.other]\ncommand = \"other\"\n");
         // the original issue: Claude Code's default is an alias its cached catalog resolves; this Codex has no 'debug models', so its cached catalog counts.
         machine.WriteHomeFile(Path.Combine(".claude", "settings.json"), """{ "model": "opus" }""");
@@ -177,7 +178,8 @@ public sealed class ConnectTests
         machine.InstallFake("git", new("git version 2.50.1"));
         machine.InstallAgent("agy", "1.5.14");
         machine.WriteHomeFile(Path.Combine(".gemini", "antigravity-cli", "cache", "onboarding.json"), """{ "onboardingComplete": true }""");
-        machine.WriteHomeFile(Path.Combine(".gemini", "antigravity-cli", "settings.json"), """{ "model": "Gemini 4 Neon (High)" }""");
+        machine.Env["GEMINI_API_KEY"] = "fixture-key";
+        machine.WriteHomeFile(Path.Combine(".gemini", "antigravity-cli", "settings.json"), """{ "model": "Gemini 4 Neon (High)", "modelProvider": "gemini" }""");
 
         Assert.Equal(0, (await machine.RunAsync("connect", "agy", "--yes")).ExitCode);
         var agents = await ScanAsync(machine);
@@ -226,6 +228,8 @@ public sealed class ConnectTests
         machine.InstallFake("git", new("git version 2.50.1"));
         machine.InstallAgent("agy", "1.5.14");
         machine.WriteHomeFile(Path.Combine(".gemini", "antigravity-cli", "cache", "onboarding.json"), """{ "onboardingComplete": true }""");
+        machine.Env["GEMINI_API_KEY"] = "fixture-key";
+        machine.WriteHomeFile(".gemini/antigravity-cli/settings.json", """{"modelProvider":"gemini"}""");
         Assert.Equal(0, (await machine.RunAsync("connect", "agy", "--yes")).ExitCode);
 
         var run = await machine.RunAsync("connect", "--rescan", "--json");
@@ -315,11 +319,13 @@ public sealed class ConnectTests
         machine.InstallFake("git", new("git version 2.50.1"));
         machine.InstallAgent("claude", "2.1.3 (Claude Code)");
         machine.WriteHomeFile(".claude.json", """{ "oauthAccount": { "accountUuid": "account-one" } }""");
+        machine.WriteHomeFile(".claude/.credentials.json", """{"claudeAiOauth":{"refreshToken":"fixture-refresh"}}""");
 
         var added = await machine.RunAsync("account", "add", "claude", "--name", "Max 2", "--no-login");
         Assert.Equal(0, added.ExitCode);
         // Its own login, in its own folder: the same vendor account as the machine's own sign-in here.
         machine.WriteHomeFile(Path.Combine(".mbus-accounts", "claude-code", "max-2", ".claude.json"), """{ "oauthAccount": { "accountUuid": "account-one" } }""");
+        machine.WriteHomeFile(".mbus-accounts/claude-code/max-2/.credentials.json", """{"claudeAiOauth":{"refreshToken":"fixture-refresh"}}""");
 
         var run = await machine.RunAsync("connect", "--rescan", "--json");
         var claude = MessageBusJson.Deserialize<MachineInventory>(run.Output)!.Agents.Where(a => a.Kind == AgentKind.ClaudeCode).ToList();
