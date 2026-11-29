@@ -9,9 +9,13 @@
 @description('Azure region for the runner.')
 param location string = resourceGroup().location
 
-@description('Name of the container app, also its machine name in the dashboard.')
+@description('Name of the container app and base machine name in Fleet. Replicas appear as <runnerName>, <runnerName>-2, and so on.')
 @maxLength(32)
 param runnerName string = 'runner-1'
+
+@description('Fixed number of runner replicas in the container app.')
+@minValue(1)
+param replicas int = 1
 
 @description('Runner image built from source, e.g. <registry>.azurecr.io/messagebus-runner:<version>.')
 param runnerImage string
@@ -212,9 +216,9 @@ resource runner 'Microsoft.App/containerApps@2024-03-01' = {
         }
       ]
       scale: {
-        // One runner per container app: it holds one connection to the server.
-        minReplicas: 1
-        maxReplicas: 1
+        // Keep a fixed count because Azure Container Apps has no runner queue depth signal.
+        minReplicas: replicas
+        maxReplicas: replicas
       }
     }
   }

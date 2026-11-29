@@ -3,7 +3,7 @@
 Back to the [runner image guide](../README.md).
 
 
-Use [the ACA template](../../../infra/runner.bicep) for one outbound-only runner replica in a Consumption
+Use [the ACA template](../../../infra/runner.bicep) to run outbound-only replicas in one Container App in a Consumption
 environment. Keep the existing Key Vault and any private ACR in the deployment resource group. Use
 a vault configured for Azure RBAC. The template assigns its user-assigned Azure identity Key Vault
 Secrets User and, for a private ACR, AcrPull. Use the server URL shown by **Add runner** and make
@@ -16,7 +16,8 @@ repository.
    in [Custom images](custom-image.md#build), smoke-check the selected agent with `--version`, and publish the image to your
    registry. Use the resulting digest as `runnerImage` for staging.
 3. Supply `runnerImage`, `serverUrl`, `keyVaultName`, and a unique `runnerName` in the deployment
-   parameters. Set `containerRegistryName` for private ACR. The `secrets` array maps environment
+   parameters. Set `replicas` to the fixed number of runners you want in the app. It defaults to
+   `1`. Set `containerRegistryName` for private ACR. The `secrets` array maps environment
    names to vault secret names. For example, a Claude Code deployment could use
    `[{"env":"MBUS_API_KEY","secret":"mbus-api-key"},{"env":"ANTHROPIC_API_KEY","secret":"anthropic-api-key"}]`.
 4. Compile the template with `az bicep build --file infra/runner.bicep --stdout`. For an approved
@@ -25,14 +26,18 @@ repository.
 
 ## Identity and isolation
 
-The template leaves `/home/runner` on the container filesystem. A runner process that starts with
-its previous settings and key reuses the same mbus machine identity. A restart or revision update
-that replaces the container filesystem loses that key, agent state and working copies. The new
-container enrolls with a fresh key using `MBUS_API_KEY`. Keep that key valid for replacements. If the
-old machine was offline for less than five minutes when enrollment occurs, the new machine can
-receive a suffixed name. After five minutes offline, a fresh enrollment can take over the old name.
-Compare machine IDs to distinguish continuity from name reuse. Check approval and roles after
-replacement. The Azure managed identity and the mbus machine identity serve different purposes.
+Each replica enrolls separately with the shared `mbus-api-key` secret and creates its own machine
+key. The app name is the base machine name in Fleet, where replicas appear as `<runnerName>`,
+`<runnerName>-2`, and so on.
+
+The template leaves `/home/runner` on the container filesystem. Restarting the app's revision or
+rolling out a new revision replaces each replica's files, including its machine key, agent state
+and working copies. Each replacement enrolls again with a new machine key. Keep the shared API
+key valid so replacements can enroll. Replicas that enroll within five minutes of the old ones
+going offline get new suffixed names and need approval and role assignments again. After five
+minutes offline, a fresh enrollment can take over an old name. Compare machine IDs to distinguish
+continuity from name reuse. The Azure managed identity and the mbus machine identity serve
+different purposes.
 
 Deployments that require identity continuity need separately configured durable storage writable
 by UID 10001 that preserves the runner settings and machine key. Use one writer per identity and
@@ -68,7 +73,8 @@ Use a disposable workspace and two dummy repositories containing only a README. 
 from another machine, targeting a role assigned to this staging runner alone. Record the image
 digest, runner machine ID, task IDs and returned commit SHAs. Keep evidence free of credentials.
 
-- Confirm the runner appears as shared with Location **Azure**. Approve it if required and confirm
+- Confirm Fleet shows the configured number of runners as shared with Location **Azure**. For two
+  replicas, check for `<runnerName>` and `<runnerName>-2`. Approve them if required and confirm
   that the configured agent is signed in. Agents without credentials should take no tasks.
 - Without the GitHub App, send a bundle with the first dummy repository and ask the agent to add a
   unique line to the README, commit, and return a bundle. Confirm that the runner leases and settles
