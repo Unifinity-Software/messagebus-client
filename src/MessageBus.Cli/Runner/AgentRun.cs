@@ -828,6 +828,10 @@ internal sealed class AgentRun
         {
             return Result(f.Status, f.Error) with { FailureCategory = "not-started" };
         }
+        if (claimed is null && answerExpected && outcome?.UnsettledRetryError is { } retryError)
+        {
+            return Result(SettleStatus.Abandoned, retryError);
+        }
         // Never raw output: the agent's own words when it settled (its error, else its summary for a failure), else one
         // readable line from the CLI (its error, else the agent's last message, else the last lines that aren't JSON events).
         // The agent's own words keep their lines and length (within reason); text taken from the CLI becomes one short line.

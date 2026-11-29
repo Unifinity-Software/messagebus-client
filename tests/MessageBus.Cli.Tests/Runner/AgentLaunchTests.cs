@@ -522,6 +522,13 @@ public sealed class AgentLaunchTests : IDisposable
         var reviewDeny = reviewSettings["permissions"]!["deny"]!.AsArray().Select(n => (string)n!).ToList();
         Assert.Contains("command(git log)", reviewAllow);
         Assert.Contains("command(git diff)", reviewAllow);
+        Assert.Contains($"read_file({reviewCtx.WorkingDirectory})", reviewAllow);
+        Assert.DoesNotContain("read_file(*)", reviewAllow);
+        Assert.Equal(["command(git log)", "command(git diff)"],
+            reviewAllow.Where(rule => rule.StartsWith("command(", StringComparison.Ordinal)));
+        Assert.Contains("built-in file tools", reviewLaunch.Arguments[^1]);
+        Assert.Contains("git log, git diff", reviewLaunch.Arguments[^1]);
+        Assert.Contains("mbus MCP settle", reviewLaunch.Arguments[^1]);
         Assert.Contains("write_file(*)", reviewDeny);
         Assert.Contains("read_url(*)", reviewDeny);
         Assert.Contains("mcp(github/*)", reviewDeny);
