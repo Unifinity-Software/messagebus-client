@@ -403,6 +403,8 @@ internal sealed class AgentRun
                         RunDirectory = workspace.Root,
                         WorkDirectory = workspace.WorkTree,
                         InputBranches = workspace.PreparedInputs?.InputBranches ?? new Dictionary<string, string>(),
+                        ServerUrl = _s.Host.ServerUrl,
+                        PullRequestNotes = workspace.PreparedInputs?.PullRequestNotes ?? new Dictionary<string, string>(),
                         BranchReport = workspace.PreparedInputs?.BranchReport,
                         Log = _s.Log,
                         Exhibits = Delivery.StepContext is null ? null : _s.Tools?.CreateExhibits(workspace, Delivery),

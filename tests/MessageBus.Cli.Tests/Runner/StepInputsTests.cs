@@ -535,13 +535,16 @@ public sealed class StepInputsTests
         }
 
         public void Reply(TaskDelivery delivery, string step, string summary, string details, IReadOnlyList<AttachmentRef> attachments,
-            IReadOnlyList<Ref>? refs = null, bool stored = false, bool missingKey = false, bool corrupt = false, PublicKeyInfo? recipient = null)
+            IReadOnlyList<Ref>? refs = null, bool stored = false, bool missingKey = false, bool corrupt = false, PublicKeyInfo? recipient = null,
+            JsonElement? data = null)
         {
-            var sealedBody = BodyCrypto.Seal(new MessageBody { Summary = summary, Details = details }, recipient ?? Key(missingKey)).ToSealedBody();
+            var sealedBytes = BodyCrypto.Seal(new MessageBody { Summary = summary, Details = details, Data = data },
+                recipient ?? Key(missingKey));
+            var sealedBody = sealedBytes.ToSealedBody(stored ? "body-" + step : null);
             var reply = delivery.Envelope with
             {
                 Id = "msg_" + step, ThreadId = "thr_" + step, Type = "task.implement.reply",
-                Body = sealedBody.Body with { Data = stored ? null : sealedBody.Body.Data, Sha256 = corrupt ? new string('0', 64) : sealedBody.Body.Sha256 },
+                Body = sealedBody.Body with { Sha256 = corrupt ? new string('0', 64) : sealedBody.Body.Sha256 },
                 Encryption = sealedBody.Encryption, Attachments = attachments, Refs = refs ?? [],
             };
             Server.On(HttpMethod.Get, $"/api/w/ws_test/threads/thr_{step}/messages", _ => new(HttpStatusCode.OK)
@@ -550,7 +553,7 @@ public sealed class StepInputsTests
             });
             if (stored) Server.On(HttpMethod.Get, $"/api/w/ws_test/threads/thr_{step}/messages/msg_{step}/body", _ => new(HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(Convert.FromBase64String(sealedBody.Body.Data!)),
+                Content = new ByteArrayContent(sealedBytes.Ciphertext),
             });
         }
 

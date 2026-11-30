@@ -36,6 +36,14 @@ internal sealed class OpenPullRequestAction(
         }
         """;
 
+    private const string EnqueueMutation = """
+        mutation($input: EnqueuePullRequestInput!) {
+          enqueuePullRequest(input: $input) {
+            mergeQueueEntry { id }
+          }
+        }
+        """;
+
     public string Kind => RunnerActionKinds.OpenPullRequest;
 
     public async Task<SettleResult> RunAsync(RunnerActionContext context, CancellationToken cancellationToken)
@@ -196,30 +204,19 @@ internal sealed class OpenPullRequestAction(
 
             if (pull.TryGetProperty("base", out var pullBase))
                 baseBranch = pullBase.GetProperty("ref").GetString() ?? baseBranch;
-            using var queueResponse = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
-            {
-                ["query"] = MergeQueueQuery,
-                ["variables"] = new JsonObject { ["owner"] = owner, ["name"] = name, ["branch"] = baseBranch },
-            }, ct).ConfigureAwait(false);
-            var queueResult = await ReadJsonAsync(queueResponse, ct).ConfigureAwait(false);
-            if (queueResult.TryGetProperty("errors", out var queueErrors))
-                return AutoMergeFailed(reference, GitHubErrorNote(queueErrors, secret, out _)
-                    ?? "GitHub did not report whether the base branch uses a merge queue.");
-            var queue = queueResult.GetProperty("data").GetProperty("repository").GetProperty("mergeQueue");
-            var usesQueue = queue.ValueKind == JsonValueKind.Object;
-            if (!usesQueue && queue.ValueKind != JsonValueKind.Null)
-                return AutoMergeFailed(reference, "GitHub returned an invalid merge queue response.");
-
+            var usesQueue = await UsesMergeQueueAsync(owner, name, baseBranch, secret, ct).ConfigureAwait(false);
             operation = "Request pull request auto-merge";
             var nodeId = id.GetString();
             var input = new JsonObject { ["pullRequestId"] = nodeId };
-            if (!usesQueue) input["mergeMethod"] = "SQUASH";
-            using var response = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
+            if (usesQueue != true) input["mergeMethod"] = "SQUASH";
+            var result = await SendMutationAsync(AutoMergeMutation, input, secret, ct).ConfigureAwait(false);
+            if (usesQueue is null && result.TryGetProperty("errors", out var methodErrors)
+                && RejectsMergeMethod(methodErrors))
             {
-                ["query"] = AutoMergeMutation,
-                ["variables"] = new JsonObject { ["input"] = input },
-            }, ct).ConfigureAwait(false);
-            var result = await ReadJsonAsync(response, ct).ConfigureAwait(false);
+                input.Remove("mergeMethod");
+                result = await SendMutationAsync(AutoMergeMutation, input, secret, ct).ConfigureAwait(false);
+            }
+
             if (!result.TryGetProperty("errors", out var errors))
             {
                 return result.GetProperty("data").GetProperty("enablePullRequestAutoMerge")
@@ -231,7 +228,29 @@ internal sealed class OpenPullRequestAction(
             var note = GitHubErrorNote(errors, secret, out var cleanStatus);
             var number = reference.Number!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var pullPath = $"{pulls}/{number}";
-            if (usesQueue || (!cleanStatus && !await IsCleanPullRequestAsync(pullPath, secret, ct).ConfigureAwait(false)))
+            if (usesQueue == true)
+            {
+                operation = "Enqueue the pull request";
+                if (string.IsNullOrWhiteSpace(headSha))
+                    return AutoMergeFailed(reference, "Git did not return the source branch head SHA.");
+
+                var queued = await SendMutationAsync(EnqueueMutation,
+                    new JsonObject { ["pullRequestId"] = nodeId, ["expectedHeadOid"] = headSha }, secret, ct)
+                    .ConfigureAwait(false);
+                if (queued.TryGetProperty("errors", out var enqueueErrors))
+                {
+                    var queueNote = GitHubErrorNote(enqueueErrors, secret, out _);
+                    return AutoMergeFailed(reference, queueNote is null
+                        ? note ?? "GitHub did not enqueue the pull request."
+                        : $"GitHub refused to enqueue the pull request: {queueNote}");
+                }
+                return queued.GetProperty("data").GetProperty("enqueuePullRequest")
+                    .GetProperty("mergeQueueEntry").GetProperty("id").ValueKind == JsonValueKind.String
+                    ? Opened(reference)
+                    : AutoMergeFailed(reference, "GitHub did not confirm the pull request was enqueued.");
+            }
+
+            if (!cleanStatus && !await IsCleanPullRequestAsync(pullPath, secret, ct).ConfigureAwait(false))
                 return AutoMergeFailed(reference, note ?? "GitHub did not enable auto-merge.");
 
             operation = "Squash merge the pull request";
@@ -253,6 +272,48 @@ internal sealed class OpenPullRequestAction(
                 : FailureReason(operation, ex));
         }
     }
+
+    private async Task<bool?> UsesMergeQueueAsync(string owner, string name, string branch, string secret,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
+            {
+                ["query"] = MergeQueueQuery,
+                ["variables"] = new JsonObject { ["owner"] = owner, ["name"] = name, ["branch"] = branch },
+            }, ct).ConfigureAwait(false);
+            var result = await ReadJsonAsync(response, ct).ConfigureAwait(false);
+            if (result.TryGetProperty("errors", out _)) return null;
+            return result.GetProperty("data").GetProperty("repository").GetProperty("mergeQueue").ValueKind switch
+            {
+                JsonValueKind.Object => true,
+                JsonValueKind.Null => false,
+                _ => null,
+            };
+        }
+        catch (Exception ex) when (IsOperationFailure(ex, ct))
+        {
+            return null;
+        }
+    }
+
+    private async Task<JsonElement> SendMutationAsync(string query, JsonObject input, string secret, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
+        {
+            ["query"] = query,
+            ["variables"] = new JsonObject { ["input"] = input.DeepClone() },
+        }, ct).ConfigureAwait(false);
+        return await ReadJsonAsync(response, ct).ConfigureAwait(false);
+    }
+
+    private static bool RejectsMergeMethod(JsonElement errors) =>
+        errors.ValueKind == JsonValueKind.Array && errors.EnumerateArray().Any(error =>
+            error.ValueKind == JsonValueKind.Object && error.TryGetProperty("message", out var message)
+            && message.ValueKind == JsonValueKind.String
+            && (message.GetString()!.Contains("merge method", StringComparison.OrdinalIgnoreCase)
+                || message.GetString()!.Contains("mergeMethod", StringComparison.OrdinalIgnoreCase)));
 
     private async Task<bool> IsCleanPullRequestAsync(string pullPath, string secret, CancellationToken ct)
     {
@@ -470,8 +531,8 @@ internal sealed class OpenPullRequestAction(
         foreach (var step in steps)
         {
             var summary = await ReadInputAsync(context, step, "summary.txt", ct).ConfigureAwait(false);
-            var result = await ReadInputAsync(context, step, "result.md", ct).ConfigureAwait(false);
-            if (SecretScanner.Scan(summary).Count > 0 || SecretScanner.Scan(result).Count > 0)
+            var publishableNotes = context.PullRequestNotes.GetValueOrDefault(step);
+            if (SecretScanner.Scan(summary).Count > 0 || SecretScanner.Scan(publishableNotes).Count > 0)
                 throw new RunnerGit.CredentialInOutputException();
             if (!string.IsNullOrWhiteSpace(summary))
             {
@@ -480,11 +541,8 @@ internal sealed class OpenPullRequestAction(
                 else
                     AppendStepText(summaries, step, summary);
             }
-            var details = result;
-            if (summary is not null && result?.StartsWith(summary + "\n\n", StringComparison.Ordinal) == true)
-                details = result[(summary.Length + 2)..];
-            if (!string.IsNullOrWhiteSpace(details) && details != summary)
-                AppendStepText(notes, step, details);
+            if (!string.IsNullOrWhiteSpace(publishableNotes))
+                AppendStepText(notes, step, publishableNotes);
 
             var exhibits = await ReadInputAsync(context, step, "exhibits.json", ct).ConfigureAwait(false);
             if (exhibits is null) continue;
@@ -514,8 +572,8 @@ internal sealed class OpenPullRequestAction(
         var intro = new StringBuilder();
         if (branchSummary is not null)
             intro.Append("## Summary\n\n").Append(LimitText(branchSummary, sectionLimit)).Append("\n\n");
-        if (context.Delivery.StepContext is { JobId.Length: > 0 } stepContext)
-            intro.Append("[Workflow job](https://app.messagebus.ai/jobs/")
+        if (context.ServerUrl is { } server && context.Delivery.StepContext is { JobId.Length: > 0 } stepContext)
+            intro.Append("[Workflow job](").Append(server.AbsoluteUri.TrimEnd('/')).Append("/jobs/")
                 .Append(Uri.EscapeDataString(stepContext.JobId)).Append(")\n\n");
         if (summaries.Length > 0)
             intro.Append("## Step summaries\n\n").Append(LimitText(summaries.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
@@ -610,9 +668,10 @@ internal sealed class OpenPullRequestAction(
         && step.IndexOfAny(['/', '\\', ':']) < 0 && step.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 
     private static Task<string?> ReadInputAsync(RunnerActionContext context, string step, string name, CancellationToken ct) =>
-        ReadLocalTextAsync(context.WorkDirectory, [".mbus", "inputs", step], name, ct);
+        ReadLocalTextAsync(context.WorkDirectory, [".mbus", "inputs", step], name, ct, MessageLimits.MaxBodyBytes);
 
-    private static async Task<string?> ReadLocalTextAsync(string root, string[] directories, string name, CancellationToken ct)
+    private static async Task<string?> ReadLocalTextAsync(string root, string[] directories, string name, CancellationToken ct,
+        int maxCharacters = 65536)
     {
         var directory = root;
         foreach (var part in directories)
@@ -628,7 +687,7 @@ internal sealed class OpenPullRequestAction(
         if (File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
             throw new IOException("Description source files must be local.");
         using var reader = File.OpenText(file);
-        var buffer = new char[65537];
+        var buffer = new char[maxCharacters + 1];
         var length = await reader.ReadBlockAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
         if (length == buffer.Length) throw new IOException("Description source files are too large.");
         return new string(buffer, 0, length);

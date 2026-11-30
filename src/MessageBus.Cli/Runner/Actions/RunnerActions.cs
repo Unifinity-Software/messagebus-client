@@ -10,6 +10,8 @@ internal sealed record RunnerActionContext
     public required string WorkDirectory { get; init; }
     public string InputsDirectory => Path.Combine(WorkDirectory, ".mbus", "inputs");
     public IReadOnlyDictionary<string, string> InputBranches { get; init; } = new Dictionary<string, string>();
+    public Uri? ServerUrl { get; init; }
+    internal IReadOnlyDictionary<string, string> PullRequestNotes { get; init; } = new Dictionary<string, string>();
     internal PullRequestReport? BranchReport { get; init; }
     public required TextWriter Log { get; init; }
     internal Exhibits? Exhibits { get; init; }

@@ -11,7 +11,7 @@ using MessageBus.Mcp;
 namespace MessageBus.Cli.Runner;
 
 internal sealed record PreparedStepInputs(IReadOnlyList<string> Files, IReadOnlyDictionary<string, string> InputBranches,
-    PullRequestReport? BranchReport);
+    PullRequestReport? BranchReport, IReadOnlyDictionary<string, string> PullRequestNotes);
 
 internal sealed class UnreadableStepInputException(string step, Exception inner)
     : IOException($"Could not read the result from step '{step}': {inner.Message}" + KeyRecoveryHint(inner), inner)
@@ -79,6 +79,7 @@ internal static class StepInputs
         }
 
         PullRequestReport? branchReport = null;
+        var pullRequestNotes = new Dictionary<string, string>(StringComparer.Ordinal);
         // All code checkouts finish before local inputs are written.
         foreach (var (input, result) in prepared)
         {
@@ -88,6 +89,11 @@ internal static class StepInputs
                 if (branches.ContainsKey(input.FromStep)
                     && delivery.RunnerAction?.OpenPullRequest?.BranchFrom == input.FromStep)
                     branchReport = PullRequestReport.Read(body);
+                if (delivery.RunnerAction?.OpenPullRequest is not null
+                    && body.Data is { ValueKind: JsonValueKind.Object } data
+                    && data.TryGetProperty("prNotes", out var notes) && notes.ValueKind == JsonValueKind.String
+                    && notes.GetString() is { } publishableNotes)
+                    pullRequestNotes.Add(input.FromStep, publishableNotes);
                 var relative = $".mbus/inputs/{input.FromStep}";
                 var directory = Path.Combine(workspace.WorkTree, ".mbus", "inputs", input.FromStep);
 
@@ -123,7 +129,7 @@ internal static class StepInputs
                 throw new UnreadableStepInputException(input.FromStep, ex);
             }
         }
-        return new PreparedStepInputs(files, branches, branchReport);
+        return new PreparedStepInputs(files, branches, branchReport, pullRequestNotes);
     }
 
     private static void SafeName(string name)

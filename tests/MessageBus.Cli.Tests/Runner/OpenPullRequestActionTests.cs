@@ -32,6 +32,7 @@ public sealed class OpenPullRequestActionTests
     [InlineData("""{"how-tested":" ", "docs-impact":null}""",
         "````md\n```\nHow tested: ignored\n````\nDocs impact:   \n~~~\n## How tested\nIgnored\n~~~",
         "How tested: from summary\nDocs impact: from summary", "from summary", "from summary")]
+    [InlineData(null, "## How tested\nBuild passed.\nprivate-review: internal notes", "", "Build passed.", null)]
     [InlineData(null, "Unrelated prose mentions how-tested: ignored.", "## Docs impact\n  ", null, null)]
     public void Reads_reported_values_from_the_reply(string? data, string details, string summary,
         string? howTested, string? docsImpact)
@@ -55,15 +56,21 @@ public sealed class OpenPullRequestActionTests
     [InlineData(true, false)]
     [InlineData(false, true, null, HttpStatusCode.OK, 0, true)]
     [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true)]
+    [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true, true)]
+    [InlineData(false, true, null, HttpStatusCode.OK, 0, false, false, HttpStatusCode.Forbidden)]
+    [InlineData(false, true, null, HttpStatusCode.OK, 0, false, false, HttpStatusCode.OK, true)]
     public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge,
-        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0, bool usesQueue = false)
+        string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0, bool usesQueue = false,
+        bool enqueueSucceeds = false, HttpStatusCode? queueFailure = null, bool rejectMergeMethod = false)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
         using var log = new StringWriter();
         var context = CreateContext(harness, directory.Path, log, autoMerge);
         var remote = Path.Combine(directory.Path, "remote.git");
-        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus, nullReads: nullReads, usesQueue: usesQueue);
+        var api = new FakeGitHub(existing, refusal: refusal, squashStatus: squashStatus, nullReads: nullReads,
+            usesQueue: usesQueue, enqueueSucceeds: enqueueSucceeds, queueFailure: queueFailure,
+            rejectMergeMethod: rejectMergeMethod);
         using var http = new HttpClient(api);
         var credentials = new Credentials();
         var time = new RunnerTestTime(DateTimeOffset.UnixEpoch);
@@ -91,7 +98,7 @@ public sealed class OpenPullRequestActionTests
         Assert.Same(run, await Task.WhenAny(run, unexpectedDelay));
         var result = await run;
 
-        var failed = refusal is not null && (usesQueue || squashStatus != HttpStatusCode.OK
+        var failed = refusal is not null && !enqueueSucceeds && (usesQueue || squashStatus != HttpStatusCode.OK
             || nullReads == 3 || refusal is "Auto-merge refused for " + Token or "Auto-merge\n  is disabled.\u0000");
         Assert.Equal(failed ? SettleStatus.Failed : SettleStatus.Succeeded, result.Status);
         Assert.Equal(failed ? "failed" : "opened", result.Outcome);
@@ -112,11 +119,16 @@ public sealed class OpenPullRequestActionTests
         else
             Assert.Equal(0, api.QueueQueries);
         var githubMethods = api.Methods.Where(method => method != "QUEUE").ToArray();
+        if (usesQueue && refusal is not null)
+            Assert.Equal(pushedHead, api.EnqueuedHead);
+        Assert.Equal(rejectMergeMethod ? 2 : autoMerge ? 1 : 0, api.AutoMergeRequests);
         switch (refusal)
         {
             case "Auto-merge denied for this queue.":
-                Assert.Equal(["GET", "GET", "POST", "POST"], githubMethods);
-                Assert.Equal("Pull request #42 is open. Auto-merge is off: Auto-merge denied for this queue.", result.Summary);
+                Assert.Equal(["GET", "GET", "POST", "POST", "ENQUEUE"], githubMethods);
+                Assert.Equal(enqueueSucceeds ? "Pull request #42 is open."
+                    : "Pull request #42 is open. Auto-merge is off: GitHub refused to enqueue the pull request: Required checks are pending.",
+                    result.Summary);
                 break;
             case "Auto-merge unavailable." when nullReads == 3:
                 Assert.Equal(["GET", "GET", "POST", "POST", "GET", "GET", "GET"], githubMethods);
@@ -144,7 +156,8 @@ public sealed class OpenPullRequestActionTests
                 Assert.Equal("Pull request #42 is open. Auto-merge is off: Auto-merge is disabled.", result.Summary);
                 break;
             default:
-                Assert.Equal(existing ? ["GET"] : ["GET", "GET", "POST", "POST"], githubMethods);
+                Assert.Equal(existing ? ["GET"] : rejectMergeMethod ? ["GET", "GET", "POST", "POST", "POST"]
+                    : ["GET", "GET", "POST", "POST"], githubMethods);
                 break;
         }
         Assert.DoesNotContain(Token, log.ToString());
@@ -161,8 +174,8 @@ public sealed class OpenPullRequestActionTests
             Assert.Contains("## Evidence", api.Description);
             Assert.Contains("- preview.png — Due date editor", api.Description);
             Assert.EndsWith("Fixes #17\n\nDocs impact: not reported", api.Description);
-            Assert.StartsWith("## Summary\n\nImplemented due dates.\n\n[Workflow job](https://app.messagebus.ai/jobs/job_example)"
-                + "\n\n## Step summaries\n\n### review\n\nTests reviewed.", api.Description);
+            Assert.DoesNotContain("[Workflow job]", api.Description);
+            Assert.StartsWith("## Summary\n\nImplemented due dates.\n\n## Step summaries\n\n### review\n\nTests reviewed.", api.Description);
         }
     }
 
@@ -174,29 +187,44 @@ public sealed class OpenPullRequestActionTests
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
         using var log = new StringWriter();
-        var context = CreateContext(harness, directory.Path, log, false);
+        using var inputs = new StepInputsTests.InputServer();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            ServerUrl = new Uri("https://workflow.example.test/team/"),
+        };
+        using var workspace = RunWorkspace.Create(directory.Path, context.Delivery.DeliveryId, 1, context.WorkDirectory);
         var stepContext = context.Delivery.StepContext!;
+        var design = new StepInput { FromStep = "design", What = "result", ThreadId = "thr_design" };
+        var workflowInputs = new[] { design }.Concat(stepContext.Inputs).ToArray();
         context = context with
         {
-            Delivery = context.Delivery with
-            {
-                StepContext = stepContext with
-                {
-                    Inputs = [new StepInput { FromStep = "design", What = "result", ThreadId = "thr_design" }, .. stepContext.Inputs],
-                },
-            },
+            Delivery = context.Delivery with { StepContext = stepContext with { Inputs = workflowInputs } },
             InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
         };
         var remote = Path.Combine(directory.Path, "remote.git");
         await PreparePushAsync(context, remote);
         var ct = TestContext.Current.CancellationToken;
-        foreach (var step in context.Delivery.StepContext!.Inputs)
+        const string privateValue = "draft confidence assessment 17";
+        foreach (var step in workflowInputs)
         {
-            var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, step.FromStep)).FullName;
-            await File.WriteAllTextAsync(Path.Combine(input, "summary.txt"), $"Summary for {step.FromStep}.", ct);
-            await File.WriteAllTextAsync(Path.Combine(input, "result.md"),
-                $"Summary for {step.FromStep}.\n\nNotes for {step.FromStep}.", ct);
+            var notes = $"Notes for {step.FromStep}.";
+            if (step.FromStep == "review") notes += "\n" + new string('x', 70000) + " beyond the description budget";
+            var data = JsonSerializer.SerializeToElement(new
+            {
+                prNotes = notes,
+                outputs = new Dictionary<string, object?> { ["private-review"] = null },
+            });
+            var summary = $"Summary for {step.FromStep}.";
+            if (step.FromStep == "review") summary += "\n" + new string('y', 70000) + " beyond the summary budget";
+            inputs.Reply(context.Delivery, step.FromStep, summary, $"private-review: {privateValue}",
+                [], stored: true, data: data);
         }
+        var prepared = await StepInputs.PrepareAsync(context.Delivery with
+        {
+            StepContext = stepContext with { Inputs = workflowInputs.Select(step => step with { What = "result" }).ToArray() },
+        }, workspace, inputs.Source, _ => null, launch => launch, ct);
+        context = context with { PullRequestNotes = prepared.PullRequestNotes };
+
         const string template = "<!-- Release checklist -->\n- [ ] Docs impact reviewed";
         if (withTemplate)
         {
@@ -214,7 +242,7 @@ public sealed class OpenPullRequestActionTests
 
             Summary for implement.
 
-            [Workflow job](https://app.messagebus.ai/jobs/job_example)
+            [Workflow job](https://workflow.example.test/team/jobs/job_example)
 
             ## Step summaries
 
@@ -225,6 +253,9 @@ public sealed class OpenPullRequestActionTests
             ### review
 
             Summary for review.
+            """.ReplaceLineEndings("\n"), api.Description);
+        Assert.Contains("""
+            …
 
             ## Step notes
 
@@ -239,9 +270,11 @@ public sealed class OpenPullRequestActionTests
             ### review
 
             Notes for review.
-
-            ## What changed and why
             """.ReplaceLineEndings("\n"), api.Description);
+        Assert.Contains("…\n\n## What changed and why", api.Description);
+        Assert.DoesNotContain(privateValue, api.Description);
+        Assert.DoesNotContain("beyond the description budget", api.Description);
+        Assert.DoesNotContain("beyond the summary budget", api.Description);
         Assert.EndsWith(withTemplate ? "Docs impact: not reported\n\n" + template : "Docs impact: not reported", api.Description);
     }
 
@@ -703,7 +736,8 @@ public sealed class OpenPullRequestActionTests
     }
 
     private sealed class FakeGitHub(bool existing, bool reject = false, string? refusal = null, string? mergedHead = null,
-        HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0, bool usesQueue = false)
+        HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0, bool usesQueue = false,
+        bool enqueueSucceeds = false, HttpStatusCode? queueFailure = null, bool rejectMergeMethod = false)
         : HttpMessageHandler
     {
         private const string StaleHeadSha = "0123456789abcdef0123456789abcdef01234567";
@@ -714,6 +748,8 @@ public sealed class OpenPullRequestActionTests
         public string Description { get; private set; } = "";
         public string? MergeSha { get; private set; }
         public int QueueQueries { get; private set; }
+        public int AutoMergeRequests { get; private set; }
+        public string? EnqueuedHead { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -768,16 +804,33 @@ public sealed class OpenPullRequestActionTests
                     Assert.Equal("example", variables.GetProperty("owner").GetString());
                     Assert.Equal("repo", variables.GetProperty("name").GetString());
                     Assert.Equal("main", variables.GetProperty("branch").GetString());
+                    if (queueFailure is { } status)
+                        return Response(status, """{"errors":[{"message":"The merge queue query is unavailable."}]}""");
                     return Response(HttpStatusCode.OK, usesQueue
                         ? """{"data":{"repository":{"mergeQueue":{"id":"MQ_example"}}}}"""
                         : """{"data":{"repository":{"mergeQueue":null}}}""");
                 }
                 Assert.Equal(1, QueueQueries);
-                Assert.Contains("enablePullRequestAutoMerge", query);
-                Assert.DoesNotContain("mergeMethod", query);
                 var input = variables.GetProperty("input");
                 Assert.Equal("PR_example", input.GetProperty("pullRequestId").GetString());
-                if (usesQueue)
+                if (query.Contains("enqueuePullRequest", StringComparison.Ordinal))
+                {
+                    Assert.True(usesQueue);
+                    Methods[^1] = "ENQUEUE";
+                    EnqueuedHead = input.GetProperty("expectedHeadOid").GetString();
+                    return Response(HttpStatusCode.OK, enqueueSucceeds
+                        ? """{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_example"}}}}"""
+                        : """{"errors":[{"message":"Required checks are pending."}]}""");
+                }
+                Assert.Contains("enablePullRequestAutoMerge", query);
+                Assert.DoesNotContain("mergeMethod", query);
+                AutoMergeRequests++;
+                if (rejectMergeMethod && AutoMergeRequests == 1)
+                {
+                    Assert.Equal("SQUASH", input.GetProperty("mergeMethod").GetString());
+                    return Response(HttpStatusCode.OK, """{"errors":[{"message":"Merge method is not allowed for this branch."}]}""");
+                }
+                if (usesQueue || rejectMergeMethod)
                     Assert.False(input.TryGetProperty("mergeMethod", out _));
                 else
                     Assert.Equal("SQUASH", input.GetProperty("mergeMethod").GetString());

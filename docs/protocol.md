@@ -1203,12 +1203,28 @@ If the service does not advertise `workflows`, the inventory omits all
   failed with `failureCategory: "refused"`, without starting an agent.
 - The `open-pull-request` runner action uses the repository named by the task.
   The optional text fields `docsImpact` and `howTested` carry the Code step's
-  reported documentation impact and test summary. New pull request descriptions
-  include a **How tested** section when `howTested` is nonblank and end with a
-  `Docs impact: <value>` line, using `not reported` when `docsImpact` is absent or blank.
-  For each field the service omits, the runner looks for the corresponding
-  `how-tested` or `docs-impact` value in the decrypted branch step reply.
-  Both fields are scanned for secrets and limited to fit the description.
+  reported documentation impact and test summary. For each field the service
+  omits, the runner looks for the corresponding `how-tested` or `docs-impact`
+  value in the decrypted branch step reply.
+  New pull request descriptions include, in order, the branch step summary,
+  a workflow job link resolved against the runner's server URL when available,
+  other step summaries, explicitly publishable step notes, the commit messages
+  and change size under **What changed and why**, **How tested** when reported,
+  exhibit evidence when available, a work item reference when available, and
+  a `Docs impact: <value>` line. The docs impact defaults to `not reported`.
+  The repository's `.github/pull_request_template.md`, when present, follows
+  the docs impact line. Steps can opt in to publishing notes with a string
+  `prNotes` property in the reply's structured `data`. The general reply
+  details stay private. The runner scans description sources for secrets and
+  limits their length to fit the description.
+  On GitHub, `autoMerge: true` requests squash auto-merge for ordinary branches
+  and defers to the queue's merge method for queue-backed branches. If GitHub
+  refuses auto-merge for a queue-backed branch, the runner tries to enqueue
+  the pull request directly. If queue detection fails, the runner requests
+  squash auto-merge and retries without a merge method if GitHub rejects it.
+  If the runner cannot enable auto-merge, enqueue, or complete the applicable
+  immediate squash merge fallback, it settles as failed with the open
+  `github.pr` ref.
   For Azure DevOps Services the task names it with an `ado.workitem` ref whose
   `repo` is `org/project/repo`. The runner uses the existing push credential
   request, pushes the source branch, and reuses or creates an active pull
