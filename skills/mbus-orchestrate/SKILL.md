@@ -67,7 +67,8 @@ The step's coordinator decides the split itself.
   or more. Say which you chose and why in the first `progress` note, with the plan.
 - **When you split,** write the plan as above and size waves to the free slots, but leave room for
   other jobs: at most 6 tasks in flight from this job unless the work item asks for more. Skip
-  per-piece tester checks in this step. Code review and End-to-end tests cover the combined branch.
+  per-piece tester checks when a later step (code review, end-to-end tests) checks the combined
+  branch; the combining developer's test run is the check in any case.
 - **Combine the pieces.** When they are back, send one `role:developer` task with each piece branch
   attached as its own git bundle: merge them in dependency order, run the repository's tests and
   return one branch.
