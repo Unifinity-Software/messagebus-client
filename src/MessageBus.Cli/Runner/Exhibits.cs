@@ -25,7 +25,18 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
 {
     private readonly List<Ref> _references = [];
     private readonly Dictionary<string, Ref> _resultDocuments = new(StringComparer.Ordinal);
-    private string ResultName => string.Concat(step.StepName.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c)) + ".md";
+    private const int DocumentHashLimit = 1024 * 1024;
+
+    private string ResultName
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(step.StepName)) return "result.md";
+            var name = string.Concat(step.StepName.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c))
+                .TrimEnd(' ', '.');
+            return name.Length == 0 ? "result.md" : name + ".md";
+        }
+    }
     private readonly SemaphoreSlim _gate = new(1, 1);
     private static readonly HashSet<string> Kinds = new(StringComparer.Ordinal)
         { "document", "diagram", "plan", "screenshot", "video", "trace", "file" };
@@ -78,9 +89,12 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
         try
         {
             string? hash = null;
-            if (kind == "document" && name == ResultName && caption == step.StepName)
+            if (file.Length <= DocumentHashLimit && (kind == "document" || IsTextMediaType(mediaType)))
             {
-                hash = Convert.ToHexString(await SHA256.HashDataAsync(file, ct).ConfigureAwait(false));
+                using var reader = new StreamReader(file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+                var text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+                var normalized = text.ReplaceLineEndings("\n").TrimEnd();
+                hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
                 file.Position = 0;
                 if (deduplicate && _resultDocuments.TryGetValue(hash, out var existing)) return existing;
             }
@@ -178,12 +192,15 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             $"The exhibit {field} looks like it holds a secret ({string.Join(", ", findings.Select(f => f.Kind).Distinct())}). Take it out and send again; never pass credentials in exhibits.");
     }
 
+    private static bool IsTextMediaType(string mediaType) => mediaType.StartsWith("text/", StringComparison.Ordinal)
+        || mediaType is "application/json" or "application/xml" or "image/svg+xml";
+
     private static async Task ScanFileAsync(Stream file, string mediaType, CancellationToken ct)
     {
         var sample = new byte[4096];
         var count = await file.ReadAsync(sample, ct).ConfigureAwait(false);
         file.Position = 0;
-        var text = mediaType.StartsWith("text/", StringComparison.Ordinal) || mediaType is "application/json" or "application/xml" or "image/svg+xml"
+        var text = IsTextMediaType(mediaType)
             || (count >= 2 && ((sample[0] == 0xff && sample[1] == 0xfe) || (sample[0] == 0xfe && sample[1] == 0xff)))
             || !sample.AsSpan(0, count).ContainsAnyInRange((byte)0, (byte)8)
                 && !sample.AsSpan(0, count).ContainsAnyInRange((byte)14, (byte)31);

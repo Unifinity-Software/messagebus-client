@@ -20,7 +20,7 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
     private Exhibits? _exhibits;
     private MessageBody? _stepReply;
 
-    internal async Task<SettleResult> AddResultExhibitAsync(SettleResult result, string? agentSummary, TextWriter log, CancellationToken ct)
+    internal async Task<SettleResult> AddResultExhibitAsync(SettleResult result, string? agentSummary, TextWriter log, TimeProvider time, CancellationToken ct)
     {
         if (result.Status != SettleStatus.Succeeded || _exhibits is not { } exhibits) return result;
         var reply = Volatile.Read(ref _stepReply);
@@ -28,11 +28,22 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
         var markdown = string.Join("\n\n", new[] { summary, reply?.Details }.Where(text => !string.IsNullOrWhiteSpace(text)));
         if (markdown.Length == 0) return result;
 
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30), time);
+        using var upload = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         try
         {
-            var reference = await exhibits.UploadResultAsync(markdown, ct).ConfigureAwait(false);
+            var reference = await exhibits.UploadResultAsync(markdown, upload.Token).ConfigureAwait(false);
             return result.Refs.Any(r => r.Kind == RefKinds.Exhibit && r.Id == reference.Id)
                 ? result : result with { Refs = [.. result.Refs, reference] };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return result;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            await log.WriteLineAsync($"Result exhibit upload for {Delivery.DeliveryId} timed out.").ConfigureAwait(false);
+            return result;
         }
         catch (Exception ex)
         {

@@ -677,7 +677,7 @@ internal sealed class AgentRun
         try
         {
             if (toolsRequest is not null && agentSettle?.Result.Status == SettleStatus.Succeeded)
-                result = await toolsRequest.AddResultExhibitAsync(result, agentSettle.Result.Summary, _s.Log, _stop.Token).ConfigureAwait(false);
+                result = await toolsRequest.AddResultExhibitAsync(result, agentSettle.Result.Summary, _s.Log, _s.Time, _stop.Token).ConfigureAwait(false);
             settled = await SettleAsync(result).ConfigureAwait(false);
         }
         finally

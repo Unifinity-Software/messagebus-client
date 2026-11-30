@@ -185,10 +185,11 @@ public sealed class RunnerTaskTests
     }
 
     [Theory]
-    [InlineData("Design summary", false)]
-    [InlineData(null, false)]
-    [InlineData("Design summary", true)]
-    public async Task Workflow_result_exhibit_is_optional_for_successful_settlement(string? summary, bool uploadFails)
+    [InlineData("Design summary", false, false)]
+    [InlineData(null, false, false)]
+    [InlineData("Design summary", true, false)]
+    [InlineData("Design summary", false, true)]
+    public async Task Workflow_result_exhibit_is_optional_for_successful_settlement(string? summary, bool uploadFails, bool uploadFirst)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows() && InsideRun.Now, "Windows task sandbox blocks named-pipe clients.");
         var ct = TestContext.Current.CancellationToken;
@@ -231,15 +232,28 @@ public sealed class RunnerTaskTests
 
         Assert.True((await h.DeliverAsync(task)).Accepted);
         var session = await tools.Started.Task.WaitAsync(ct);
-        const string details = "The review covered the entire design.";
+        const string replySummary = "Private reply summary";
+        const string details = "customer-note: Private design details";
         try
         {
+            if (uploadFirst)
+            {
+                await File.WriteAllTextAsync(Path.Combine(h.WorkTreeOf(task.DeliveryId), "report.md"), summary + "\r\n  ", ct);
+                var uploaded = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], "add_exhibit",
+                    new JsonObject { ["path"] = "report.md" }, ct);
+                Assert.True(uploaded.Succeeded, uploaded.Error?.Message);
+            }
+
             var accepted = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], McpToolNames.Settle,
                 new JsonObject
                 {
                     ["threadId"] = task.Envelope.ThreadId, ["outcome"] = "done",
-                    ["result"] = new JsonObject { ["status"] = "succeeded", ["summary"] = summary },
-                    ["reply"] = summary is null ? null : new JsonObject { ["summary"] = summary, ["details"] = details },
+                    ["result"] = new JsonObject
+                    {
+                        ["status"] = "succeeded", ["summary"] = summary,
+                        ["outputs"] = new JsonObject { ["customer-note"] = null },
+                    },
+                    ["reply"] = summary is null ? null : new JsonObject { ["summary"] = replySummary, ["details"] = details },
                 }, ct);
             Assert.True(accepted.Succeeded, accepted.Error?.Message);
         }
@@ -259,7 +273,9 @@ public sealed class RunnerTaskTests
         }
 
         var upload = server.Machine.Server.Single(HttpMethod.Post, route);
-        Assert.Contains(summary + "\n\n" + details, upload.BodyText);
+        Assert.Contains(summary, upload.BodyText);
+        Assert.DoesNotContain(replySummary, upload.BodyText);
+        Assert.DoesNotContain(details, upload.BodyText);
         Assert.Contains("\"kind\":\"document\"", upload.BodyText);
         var reply = Assert.Single(server.Calls);
         Assert.Null(reply["reply"]);
@@ -274,8 +290,8 @@ public sealed class RunnerTaskTests
             var reference = Assert.Single(result.Refs);
             Assert.Equal(RefKinds.Exhibit, reference.Kind);
             Assert.Equal("ex_result", reference.Id);
-            Assert.Equal("Design.md", reference.Exhibit?.Name);
-            Assert.Equal("Design", reference.Exhibit?.Caption);
+            Assert.Equal(uploadFirst ? "report.md" : "Design.md", reference.Exhibit?.Name);
+            Assert.Equal(uploadFirst ? null : "Design", reference.Exhibit?.Caption);
             Assert.Equal("text/markdown", reference.Exhibit?.MediaType);
         }
     }
