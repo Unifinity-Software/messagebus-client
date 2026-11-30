@@ -1,14 +1,18 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text.Json.Nodes;
 using MessageBus.Cli.Readiness;
 using MessageBus.Cli.Runner;
 using MessageBus.Cli.Tests.Infrastructure;
+using MessageBus.Contracts.Http;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Machines;
 using MessageBus.Contracts.Mcp;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Roles;
 using MessageBus.Contracts.Runner;
+using MessageBus.Contracts.Security;
+using MessageBus.Crypto;
 using MessageBus.Mcp;
 using MessageBus.Tests.Shared;
 using Microsoft.Extensions.Time.Testing;
@@ -178,6 +182,102 @@ public sealed class RunnerTaskTests
 
         Task<ScriptResult> CallAsync() => PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], McpToolNames.Settle,
             arguments, TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData("Design summary", false)]
+    [InlineData(null, false)]
+    [InlineData("Design summary", true)]
+    public async Task Workflow_result_exhibit_is_optional_for_successful_settlement(string? summary, bool uploadFails)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() && InsideRun.Now, "Windows task sandbox blocks named-pipe clients.");
+        var ct = TestContext.Current.CancellationToken;
+        using var server = new ApprovalImpactTests.Harness();
+        using var key = KeyPair.GenerateP256();
+        using var log = new StringWriter();
+        var info = new PublicKeyInfo
+        {
+            KeyId = "ek_workspace", Scope = KeyScope.Workspace, Version = 1, Algorithm = key.Algorithm,
+            PublicKey = key.PublicKey.ToBase64(), Fingerprint = key.PublicKey.Fingerprint, CreatedAt = server.Machine.Time.GetUtcNow(),
+        };
+        server.Machine.Server.On(HttpMethod.Get, "/api/caller", _ => new(HttpStatusCode.OK)
+        { Content = new StringContent("""{"subjectId":"person_test","permissions":[]}""") });
+        server.Machine.Server.On(HttpMethod.Get, "/api/w/ws_test/keys",
+            _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([info]));
+        server.Machine.Server.On(HttpMethod.Get, "/api/w/ws_test/keys/rotation",
+            _ => FakeServer.Json<IReadOnlyList<KeyRotationState>>([new() { Scope = KeyScope.Workspace, Key = info }]));
+        server.Machine.Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(new ServerCapabilitiesResponse
+        { Product = "messagebus.ai", Capabilities = [WorkflowCapabilities.Workflows] }));
+        const string route = "/api/w/ws_test/jobs/job_test/steps/design/exhibits";
+        server.Machine.Server.On(HttpMethod.Post, route, _ => uploadFails
+            ? new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Test upload failure") }
+            : new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"ex_result"}""") });
+
+        var pipe = new PipeRunTools((request, stream, token) => LocalServer.RunAsync(request.WithExhibits(server.Options with
+        {
+            Input = stream, Output = stream, Delivery = request.Delivery, SettleFile = request.Workspace.SettleFile,
+            Scope = RunToolScope.For(request.Delivery, request.Workspace.Root),
+            TempDirectory = request.Workspace.Root, RecordStepOutcome = request.RecordStepOutcome,
+        }), token), log);
+        var tools = new AgentSettleTools(pipe);
+        await using var h = new RunnerHarness(extensions: e => e with { Tools = tools }, log: log);
+        var task = h.Task("dlv_result_exhibit", directives: d => d["settle"] = "no") with
+        {
+            StepContext = new StepContext
+            {
+                JobId = "job_test", StepId = "design", StepName = "Design", Round = 1, AllowedOutcomes = ["done"], Inputs = [],
+            },
+        };
+
+        Assert.True((await h.DeliverAsync(task)).Accepted);
+        var session = await tools.Started.Task.WaitAsync(ct);
+        const string details = "The review covered the entire design.";
+        try
+        {
+            var accepted = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], McpToolNames.Settle,
+                new JsonObject
+                {
+                    ["threadId"] = task.Envelope.ThreadId, ["outcome"] = "done",
+                    ["result"] = new JsonObject { ["status"] = "succeeded", ["summary"] = summary },
+                    ["reply"] = summary is null ? null : new JsonObject { ["summary"] = summary, ["details"] = details },
+                }, ct);
+            Assert.True(accepted.Succeeded, accepted.Error?.Message);
+        }
+        finally
+        {
+            tools.CallsComplete.TrySetResult();
+        }
+
+        var result = (await h.Service.SettledAsync(task.DeliveryId)).Result;
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.Equal("done", result.Outcome);
+        if (summary is null)
+        {
+            Assert.Empty(result.Refs);
+            Assert.DoesNotContain(server.Machine.Server.Requests, request => request.Uri.AbsolutePath == route);
+            return;
+        }
+
+        var upload = server.Machine.Server.Single(HttpMethod.Post, route);
+        Assert.Contains(summary + "\n\n" + details, upload.BodyText);
+        Assert.Contains("\"kind\":\"document\"", upload.BodyText);
+        var reply = Assert.Single(server.Calls);
+        Assert.Null(reply["reply"]);
+        Assert.NotNull(reply["sealedReply"]);
+        if (uploadFails)
+        {
+            Assert.Empty(result.Refs);
+            Assert.Contains("Test upload failure", log.ToString());
+        }
+        else
+        {
+            var reference = Assert.Single(result.Refs);
+            Assert.Equal(RefKinds.Exhibit, reference.Kind);
+            Assert.Equal("ex_result", reference.Id);
+            Assert.Equal("Design.md", reference.Exhibit?.Name);
+            Assert.Equal("Design", reference.Exhibit?.Caption);
+            Assert.Equal("text/markdown", reference.Exhibit?.MediaType);
+        }
     }
 
     private sealed class AgentSettleTools(IRunTools pipe) : IRunTools

@@ -1370,6 +1370,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
             }
         }
 
+        var stepReply = _o.RecordStepReply is not null && !input.FrictionOnly ? input.Reply : null;
         if (input.Reply is not null || input.Attach is { Count: > 0 })
         {
             // Sealed for whoever reads the answer: the reply-to role's key, else the workspace key (the asker's machine holds it).
@@ -1431,7 +1432,9 @@ internal sealed partial class LocalTools : IAsyncDisposable
         }
 
         if (!runnerTask) return await ForwardSettleAsync(input, ct);
-        return await SettleRunnerTaskAsync(input, ct);
+        var output = await SettleRunnerTaskAsync(input, ct);
+        _o.RecordStepReply?.Invoke(stepReply);
+        return output;
     }
 
     private async Task<SettleOutput> ForwardSettleAsync(SettleInput input, CancellationToken ct)

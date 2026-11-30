@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -23,6 +24,8 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
     Func<CancellationToken, Task<PublicKeyInfo>> workspaceKey, string tempDirectory)
 {
     private readonly List<Ref> _references = [];
+    private readonly Dictionary<string, Ref> _resultDocuments = new(StringComparer.Ordinal);
+    private string ResultName => string.Concat(step.StepName.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c)) + ".md";
     private readonly SemaphoreSlim _gate = new(1, 1);
     private static readonly HashSet<string> Kinds = new(StringComparer.Ordinal)
         { "document", "diagram", "plan", "screenshot", "video", "trace", "file" };
@@ -45,10 +48,21 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
         if (!RunToolScope.IsInside(workingDirectory, full))
             throw McpToolException.Invalid("path", "Exhibits must be inside the run's working folder, without symbolic links or junctions.");
         if (!File.Exists(full)) throw McpToolException.Invalid("path", "The exhibit file does not exist.");
-        var name = Path.GetFileName(full);
-        var mediaType = Path.GetExtension(full).ToLowerInvariant() switch
+        await using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        return await UploadAsync(file, Path.GetFileName(full), caption, kind, deduplicate: false, ct).ConfigureAwait(false);
+    }
+
+    internal async Task<Ref> UploadResultAsync(string markdown, CancellationToken ct)
+    {
+        using var content = new MemoryStream(Encoding.UTF8.GetBytes(markdown), writable: false);
+        return await UploadAsync(content, ResultName, step.StepName, "document", deduplicate: true, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Ref> UploadAsync(Stream file, string name, string? caption, string? kind, bool deduplicate, CancellationToken ct)
+    {
+        var mediaType = Path.GetExtension(name).ToLowerInvariant() switch
         {
-            ".mp4" => "video/mp4", ".webm" => "video/webm", _ => MediaTypes.ForFileName(full),
+            ".mp4" => "video/mp4", ".webm" => "video/webm", _ => MediaTypes.ForFileName(name),
         };
         kind ??= mediaType switch
         {
@@ -63,7 +77,13 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            string? hash = null;
+            if (kind == "document" && name == ResultName && caption == step.StepName)
+            {
+                hash = Convert.ToHexString(await SHA256.HashDataAsync(file, ct).ConfigureAwait(false));
+                file.Position = 0;
+                if (deduplicate && _resultDocuments.TryGetValue(hash, out var existing)) return existing;
+            }
             Scan(name, "name");
             Scan(caption, "caption");
             await ScanFileAsync(file, mediaType, ct).ConfigureAwait(false);
@@ -101,6 +121,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             var reference = new Ref { Kind = RefKinds.Exhibit, Id = id,
                 Exhibit = new ExhibitRef { Name = name, MediaType = mediaType, Size = file.Length, Caption = caption } };
             lock (_references) _references.Add(reference);
+            if (hash is not null) _resultDocuments.TryAdd(hash, reference);
             return reference;
         }
         finally { _gate.Release(); }
@@ -157,7 +178,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             $"The exhibit {field} looks like it holds a secret ({string.Join(", ", findings.Select(f => f.Kind).Distinct())}). Take it out and send again; never pass credentials in exhibits.");
     }
 
-    private static async Task ScanFileAsync(FileStream file, string mediaType, CancellationToken ct)
+    private static async Task ScanFileAsync(Stream file, string mediaType, CancellationToken ct)
     {
         var sample = new byte[4096];
         var count = await file.ReadAsync(sample, ct).ConfigureAwait(false);

@@ -1308,6 +1308,11 @@ In a runner task, the id comes from the task delivery.
 
 The runner offers `add_exhibit { path, caption?, kind? }` only for workflow steps.
 It uploads a file inside the working folder and adds the returned exhibit ref to settle.
+When an agent workflow step succeeds with a nonempty result, the runner also
+uploads its Markdown summary and details as a document named `<step name>.md`
+and captioned with the step name. It includes the ref in the final settlement,
+reuses a matching document already uploaded by the agent, and logs upload
+failures while still settling the step.
 `POST /api/w/{ws}/jobs/{jobId}/steps/{stepId}/exhibits` uses the runner's machine
 credentials and multipart parts `exhibit` (JSON: `round`, `kind`, `name`, `caption?`,
 `mediaType`, plaintext `size`, `locked`) and `content` (application/octet-stream).
