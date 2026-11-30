@@ -63,19 +63,21 @@ The step's coordinator decides the split itself.
 
 - **Judge the scope first.** Read the work item, the design (if the step received one) and the code
   it touches. If the change is small or tightly coupled, don't split: send it as one
-  `role:developer` task. Split only when the pieces are file-disjoint and splitting clearly saves
-  time. Say which you chose and why in the first `progress` note, with the plan.
+  `role:developer` task. Split only when each piece is file-disjoint and takes roughly 15 minutes
+  or more. Say which you chose and why in the first `progress` note, with the plan.
 - **When you split,** write the plan as above and size waves to the free slots, but leave room for
-  other jobs: at most 6 tasks in flight from this job unless the work item asks for more.
+  other jobs: at most 6 tasks in flight from this job unless the work item asks for more. Skip
+  per-piece tester checks when a later step (code review, end-to-end tests) checks the combined
+  branch; the combining developer's test run is the check in any case.
 - **Combine the pieces.** When they are back, send one `role:developer` task with each piece branch
   attached as its own git bundle: merge them in dependency order, run the repository's tests and
   return one branch.
-- **Return that branch as this step's branch.** `fetch_attachment` the developer's bundle into your
-  checkout, move your step branch to it (`git merge --ff-only refs/remotes/mbus/<combined branch>`),
-  then `settle` with a `reply`, `result.refs` naming the branch (`git.branch`) and head
-  (`git.commit`), and `attach: [{"format": "git-bundle", "path": ".", "branch": "<step branch>",
-  "expectedHead": "<its full SHA>"}]`. Later steps take the first git bundle of this step's latest
-  reply as its branch. Leave `base` out: for a workflow step the settle tool sends the whole history.
+- **Return that branch as this step's branch.** Use `fetch_attachment` on the developer's bundle
+  to get its ref (`refs/remotes/mbus/<branch>`) and full commit SHA. Pass those directly to
+  `settle` with a `reply`, a successful result, an allowed `outcome`, and `result.refs` naming the
+  branch (`git.branch`) and head (`git.commit`). Set `attach: [{"format": "git-bundle", "path": ".", "branch":
+  "refs/remotes/mbus/<branch>", "expectedHead": "<full SHA>"}]`. Omit `base`. Later steps take the first
+  git bundle of this step's latest reply as its branch.
 - **Send-backs.** When a later review sends the work back to this step, re-plan only the pieces its
   findings touch, then combine and return again.
 
