@@ -21,9 +21,9 @@ internal sealed class OpenPullRequestAction(
     private static readonly Uri GitHubApi = new("https://api.github.com/");
     private static readonly HttpClient AzureDevOps = new(new HttpClientHandler { AllowAutoRedirect = false });
     private static readonly Uri AzureDevOpsApi = new("https://dev.azure.com/");
-    private const string MentionPattern = @"@[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)?";
-    private static readonly Regex Mentions = new($"`{MentionPattern}`|{MentionPattern}");
-    private static readonly Regex EscapedMentions = new($"`{MentionPattern}`");
+    private static readonly Regex MentionPrefix = new(
+        @"(?<!\w)(?:@|&#0*64(?:;|(?![0-9]))|&#x0*40(?:;|(?![0-9a-f]))|&commat;?)+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private const string MergeQueueQuery = """
         query($owner: String!, $name: String!, $branch: String!) {
@@ -266,6 +266,13 @@ internal sealed class OpenPullRequestAction(
                     .ConfigureAwait(false);
                 if (queued.TryGetProperty("errors", out var enqueueErrors))
                 {
+                    if (existingPull)
+                    {
+                        var queue = await ReadPullQueueAsync(nodeId, secret, ct).ConfigureAwait(false);
+                        if (string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
+                            return Opened(reference);
+                    }
+
                     var queueNote = GitHubErrorNote(enqueueErrors, secret, out _);
                     return AutoMergeFailed(reference, queueNote is null
                         ? note ?? "GitHub did not enqueue the pull request."
@@ -583,7 +590,7 @@ internal sealed class OpenPullRequestAction(
             if (!string.IsNullOrWhiteSpace(summary))
             {
                 if (step == parameters.BranchFrom)
-                    branchSummary = EscapeMentions(summary.Trim().ReplaceLineEndings("\n"));
+                    branchSummary = StripMentions(summary.Trim().ReplaceLineEndings("\n"));
                 else
                     AppendStepText(summaries, step, summary);
             }
@@ -600,9 +607,9 @@ internal sealed class OpenPullRequestAction(
                 if (SecretScanner.Scan(exhibit.Name).Count > 0 || SecretScanner.Scan(exhibit.Caption).Count > 0)
                     throw new RunnerGit.CredentialInOutputException();
                 if (evidence.Length >= 1000) continue;
-                evidence.Append("- ").Append(LimitAgentText(EscapeMentions(exhibit.Name.ReplaceLineEndings(" ")), 200));
+                evidence.Append("- ").Append(LimitText(StripMentions(exhibit.Name.ReplaceLineEndings(" ")), 200));
                 if (!string.IsNullOrWhiteSpace(exhibit.Caption))
-                    evidence.Append(" — ").Append(LimitAgentText(EscapeMentions(exhibit.Caption.ReplaceLineEndings(" ")), 500));
+                    evidence.Append(" — ").Append(LimitText(StripMentions(exhibit.Caption.ReplaceLineEndings(" ")), 500));
                 evidence.Append('\n');
             }
         }
@@ -617,14 +624,14 @@ internal sealed class OpenPullRequestAction(
         var sectionLimit = github ? 16000 : 500;
         var intro = new StringBuilder();
         if (branchSummary is not null)
-            intro.Append("## Summary\n\n").Append(LimitAgentText(branchSummary, sectionLimit)).Append("\n\n");
+            intro.Append("## Summary\n\n").Append(LimitText(branchSummary, sectionLimit)).Append("\n\n");
         if (context.ServerUrl is { } server && context.Delivery.StepContext is { JobId.Length: > 0 } stepContext)
             intro.Append("[Workflow job](").Append(server.AbsoluteUri.TrimEnd('/')).Append("/jobs/")
                 .Append(Uri.EscapeDataString(stepContext.JobId)).Append(")\n\n");
         if (summaries.Length > 0)
-            intro.Append("## Step summaries\n\n").Append(LimitAgentText(summaries.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
+            intro.Append("## Step summaries\n\n").Append(LimitText(summaries.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
         if (notes.Length > 0)
-            intro.Append("## Step notes\n\n").Append(LimitAgentText(notes.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
+            intro.Append("## Step notes\n\n").Append(LimitText(notes.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
 
         var heading = intro.Append("## What changed and why\n\n").ToString();
         var bodyLimit = github ? Math.Max(descriptionLimit, heading.Length + 2400)
@@ -632,56 +639,44 @@ internal sealed class OpenPullRequestAction(
         var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
         var ending = "\n\n" + size.ReplaceLineEndings("\n");
         if (!string.IsNullOrWhiteSpace(howTested))
-            ending += "\n\n## How tested\n\n" + LimitAgentText(EscapeMentions(howTested.Trim().ReplaceLineEndings("\n")), 1000);
+            ending += "\n\n## How tested\n\n" + LimitText(StripMentions(howTested.Trim().ReplaceLineEndings("\n")), 1000);
 
         var footer = new StringBuilder();
         if (WorkItemLine(context, repositoryName, github) is { } workItem)
             footer.Append("\n\n").Append(workItem);
         var docsImpact = string.IsNullOrWhiteSpace(reportedDocsImpact)
             ? "not reported"
-            : LimitAgentText(EscapeMentions(reportedDocsImpact.Trim().ReplaceLineEndings(" ")), 200);
+            : LimitText(StripMentions(reportedDocsImpact.Trim().ReplaceLineEndings(" ")), 200);
         footer.Append("\n\nDocs impact: ").Append(docsImpact);
 
         const string evidenceHeading = "\n\n## Evidence\n\n";
         var evidenceBudget = bodyLimit - heading.Length - ending.Length - footer.Length - evidenceHeading.Length - 300;
         if (evidence.Length > 0 && evidenceBudget > 0)
-            ending += evidenceHeading + LimitAgentText(evidence.ToString().TrimEnd(), evidenceBudget);
+            ending += evidenceHeading + LimitText(evidence.ToString().TrimEnd(), evidenceBudget);
         ending += footer;
         var commits = changes is null ? "Commit history unavailable (base or head history is missing)."
             : string.IsNullOrWhiteSpace(changes.Value.Commits) ? "No commits since the base branch." : changes.Value.Commits;
         commits = string.Join('\n', commits.ReplaceLineEndings("\n").Split('\n').Where(line =>
             !line.TrimStart().StartsWith("Co-Authored-By:", StringComparison.OrdinalIgnoreCase)
             && !line.TrimStart().StartsWith("Signed-off-by:", StringComparison.OrdinalIgnoreCase)));
-        commits = EscapeMentions(commits);
-        var description = heading + LimitAgentText(commits, bodyLimit - heading.Length - ending.Length) + ending;
+        commits = StripMentions(commits);
+        var description = heading + LimitText(commits, bodyLimit - heading.Length - ending.Length) + ending;
         description += github ? LimitText(templateSection, 65536 - description.Length) : templateSection;
         if (SecretScanner.Scan(description).Count > 0)
             throw new RunnerGit.CredentialInOutputException();
         return description;
     }
 
-    private static string EscapeMentions(string text) =>
-        Mentions.Replace(text, match => match.Value[0] == '`' ? match.Value : $"`{match.Value}`");
+    private static string StripMentions(string text) =>
+        MentionPrefix.Replace(text, prefix =>
+        {
+            var end = prefix.Index + prefix.Length;
+            return end < text.Length && char.IsAsciiLetterOrDigit(text[end]) ? "" : prefix.Value;
+        });
 
     private static void AppendStepText(StringBuilder section, string step, string text) =>
         section.Append("### ").Append(step).Append("\n\n")
-            .Append(EscapeMentions(text.Trim().ReplaceLineEndings("\n"))).Append("\n\n");
-
-    private static string LimitAgentText(string text, int length)
-    {
-        if (length > 0 && text.Length > length)
-        {
-            var end = length - 1;
-            foreach (var mention in EscapedMentions.EnumerateMatches(text))
-            {
-                if (mention.Index >= end) break;
-                if (mention.Index + mention.Length > end)
-                    return text[..mention.Index] + "…";
-            }
-        }
-
-        return LimitText(text, length);
-    }
+            .Append(StripMentions(text.Trim().ReplaceLineEndings("\n"))).Append("\n\n");
 
     private static string LimitText(string text, int length)
     {

@@ -44,31 +44,37 @@ internal sealed record PullRequestReport(string? HowTested = null, string? DocsI
         if (text is null) return report;
 
         string? fence = null;
-        var lines = new List<string>();
+        var block = new StringBuilder();
+        var lines = new List<(string Text, bool IsFence)>();
         foreach (var raw in text.ReplaceLineEndings("\n").Split('\n'))
         {
             var line = raw.Trim();
             var marker = Fence.Match(line);
             if (fence is not null)
             {
+                block.Append('\n').Append(raw);
                 if (marker.Success && marker.Value[0] == fence[0] && marker.Length >= fence.Length
                     && marker.Length == line.Length)
+                {
+                    lines.Add((block.ToString(), true));
                     fence = null;
+                }
             }
             else if (marker.Success)
             {
                 fence = marker.Value;
-                lines.Add("");
+                block.Clear().Append(raw);
             }
             else
             {
-                lines.Add(raw.TrimEnd());
+                lines.Add((raw.TrimEnd(), false));
             }
         }
 
         for (var i = 0; i < lines.Count; i++)
         {
-            var line = lines[i].TrimStart();
+            if (lines[i].IsFence) continue;
+            var line = lines[i].Text.TrimStart();
             var heading = Heading.Match(line);
             var label = heading.Success ? line[heading.Length..] : line;
             var field = heading.Success ? ReportHeading.Match(label) : ReportLine.Match(label);
@@ -80,13 +86,20 @@ internal sealed record PullRequestReport(string? HowTested = null, string? DocsI
             {
                 while (i + 1 < lines.Count)
                 {
-                    var next = lines[i + 1].TrimStart();
+                    var (raw, isFence) = lines[i + 1];
+                    var next = raw.TrimStart();
+                    if (next.Length == 0 && heading.Success && value.Length == 0)
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (isFence && !heading.Success) break;
                     if (Heading.IsMatch(next)
                         || KeyLine.IsMatch(next) || ReportLine.IsMatch(next)
                         || next.Length == 0)
                         break;
                     if (value.Length > 0) value.Append('\n');
-                    value.Append(lines[i + 1]);
+                    value.Append(raw);
                     i++;
                 }
             }

@@ -1217,7 +1217,7 @@ If the service does not advertise `workflows`, the inventory omits all
   the docs impact line. Steps can opt in to publishing notes with a string
   `prNotes` property in the reply's structured `data`. The general reply
   details stay private apart from explicitly labelled report values. The runner
-  scans description sources for secrets, escapes mentions in agent-written
+  scans description sources for secrets, strips mention prefixes from agent-written
   text, and limits their length to fit the description.
   On GitHub, `autoMerge: true` requests squash auto-merge for ordinary branches
   and defers to the queue's merge method for queue-backed branches. If GitHub

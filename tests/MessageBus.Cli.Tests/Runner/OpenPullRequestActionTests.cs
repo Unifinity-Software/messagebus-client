@@ -24,7 +24,7 @@ public sealed class OpenPullRequestActionTests
         "", "1. dotnet build: passed\n2) dotnet test: passed", null)]
     [InlineData(null, "how-tested: ran build\ndocs-impact: none (internal)",
         "", "ran build", "none (internal)")]
-    [InlineData(null, "## **How tested**\nBuild passed.\n\nPrivate paragraph.\n## Docs-impact\nNone\n## Notes\nIgnored",
+    [InlineData(null, "## **How tested**\n\nBuild passed.\n\nPrivate paragraph.\n## Docs-impact\nNone\n## Notes\nIgnored",
         "", "Build passed.", "None")]
     [InlineData("""
         {"outputs":{"How tested":" from outputs ","docs-impact":false},"docs impact":" from data "}
@@ -33,6 +33,8 @@ public sealed class OpenPullRequestActionTests
         "````md\n```\nHow tested: ignored\n````\nDocs impact:   \n~~~\n## How tested\nIgnored\n~~~",
         "How tested: from summary\nDocs impact: from summary", "from summary", "from summary")]
     [InlineData(null, "## How tested\nBuild passed.\nprivate-review: internal notes", "", "Build passed.", null)]
+    [InlineData(null, "## How tested\n\n```sh\ndotnet build\n\ndotnet test\n```\n\nPrivate paragraph.",
+        "", "```sh\ndotnet build\n\ndotnet test\n```", null)]
     [InlineData(null, "Unrelated prose mentions how-tested: ignored.", "## Docs impact\n  ", null, null)]
     public void Reads_reported_values_from_the_reply(string? data, string details, string summary,
         string? howTested, string? docsImpact)
@@ -60,9 +62,10 @@ public sealed class OpenPullRequestActionTests
     [InlineData(false, true, null, HttpStatusCode.OK, 0, false, false, HttpStatusCode.Forbidden)]
     [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true, true, HttpStatusCode.Forbidden)]
     [InlineData(false, true, "Merge method is not allowed for this branch.", HttpStatusCode.OK, 0, false, false, HttpStatusCode.Forbidden)]
+    [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true, true, null, true)]
     public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge,
         string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0, bool usesQueue = false,
-        bool enqueueSucceeds = false, HttpStatusCode? queueFailure = null)
+        bool enqueueSucceeds = false, HttpStatusCode? queueFailure = null, bool failRedeliveryLookup = false)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
@@ -79,11 +82,11 @@ public sealed class OpenPullRequestActionTests
         await PreparePushAsync(context, remote);
         var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
         await File.WriteAllTextAsync(Path.Combine(input, "branch.txt"), "topic/reviewed\n", TestContext.Current.CancellationToken);
-        await File.WriteAllTextAsync(Path.Combine(input, "summary.txt"), "Implemented due dates for @reviewer and @org/team.", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(input, "summary.txt"), "Implemented due dates for @reviewer and @org/team. Run `npm i @types/node`. Email dev@example.test.", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(Path.Combine(input, "exhibits.json"),
             """[{"name":"preview.png","caption":"Due date editor","mediaType":"image/png","size":12}]""", TestContext.Current.CancellationToken);
         var review = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "review")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(review, "summary.txt"), "Tests reviewed by `@reviewer`.", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(review, "summary.txt"), "Tests reviewed by `@reviewer`. Stray ` before @stray and escaped \\` before @escaped. Thanks &#64;user, &#X40;hex, &CoMmAt;team and @&#64stacked.", TestContext.Current.CancellationToken);
 
         var ct = TestContext.Current.CancellationToken;
         var run = action.RunAsync(context, ct);
@@ -170,12 +173,16 @@ public sealed class OpenPullRequestActionTests
         {
             api.QueuedHead = pushedHead;
             api.Methods.Clear();
+            api.FailNextPullQueueLookup = failRedeliveryLookup;
 
             var repeated = await action.RunAsync(context, ct);
 
             Assert.Equal(SettleStatus.Succeeded, repeated.Status);
-            Assert.Equal(["GET", "QUEUE", "PR_QUEUE"], api.Methods);
-            Assert.Equal(1, api.AutoMergeRequests);
+            Assert.Equal("opened", repeated.Outcome);
+            Assert.Equal(failRedeliveryLookup
+                ? ["GET", "QUEUE", "PR_QUEUE", "POST", "ENQUEUE", "PR_QUEUE"]
+                : ["GET", "QUEUE", "PR_QUEUE"], api.Methods);
+            Assert.Equal(failRedeliveryLookup ? 2 : 1, api.AutoMergeRequests);
         }
 
         Assert.DoesNotContain(Token, log.ToString());
@@ -193,7 +200,7 @@ public sealed class OpenPullRequestActionTests
             Assert.Contains("- preview.png — Due date editor", api.Description);
             Assert.EndsWith("Fixes #17\n\nDocs impact: not reported", api.Description);
             Assert.DoesNotContain("[Workflow job]", api.Description);
-            Assert.StartsWith("## Summary\n\nImplemented due dates for `@reviewer` and `@org/team`.\n\n## Step summaries\n\n### review\n\nTests reviewed by `@reviewer`.", api.Description);
+            Assert.StartsWith("## Summary\n\nImplemented due dates for reviewer and org/team. Run `npm i types/node`. Email dev@example.test.\n\n## Step summaries\n\n### review\n\nTests reviewed by `reviewer`. Stray ` before stray and escaped \\` before escaped. Thanks user, hex, team and stacked.", api.Description);
         }
     }
 
@@ -279,15 +286,15 @@ public sealed class OpenPullRequestActionTests
 
             ### design
 
-            Notes for design from `@org/team`.
+            Notes for design from org/team.
 
             ### implement
 
-            Notes for implement from `@org/team`.
+            Notes for implement from org/team.
 
             ### review
 
-            Notes for review from `@org/team`.
+            Notes for review from org/team.
             """.ReplaceLineEndings("\n"), api.Description);
         Assert.Contains("…\n\n## What changed and why", api.Description);
         Assert.DoesNotContain(privateValue, api.Description);
@@ -349,7 +356,7 @@ public sealed class OpenPullRequestActionTests
             .RunAsync(context, TestContext.Current.CancellationToken);
 
         Assert.Equal(SettleStatus.Succeeded, result.Status);
-        Assert.Contains("Réglage 🚀 requested by `@example` and `@example/team`.", api.Description);
+        Assert.Contains("Réglage 🚀 requested by example and example/team.", api.Description);
         Assert.DoesNotContain("Co-Authored-By:", api.Description);
         Assert.DoesNotContain("Signed-off-by:", api.Description);
         Assert.DoesNotContain('\r', api.Description);
@@ -451,7 +458,7 @@ public sealed class OpenPullRequestActionTests
             var attachment = await inputs.AttachmentAsync("att_code", "code.bundle",
                 await File.ReadAllBytesAsync(bundlePath, ct), AttachmentFormat.GitBundle, "topic/reviewed");
             inputs.Reply(context.Delivery, "implement", "Implemented due dates.",
-                "## How tested\nran X, passed\n\nPrivate unlabelled paragraph.\ndocs-impact: none (internal)", [attachment]);
+                "## How tested\n\nran X, passed\n\nPrivate unlabelled paragraph.\ndocs-impact: none (internal)", [attachment]);
             inputs.Reply(context.Delivery, "review", "Reviewed the change.",
                 "how-tested: review only\ndocs-impact: review only", []);
             var prepared = await StepInputs.PrepareAsync(context.Delivery, workspace, inputs.Source,
@@ -620,7 +627,7 @@ public sealed class OpenPullRequestActionTests
                 Assert.DoesNotContain("Fixes ", description);
                 Assert.EndsWith("Work item: https://github.com/example/repo/issues/17\n\nDocs impact: not reported", description);
                 Assert.DoesNotContain("@review", description);
-                Assert.StartsWith("## Summary\n\n" + new string('x', 493) + " …", description);
+                Assert.StartsWith("## Summary\n\n" + new string('x', 493) + " revie…", description);
                 return scenario == "conflict" ? new(HttpStatusCode.Conflict)
                     : new(HttpStatusCode.Created) { Content = new StringContent(azurePull) };
             }
@@ -772,6 +779,7 @@ public sealed class OpenPullRequestActionTests
         public int QueueQueries { get; private set; }
         public int PullQueueQueries { get; private set; }
         public string? QueuedHead { get; set; }
+        public bool FailNextPullQueueLookup { get; set; }
         public int AutoMergeRequests { get; private set; }
         public string? EnqueuedHead { get; private set; }
 
@@ -839,6 +847,11 @@ public sealed class OpenPullRequestActionTests
                     PullQueueQueries++;
                     Methods[^1] = "PR_QUEUE";
                     Assert.Equal("PR_example", variables.GetProperty("id").GetString());
+                    if (FailNextPullQueueLookup)
+                    {
+                        FailNextPullQueueLookup = false;
+                        return Response(HttpStatusCode.ServiceUnavailable, """{"errors":[{"message":"Queue temporarily unavailable."}]}""");
+                    }
                     return Response(HttpStatusCode.OK, JsonSerializer.Serialize(new
                     {
                         data = new
@@ -851,7 +864,7 @@ public sealed class OpenPullRequestActionTests
                         },
                     }));
                 }
-                Assert.Equal(1, QueueQueries);
+                Assert.Single(Methods, method => method == "QUEUE");
                 var input = variables.GetProperty("input");
                 Assert.Equal("PR_example", input.GetProperty("pullRequestId").GetString());
                 if (query.Contains("enqueuePullRequest", StringComparison.Ordinal))
@@ -859,6 +872,8 @@ public sealed class OpenPullRequestActionTests
                     Assert.True(usesQueue);
                     Methods[^1] = "ENQUEUE";
                     EnqueuedHead = input.GetProperty("expectedHeadOid").GetString();
+                    if (QueuedHead is not null)
+                        return Response(HttpStatusCode.OK, """{"errors":[{"message":"Pull request is already queued."}]}""");
                     return Response(HttpStatusCode.OK, enqueueSucceeds
                         ? """{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_example"}}}}"""
                         : """{"errors":[{"message":"Required checks are pending."}]}""");
