@@ -22,22 +22,21 @@ Orchestrate step), before the first `send`. mbus is only faster than one agent a
 tasks run at once: a coordinator that sends one task, waits for it, ships it and only then sends
 the next is slower than doing the work itself.
 
-1. **Read the capacity.** `directory {}` (or `mbus roles --online`) gives each role's free slots
-   (`freeSlots`) and each agent's `slotsFree` on its machine. For an `owner-runners` job count
-   only the owner's machines. That number is how many tasks should run at once.
+1. **Read the capacity.** `directory {}` (or `mbus roles --online`) shows free slots by role
+   (`freeSlots`) and by agent (`slotsFree`). For an `owner-runners` job, count only the owner's
+   machines. Free slots set the pace at which queued tasks can start.
 2. **Find the seams.** Split the work item into small tasks and, by reading the code, list the
    files each one changes. Tasks whose files don't overlap run side by side. A file several tasks
    need (a shared type, a route table, a test fixture or snapshot) becomes its own small first
    task, or one task owns it and the others wait for that task only. Never serialise the rest
    because of one shared file.
-3. **Write the plan before you send.** One line per task: what it does, role, files it owns, which
-   tasks it waits for, wave. Size the first wave to the free slots and aim to fill them; a wave of
-   one task needs a reason written next to it. Show it once as the checklist
-   ([reference/terminal-output.md](reference/terminal-output.md)) and keep it where a resumed
-   coordinator finds it: as the first `progress` note of an Orchestrate step, and in a session at
-   the start of each task's `title` (`W1 T3 Settings page`).
-4. **Send each wave with one `send_many`.** Send a waiting task as soon as the tasks it waits for
-   are done, not when its whole wave is.
+3. **Write the plan before you send.** Give each task one line with its goal, role, files and
+   dependencies. Show the checklist once ([reference/terminal-output.md](reference/terminal-output.md)).
+   Put the plan in the first `progress` note of an Orchestrate step. In a session, put the task
+   number at the start of each task's `title` (`T3 Settings page`).
+4. **Send everything that is ready at once.** Use one `send_many` for multiple ready tasks.
+   The queue holds tasks that can't run yet. Send each dependent task as soon as all its
+   prerequisites are done.
 5. **Each brief names the files the task owns** and tells the worker to change no others (and to
    say so in its summary if it must). Two tasks never own the same file.
 6. **Verification is fleet work too.** Send each returned branch's checks (rebase, typecheck,
@@ -48,11 +47,10 @@ the next is slower than doing the work itself.
    user's or the repository's rules have you ship pull requests, rebase each branch, push it and
    open its pull request as soon as it passes, and merge by those rules (with a merge queue, queue
    it then). Never hold a verified branch back to ship branches in order.
-7. **Check utilisation every time you wait.** If a task is ready to start (everything it waits for
-   is done) and its role still has free slots, the plan is wrong: re-plan and send more. Every
-   progress line says tasks running against free slots (`6 running, 10 slots free`).
+7. **Report running and queued tasks.** Before each wait, send any newly ready tasks. Include
+   both counts in every progress line (`6 running, 10 queued`).
 
-**Don't:** send one task at a time; wait for merges before starting unrelated work; do the checks
+**Don't:** hold ready tasks for free slots; wait for merges before starting unrelated work; do the checks
 yourself (builds, tests or browser checks in your own session, one branch at a time); write the
 code yourself instead of sending it; send a brief without file ownership (workers then change the
 same files and collide).
@@ -65,10 +63,9 @@ The step's coordinator decides the split itself.
   it touches. If the change is small or tightly coupled, don't split: send it as one
   `role:developer` task. Split only when each piece is file-disjoint and takes roughly 15 minutes
   or more. Say which you chose and why in the first `progress` note, with the plan.
-- **When you split,** write the plan as above and size waves to the free slots, but leave room for
-  other jobs: at most 6 tasks in flight from this job unless the work item asks for more. Skip
-  per-piece tester checks when a later step (code review, end-to-end tests) checks the combined
-  branch; the combining developer's test run is the check in any case.
+- **When you split,** write the plan as above and send all ready pieces at once. The queue holds
+  pieces until eligible slots open. Skip per-piece tester checks when a later step (code review, end-to-end tests)
+  checks the combined branch; the combining developer's test run is the check in any case.
 - **Combine the pieces.** When they are back, send one `role:developer` task with each piece branch
   attached as its own git bundle: merge them in dependency order, run the repository's tests and
   return one branch.
@@ -258,8 +255,8 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    when sending fetched work. After acquiring tracker claims, call `open_inbox {}` once: answers to what you
    send then also go to this session's inbox, and one that arrives after this session has closed resumes this same session
    on this machine through its runner ([reference/tool-calls.md](reference/tool-calls.md#late-answers)).
-   For each task create a local branch, then send each wave with one `send_many` (`send` for a
-   single task) with the task body from
+   Create a local branch for each task. Send all ready tasks in one `send_many` (or use `send` for
+   a single ready task). Use the task body from
    [reference/tool-calls.md](reference/tool-calls.md#task-body). Attach code as
    `{format: "git-bundle", path: <repo>, branch: <task branch>}` and leave `base` out: mbus sends
    only the commits since it last sent that role the repository, and if a runner lacks the rest,
@@ -276,9 +273,9 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    agents, such as a review, has one copy per agent, each with that agent's own result; judge each
    one) and its `replies` (only the answers that were posted, which can be fewer), `fetch_attachment`
    any returned git bundle into the repository, review the diff, and merge it into the work item's
-   branch. As each task finishes, send the tasks that were waiting only for it, and check
-   utilisation before the next `wait`. A task that failed for a reason outside its code (an agent not signed in, a missing tool
-   the user then installed): `retry {threadId, note}` once the cause is fixed. Returned work that
+   branch. Send all tasks whose prerequisites are now done before the next `wait`. Report how
+   many tasks are running and how many are queued. A task that failed for a reason outside its
+   code (an agent not signed in, a missing tool the user then installed): `retry {threadId, note}` once the cause is fixed. Returned work that
    needs changes: one `task.fix` to the same agent (`agent:<agentId>`) with the original implementation
    thread as its parent. When the fix requires verification, target the original role and include
    the required checks and its own pinned input commit. After two failed attempts
