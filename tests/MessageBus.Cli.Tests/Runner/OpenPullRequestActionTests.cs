@@ -241,7 +241,7 @@ public sealed class OpenPullRequestActionTests
             Notes for review.
 
             ## What changed and why
-            """, api.Description);
+            """.ReplaceLineEndings("\n"), api.Description);
         Assert.EndsWith(withTemplate ? "Docs impact: not reported\n\n" + template : "Docs impact: not reported", api.Description);
     }
 
