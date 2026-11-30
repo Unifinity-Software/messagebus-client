@@ -21,7 +21,9 @@ internal sealed class IsolatedHttpsServer : IAsyncDisposable
         public string? Header(string name) => Headers.GetValueOrDefault(name);
     }
 
-    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    // One port on both loopbacks: clients dial "localhost", which Windows resolves to ::1 first, and a
+    // port that answers only on 127.0.0.1 costs every connection about two seconds of fallback there.
+    private readonly TcpListener[] _listeners = [];
     private readonly CancellationTokenSource _stop;
     private readonly CancellationTokenRegistration _stopTrace;
     private readonly ITestOutputHelper _output;
@@ -75,14 +77,14 @@ internal sealed class IsolatedHttpsServer : IAsyncDisposable
         using var withKey = issued.CopyWithPrivateKey(leafKey);
             Trace("importing server certificate");
             _leaf = ServerCertificate(withKey);
-            _listener.Start();
-            Origin = $"https://localhost:{((IPEndPoint)_listener.LocalEndpoint).Port}";
-            _serving = AcceptAsync();
+            _listeners = ListenOnLoopbacks();
+            Origin = $"https://localhost:{((IPEndPoint)_listeners[0].LocalEndpoint).Port}";
+            _serving = Task.WhenAll(_listeners.Select(AcceptAsync));
             Trace("listener ready");
         }
         catch
         {
-            _listener.Stop();
+            foreach (var listener in _listeners) listener.Stop();
             _leaf?.Dispose();
             _root?.Dispose();
             _stopTrace.Dispose();
@@ -137,13 +139,41 @@ internal sealed class IsolatedHttpsServer : IAsyncDisposable
         SslOptions = new() { CertificateChainPolicy = ChainPolicy() },
     };
 
-    private async Task AcceptAsync()
+    private static TcpListener[] ListenOnLoopbacks()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var v4 = new TcpListener(IPAddress.Loopback, 0);
+            v4.Start();
+            if (!Socket.OSSupportsIPv6) return [v4];
+            var v6 = new TcpListener(IPAddress.IPv6Loopback, ((IPEndPoint)v4.LocalEndpoint).Port);
+            try
+            {
+                v6.Start();
+                return [v4, v6];
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+            {
+                // Something else holds this port on ::1. Take another pair instead of serving half of localhost.
+                v6.Dispose();
+                v4.Dispose();
+                if (attempt == 10) throw;
+            }
+            catch (SocketException)
+            {
+                v6.Dispose(); // No ::1 to bind here (IPv6 is off on loopback), so 127.0.0.1 is all of localhost.
+                return [v4];
+            }
+        }
+    }
+
+    private async Task AcceptAsync(TcpListener listener)
     {
         try
         {
             while (true)
             {
-                var socket = await _listener.AcceptTcpClientAsync(_stop.Token);
+                var socket = await listener.AcceptTcpClientAsync(_stop.Token);
                 _sockets.TryAdd(socket, 0);
                 _connections.Enqueue(ServeAsync(socket, Interlocked.Increment(ref _nextConnection)));
             }
@@ -270,7 +300,7 @@ internal sealed class IsolatedHttpsServer : IAsyncDisposable
         Trace("stopping fixture");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var cancelling = _stop.CancelAsync();
-        _listener.Stop();
+        foreach (var listener in _listeners) listener.Stop();
         try
         {
             Trace("joining cancellation and accept loop");
