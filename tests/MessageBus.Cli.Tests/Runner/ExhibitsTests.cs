@@ -150,17 +150,20 @@ public sealed class ExhibitsTests
         using var metadata = Metadata(uploaded);
         Assert.True(metadata.RootElement.GetProperty("locked").GetBoolean());
         Assert.Equal(original.Length, metadata.RootElement.GetProperty("size").GetInt64());
-        var bytes = Content(uploaded);
-        Assert.StartsWith("mbus-sealed-exhibit/1\n", Encoding.UTF8.GetString(bytes));
         Assert.DoesNotContain("A private workflow diagram", uploaded.BodyText);
-        using var input = new MemoryStream(bytes);
-        Assert.Equal("mbus-sealed-exhibit/1", Encoding.ASCII.GetString((await PipeRunTools.ReadLineAsync(input, 100, Ct))!));
-        var encryption = MessageBusJson.Deserialize<EncryptionInfo>(Encoding.UTF8.GetString((await PipeRunTools.ReadLineAsync(input, 16384, Ct))!))!;
-        Assert.Equal(info.KeyId, encryption.KeyId);
-        using var opened = new MemoryStream();
-        await MessageCrypto.OpenAsync(input, opened, encryption, ring, Ct);
-        Assert.Equal(original, opened.ToArray());
+        Assert.Equal(original, await OpenContentAsync(uploaded, info.KeyId, ring, Ct));
         Assert.Empty(Directory.EnumerateFiles(machine.Home, "exhibit-*"));
+    }
+
+    internal static async Task<byte[]> OpenContentAsync(RecordedRequest request, string keyId, KeyRing ring, CancellationToken ct)
+    {
+        using var input = new MemoryStream(Content(request));
+        Assert.Equal("mbus-sealed-exhibit/1", Encoding.ASCII.GetString((await PipeRunTools.ReadLineAsync(input, 100, ct))!));
+        var encryption = MessageBusJson.Deserialize<EncryptionInfo>(Encoding.UTF8.GetString((await PipeRunTools.ReadLineAsync(input, 16384, ct))!))!;
+        Assert.Equal(keyId, encryption.KeyId);
+        using var opened = new MemoryStream();
+        await MessageCrypto.OpenAsync(input, opened, encryption, ring, ct);
+        return opened.ToArray();
     }
 
     [Theory]
@@ -354,7 +357,7 @@ public sealed class ExhibitsTests
         return JsonDocument.Parse(text[start..text.IndexOf("\r\n", start, StringComparison.Ordinal)]);
     }
 
-    private static byte[] Content(RecordedRequest request)
+    internal static byte[] Content(RecordedRequest request)
     {
         var text = Encoding.Latin1.GetString(request.Body);
         var part = text.IndexOf("name=content", StringComparison.Ordinal);

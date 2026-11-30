@@ -89,7 +89,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
         try
         {
             string? hash = null;
-            if (file.Length <= DocumentHashLimit && (kind == "document" || IsTextMediaType(mediaType)))
+            if (file.Length <= DocumentHashLimit && IsTextMediaType(mediaType))
             {
                 using var reader = new StreamReader(file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
                 var text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);

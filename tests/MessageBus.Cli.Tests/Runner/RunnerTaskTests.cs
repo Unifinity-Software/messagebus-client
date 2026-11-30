@@ -185,34 +185,63 @@ public sealed class RunnerTaskTests
     }
 
     [Theory]
-    [InlineData("Design summary", false, false)]
-    [InlineData(null, false, false)]
-    [InlineData("Design summary", true, false)]
-    [InlineData("Design summary", false, true)]
-    public async Task Workflow_result_exhibit_is_optional_for_successful_settlement(string? summary, bool uploadFails, bool uploadFirst)
+    [InlineData(false, false, false, "success")]
+    [InlineData(true, true, false, "success")]
+    [InlineData(true, false, true, "success")]
+    [InlineData(true, false, false, "success")]
+    [InlineData(true, false, false, "fallback")]
+    [InlineData(false, false, false, "empty")]
+    [InlineData(false, false, false, "refused")]
+    [InlineData(false, false, false, "deduplicated")]
+    [InlineData(false, false, false, "stalled")]
+    public async Task Workflow_result_exhibit_respects_reply_privacy_and_is_optional_for_settlement(
+        bool locked, bool privateOutput, bool roleSealed, string scenario)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows() && InsideRun.Now, "Windows task sandbox blocks named-pipe clients.");
         var ct = TestContext.Current.CancellationToken;
+        var summary = scenario == "empty" ? null : "Design summary";
+        var uploadFirst = scenario == "deduplicated";
         using var server = new ApprovalImpactTests.Harness();
         using var key = KeyPair.GenerateP256();
+        using var roleKey = KeyPair.GenerateP256();
         using var log = new StringWriter();
         var info = new PublicKeyInfo
         {
             KeyId = "ek_workspace", Scope = KeyScope.Workspace, Version = 1, Algorithm = key.Algorithm,
             PublicKey = key.PublicKey.ToBase64(), Fingerprint = key.PublicKey.Fingerprint, CreatedAt = server.Machine.Time.GetUtcNow(),
         };
+        var roleInfo = info with
+        {
+            KeyId = "ek_reviewer", Scope = KeyScope.Role, Owner = "reviewer",
+            PublicKey = roleKey.PublicKey.ToBase64(), Fingerprint = roleKey.PublicKey.Fingerprint,
+        };
+        using var ring = new KeyRing().Add(info.KeyId, key);
         server.Machine.Server.On(HttpMethod.Get, "/api/caller", _ => new(HttpStatusCode.OK)
         { Content = new StringContent("""{"subjectId":"person_test","permissions":[]}""") });
         server.Machine.Server.On(HttpMethod.Get, "/api/w/ws_test/keys",
-            _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([info]));
+            _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([info, roleInfo]));
         server.Machine.Server.On(HttpMethod.Get, "/api/w/ws_test/keys/rotation",
-            _ => FakeServer.Json<IReadOnlyList<KeyRotationState>>([new() { Scope = KeyScope.Workspace, Key = info }]));
+            request => FakeServer.Json<IReadOnlyList<KeyRotationState>>(request.Uri.Query switch
+            {
+                "?scope=workspace" => [new() { Scope = KeyScope.Workspace, Key = info }],
+                "?scope=role&owner=reviewer" => [new() { Scope = KeyScope.Role, Owner = roleInfo.Owner, Key = roleInfo }],
+                _ => [],
+            }));
         server.Machine.Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(new ServerCapabilitiesResponse
         { Product = "messagebus.ai", Capabilities = [WorkflowCapabilities.Workflows] }));
         const string route = "/api/w/ws_test/jobs/job_test/steps/design/exhibits";
-        server.Machine.Server.On(HttpMethod.Post, route, _ => uploadFails
-            ? new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Test upload failure") }
-            : new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"ex_result"}""") });
+        var uploadStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Machine.Server.OnAsync(HttpMethod.Post, route, async (_, token) =>
+        {
+            if (scenario == "stalled")
+            {
+                uploadStarted.SetResult(token);
+                await new TaskCompletionSource().Task.WaitAsync(token);
+            }
+            return scenario == "refused"
+                ? new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Test upload failure") }
+                : new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"ex_result"}""") };
+        });
 
         var pipe = new PipeRunTools((request, stream, token) => LocalServer.RunAsync(request.WithExhibits(server.Options with
         {
@@ -227,8 +256,12 @@ public sealed class RunnerTaskTests
             StepContext = new StepContext
             {
                 JobId = "job_test", StepId = "design", StepName = "Design", Round = 1, AllowedOutcomes = ["done"], Inputs = [],
+                KeepExhibitsLocked = locked,
             },
         };
+
+        if (roleSealed)
+            task = task with { Envelope = task.Envelope with { ReplyTo = new RoleTarget { Role = "reviewer" } } };
 
         Assert.True((await h.DeliverAsync(task)).Accepted);
         var session = await tools.Started.Task.WaitAsync(ct);
@@ -251,9 +284,13 @@ public sealed class RunnerTaskTests
                     ["result"] = new JsonObject
                     {
                         ["status"] = "succeeded", ["summary"] = summary,
-                        ["outputs"] = new JsonObject { ["customer-note"] = null },
+                        ["outputs"] = privateOutput ? new JsonObject { ["customer-note"] = null } : null,
                     },
-                    ["reply"] = summary is null ? null : new JsonObject { ["summary"] = replySummary, ["details"] = details },
+                    ["reply"] = summary is null ? null : new JsonObject
+                    {
+                        ["summary"] = scenario == "fallback" ? null : replySummary,
+                        ["details"] = details,
+                    },
                 }, ct);
             Assert.True(accepted.Succeeded, accepted.Error?.Message);
         }
@@ -262,7 +299,18 @@ public sealed class RunnerTaskTests
             tools.CallsComplete.TrySetResult();
         }
 
-        var result = (await h.Service.SettledAsync(task.DeliveryId)).Result;
+        var settlement = h.Service.SettledAsync(task.DeliveryId);
+        if (scenario == "stalled")
+        {
+            Assert.Same(uploadStarted.Task, await Task.WhenAny(uploadStarted.Task, settlement).WaitAsync(ct));
+            var token = await uploadStarted.Task;
+            h.Time.Advance(TimeSpan.FromSeconds(29));
+            Assert.False(token.IsCancellationRequested);
+            h.Time.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(token.IsCancellationRequested);
+        }
+
+        var result = (await settlement).Result;
         Assert.Equal(SettleStatus.Succeeded, result.Status);
         Assert.Equal("done", result.Outcome);
         if (summary is null)
@@ -272,18 +320,22 @@ public sealed class RunnerTaskTests
             return;
         }
 
-        var upload = server.Machine.Server.Single(HttpMethod.Post, route);
-        Assert.Contains(summary, upload.BodyText);
-        Assert.DoesNotContain(replySummary, upload.BodyText);
-        Assert.DoesNotContain(details, upload.BodyText);
-        Assert.Contains("\"kind\":\"document\"", upload.BodyText);
         var reply = Assert.Single(server.Calls);
         Assert.Null(reply["reply"]);
-        Assert.NotNull(reply["sealedReply"]);
-        if (uploadFails)
+        Assert.Equal(roleSealed ? roleInfo.KeyId : info.KeyId, (string?)reply["sealedReply"]?["encryption"]?["keyId"]);
+        var upload = server.Machine.Server.Single(HttpMethod.Post, route);
+        var content = locked
+            ? await ExhibitsTests.OpenContentAsync(upload, info.KeyId, ring, ct)
+            : ExhibitsTests.Content(upload);
+        var expected = locked && !privateOutput && !roleSealed
+            ? (scenario == "fallback" ? summary : replySummary) + "\n\n" + details
+            : uploadFirst ? summary + "\r\n  " : summary;
+        Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(content));
+        Assert.Contains("\"kind\":\"document\"", upload.BodyText);
+        if (scenario is "refused" or "stalled")
         {
             Assert.Empty(result.Refs);
-            Assert.Contains("Test upload failure", log.ToString());
+            Assert.Contains(scenario == "stalled" ? "timed out" : "Test upload failure", log.ToString());
         }
         else
         {
