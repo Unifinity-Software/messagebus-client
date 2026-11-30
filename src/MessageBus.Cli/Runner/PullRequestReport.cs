@@ -83,7 +83,7 @@ internal sealed record PullRequestReport(string? HowTested = null, string? DocsI
                     var next = lines[i + 1].TrimStart();
                     if (Heading.IsMatch(next)
                         || KeyLine.IsMatch(next) || ReportLine.IsMatch(next)
-                        || (!heading.Success && next.Length == 0))
+                        || next.Length == 0)
                         break;
                     if (value.Length > 0) value.Append('\n');
                     value.Append(lines[i + 1]);

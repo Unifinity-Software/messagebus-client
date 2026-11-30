@@ -21,10 +21,24 @@ internal sealed class OpenPullRequestAction(
     private static readonly Uri GitHubApi = new("https://api.github.com/");
     private static readonly HttpClient AzureDevOps = new(new HttpClientHandler { AllowAutoRedirect = false });
     private static readonly Uri AzureDevOpsApi = new("https://dev.azure.com/");
+    private const string MentionPattern = @"@[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)?";
+    private static readonly Regex Mentions = new($"`{MentionPattern}`|{MentionPattern}");
+    private static readonly Regex EscapedMentions = new($"`{MentionPattern}`");
+
     private const string MergeQueueQuery = """
         query($owner: String!, $name: String!, $branch: String!) {
           repository(owner: $owner, name: $name) {
             mergeQueue(branch: $branch) { id }
+          }
+        }
+        """;
+    private const string PullQueueQuery = """
+        query($id: ID!) {
+          node(id: $id) {
+            ... on PullRequest {
+              isMergeQueueEnabled
+              mergeQueueEntry { headCommit { oid } }
+            }
           }
         }
         """;
@@ -121,6 +135,7 @@ internal sealed class OpenPullRequestAction(
             operation = "Look up the open pull request";
             var found = await FindAsync(lookup, credential.Secret, cancellationToken).ConfigureAwait(false);
 
+            var existingPull = found is not null;
             string? headSha = null;
             var alreadyMerged = false;
             if (found is null)
@@ -155,7 +170,10 @@ internal sealed class OpenPullRequestAction(
                 }, cancellationToken).ConfigureAwait(false);
                 // Another delivery can create the PR after the lookup and before this request.
                 if (response.StatusCode == HttpStatusCode.UnprocessableEntity)
+                {
                     found = await FindAsync(lookup, credential.Secret, cancellationToken).ConfigureAwait(false);
+                    existingPull = found is not null;
+                }
                 found ??= await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
             }
 
@@ -175,7 +193,7 @@ internal sealed class OpenPullRequestAction(
                 headSha ??= await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
                     .ConfigureAwait(false);
                 return await EnableAutoMergeAsync(pulls, found.Value, reference, owner, name, parameters.Base,
-                    headSha, credential.Secret, cancellationToken)
+                    headSha, existingPull, credential.Secret, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -192,7 +210,7 @@ internal sealed class OpenPullRequestAction(
     }
 
     private async Task<SettleResult> EnableAutoMergeAsync(string pulls, JsonElement pull, Ref reference,
-        string owner, string name, string baseBranch, string? headSha, string secret, CancellationToken ct)
+        string owner, string name, string baseBranch, string? headSha, bool existingPull, string secret, CancellationToken ct)
     {
         var operation = "Read the base branch merge queue";
         HttpStatusCode? mergeStatus = null;
@@ -205,18 +223,19 @@ internal sealed class OpenPullRequestAction(
             if (pull.TryGetProperty("base", out var pullBase))
                 baseBranch = pullBase.GetProperty("ref").GetString() ?? baseBranch;
             var usesQueue = await UsesMergeQueueAsync(owner, name, baseBranch, secret, ct).ConfigureAwait(false);
+            var nodeId = id.GetString()!;
+            if (existingPull && usesQueue != false)
+            {
+                var queue = await ReadPullQueueAsync(nodeId, secret, ct).ConfigureAwait(false);
+                if (headSha is not null && string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
+                    return Opened(reference);
+                usesQueue ??= queue.Enabled;
+            }
+
             operation = "Request pull request auto-merge";
-            var nodeId = id.GetString();
             var input = new JsonObject { ["pullRequestId"] = nodeId };
             if (usesQueue != true) input["mergeMethod"] = "SQUASH";
             var result = await SendMutationAsync(AutoMergeMutation, input, secret, ct).ConfigureAwait(false);
-            if (usesQueue is null && result.TryGetProperty("errors", out var methodErrors)
-                && RejectsMergeMethod(methodErrors))
-            {
-                input.Remove("mergeMethod");
-                result = await SendMutationAsync(AutoMergeMutation, input, secret, ct).ConfigureAwait(false);
-            }
-
             if (!result.TryGetProperty("errors", out var errors))
             {
                 return result.GetProperty("data").GetProperty("enablePullRequestAutoMerge")
@@ -228,6 +247,14 @@ internal sealed class OpenPullRequestAction(
             var note = GitHubErrorNote(errors, secret, out var cleanStatus);
             var number = reference.Number!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var pullPath = $"{pulls}/{number}";
+            if (usesQueue is null)
+            {
+                var queue = await ReadPullQueueAsync(nodeId, secret, ct).ConfigureAwait(false);
+                if (headSha is not null && string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
+                    return Opened(reference);
+                usesQueue = queue.Enabled;
+            }
+
             if (usesQueue == true)
             {
                 operation = "Enqueue the pull request";
@@ -278,12 +305,9 @@ internal sealed class OpenPullRequestAction(
     {
         try
         {
-            using var response = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
-            {
-                ["query"] = MergeQueueQuery,
-                ["variables"] = new JsonObject { ["owner"] = owner, ["name"] = name, ["branch"] = branch },
-            }, ct).ConfigureAwait(false);
-            var result = await ReadJsonAsync(response, ct).ConfigureAwait(false);
+            var result = await SendGraphQlAsync(MergeQueueQuery,
+                new JsonObject { ["owner"] = owner, ["name"] = name, ["branch"] = branch }, secret, ct)
+                .ConfigureAwait(false);
             if (result.TryGetProperty("errors", out _)) return null;
             return result.GetProperty("data").GetProperty("repository").GetProperty("mergeQueue").ValueKind switch
             {
@@ -298,22 +322,44 @@ internal sealed class OpenPullRequestAction(
         }
     }
 
-    private async Task<JsonElement> SendMutationAsync(string query, JsonObject input, string secret, CancellationToken ct)
+    private Task<JsonElement> SendMutationAsync(string query, JsonObject input, string secret, CancellationToken ct) =>
+        SendGraphQlAsync(query, new JsonObject { ["input"] = input }, secret, ct);
+
+    private async Task<JsonElement> SendGraphQlAsync(string query, JsonObject variables, string secret, CancellationToken ct)
     {
         using var response = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
         {
             ["query"] = query,
-            ["variables"] = new JsonObject { ["input"] = input.DeepClone() },
+            ["variables"] = variables,
         }, ct).ConfigureAwait(false);
         return await ReadJsonAsync(response, ct).ConfigureAwait(false);
     }
 
-    private static bool RejectsMergeMethod(JsonElement errors) =>
-        errors.ValueKind == JsonValueKind.Array && errors.EnumerateArray().Any(error =>
-            error.ValueKind == JsonValueKind.Object && error.TryGetProperty("message", out var message)
-            && message.ValueKind == JsonValueKind.String
-            && (message.GetString()!.Contains("merge method", StringComparison.OrdinalIgnoreCase)
-                || message.GetString()!.Contains("mergeMethod", StringComparison.OrdinalIgnoreCase)));
+    private async Task<(bool? Enabled, string? Head)> ReadPullQueueAsync(string nodeId, string secret,
+        CancellationToken ct)
+    {
+        try
+        {
+            var result = await SendGraphQlAsync(PullQueueQuery, new JsonObject { ["id"] = nodeId }, secret, ct)
+                .ConfigureAwait(false);
+            if (result.TryGetProperty("errors", out _)) return default;
+
+            var pull = result.GetProperty("data").GetProperty("node");
+            bool? enabled = pull.GetProperty("isMergeQueueEnabled").ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => null,
+            };
+            var entry = pull.GetProperty("mergeQueueEntry");
+            var head = entry.ValueKind == JsonValueKind.Object ? entry.GetProperty("headCommit") : default;
+            return (enabled, head.ValueKind == JsonValueKind.Object ? head.GetProperty("oid").GetString() : null);
+        }
+        catch (Exception ex) when (IsOperationFailure(ex, ct))
+        {
+            return default;
+        }
+    }
 
     private async Task<bool> IsCleanPullRequestAsync(string pullPath, string secret, CancellationToken ct)
     {
@@ -537,7 +583,7 @@ internal sealed class OpenPullRequestAction(
             if (!string.IsNullOrWhiteSpace(summary))
             {
                 if (step == parameters.BranchFrom)
-                    branchSummary = summary.Trim().ReplaceLineEndings("\n");
+                    branchSummary = EscapeMentions(summary.Trim().ReplaceLineEndings("\n"));
                 else
                     AppendStepText(summaries, step, summary);
             }
@@ -554,9 +600,9 @@ internal sealed class OpenPullRequestAction(
                 if (SecretScanner.Scan(exhibit.Name).Count > 0 || SecretScanner.Scan(exhibit.Caption).Count > 0)
                     throw new RunnerGit.CredentialInOutputException();
                 if (evidence.Length >= 1000) continue;
-                evidence.Append("- ").Append(LimitText(exhibit.Name.ReplaceLineEndings(" "), 200));
+                evidence.Append("- ").Append(LimitAgentText(EscapeMentions(exhibit.Name.ReplaceLineEndings(" ")), 200));
                 if (!string.IsNullOrWhiteSpace(exhibit.Caption))
-                    evidence.Append(" — ").Append(LimitText(exhibit.Caption.ReplaceLineEndings(" "), 500));
+                    evidence.Append(" — ").Append(LimitAgentText(EscapeMentions(exhibit.Caption.ReplaceLineEndings(" ")), 500));
                 evidence.Append('\n');
             }
         }
@@ -571,14 +617,14 @@ internal sealed class OpenPullRequestAction(
         var sectionLimit = github ? 16000 : 500;
         var intro = new StringBuilder();
         if (branchSummary is not null)
-            intro.Append("## Summary\n\n").Append(LimitText(branchSummary, sectionLimit)).Append("\n\n");
+            intro.Append("## Summary\n\n").Append(LimitAgentText(branchSummary, sectionLimit)).Append("\n\n");
         if (context.ServerUrl is { } server && context.Delivery.StepContext is { JobId.Length: > 0 } stepContext)
             intro.Append("[Workflow job](").Append(server.AbsoluteUri.TrimEnd('/')).Append("/jobs/")
                 .Append(Uri.EscapeDataString(stepContext.JobId)).Append(")\n\n");
         if (summaries.Length > 0)
-            intro.Append("## Step summaries\n\n").Append(LimitText(summaries.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
+            intro.Append("## Step summaries\n\n").Append(LimitAgentText(summaries.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
         if (notes.Length > 0)
-            intro.Append("## Step notes\n\n").Append(LimitText(notes.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
+            intro.Append("## Step notes\n\n").Append(LimitAgentText(notes.ToString().TrimEnd(), sectionLimit)).Append("\n\n");
 
         var heading = intro.Append("## What changed and why\n\n").ToString();
         var bodyLimit = github ? Math.Max(descriptionLimit, heading.Length + 2400)
@@ -586,36 +632,56 @@ internal sealed class OpenPullRequestAction(
         var size = changes?.Size ?? "File change summary unavailable (base or head history is missing).";
         var ending = "\n\n" + size.ReplaceLineEndings("\n");
         if (!string.IsNullOrWhiteSpace(howTested))
-            ending += "\n\n## How tested\n\n" + LimitText(howTested.Trim().ReplaceLineEndings("\n"), 1000);
+            ending += "\n\n## How tested\n\n" + LimitAgentText(EscapeMentions(howTested.Trim().ReplaceLineEndings("\n")), 1000);
 
         var footer = new StringBuilder();
         if (WorkItemLine(context, repositoryName, github) is { } workItem)
             footer.Append("\n\n").Append(workItem);
         var docsImpact = string.IsNullOrWhiteSpace(reportedDocsImpact)
             ? "not reported"
-            : LimitText(reportedDocsImpact.Trim().ReplaceLineEndings(" "), 200);
+            : LimitAgentText(EscapeMentions(reportedDocsImpact.Trim().ReplaceLineEndings(" ")), 200);
         footer.Append("\n\nDocs impact: ").Append(docsImpact);
 
         const string evidenceHeading = "\n\n## Evidence\n\n";
         var evidenceBudget = bodyLimit - heading.Length - ending.Length - footer.Length - evidenceHeading.Length - 300;
         if (evidence.Length > 0 && evidenceBudget > 0)
-            ending += evidenceHeading + LimitText(evidence.ToString().TrimEnd(), evidenceBudget);
+            ending += evidenceHeading + LimitAgentText(evidence.ToString().TrimEnd(), evidenceBudget);
         ending += footer;
         var commits = changes is null ? "Commit history unavailable (base or head history is missing)."
             : string.IsNullOrWhiteSpace(changes.Value.Commits) ? "No commits since the base branch." : changes.Value.Commits;
         commits = string.Join('\n', commits.ReplaceLineEndings("\n").Split('\n').Where(line =>
             !line.TrimStart().StartsWith("Co-Authored-By:", StringComparison.OrdinalIgnoreCase)
             && !line.TrimStart().StartsWith("Signed-off-by:", StringComparison.OrdinalIgnoreCase)));
-        commits = Regex.Replace(commits, @"@[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)?", "`$0`");
-        var description = heading + LimitText(commits, bodyLimit - heading.Length - ending.Length) + ending;
+        commits = EscapeMentions(commits);
+        var description = heading + LimitAgentText(commits, bodyLimit - heading.Length - ending.Length) + ending;
         description += github ? LimitText(templateSection, 65536 - description.Length) : templateSection;
         if (SecretScanner.Scan(description).Count > 0)
             throw new RunnerGit.CredentialInOutputException();
         return description;
     }
 
+    private static string EscapeMentions(string text) =>
+        Mentions.Replace(text, match => match.Value[0] == '`' ? match.Value : $"`{match.Value}`");
+
     private static void AppendStepText(StringBuilder section, string step, string text) =>
-        section.Append("### ").Append(step).Append("\n\n").Append(text.Trim().ReplaceLineEndings("\n")).Append("\n\n");
+        section.Append("### ").Append(step).Append("\n\n")
+            .Append(EscapeMentions(text.Trim().ReplaceLineEndings("\n"))).Append("\n\n");
+
+    private static string LimitAgentText(string text, int length)
+    {
+        if (length > 0 && text.Length > length)
+        {
+            var end = length - 1;
+            foreach (var mention in EscapedMentions.EnumerateMatches(text))
+            {
+                if (mention.Index >= end) break;
+                if (mention.Index + mention.Length > end)
+                    return text[..mention.Index] + "…";
+            }
+        }
+
+        return LimitText(text, length);
+    }
 
     private static string LimitText(string text, int length)
     {
