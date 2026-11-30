@@ -35,7 +35,7 @@ the next is slower than doing the work itself.
    Put the plan in the first `progress` note of an Orchestrate step. In a session, put the task
    number at the start of each task's `title` (`T3 Settings page`).
 4. **Send everything that is ready at once.** Use one `send_many` for multiple ready tasks.
-   The queue holds tasks that can't run yet. Send each dependent task as soon as all its
+   The queue holds ready tasks until a slot frees up. Send each dependent task as soon as all its
    prerequisites are done.
 5. **Each brief names the files the task owns** and tells the worker to change no others (and to
    say so in its summary if it must). Two tasks never own the same file.
@@ -60,9 +60,10 @@ same files and collide).
 The step's coordinator decides the split itself.
 
 - **Judge the scope first.** Read the work item, the design (if the step received one) and the code
-  it touches. If the change is small or tightly coupled, don't split: send it as one
-  `role:developer` task. Split only when each piece is file-disjoint and takes roughly 15 minutes
-  or more. Say which you chose and why in the first `progress` note, with the plan.
+  it touches. Send tightly coupled work as one `role:developer` task when the pieces edit the
+  same files or can't be checked separately. Otherwise, split wherever the pieces are file-disjoint
+  and can be checked separately, unless the step's instructions say to split only large pieces
+  or never split. Say which you chose and why in the first `progress` note, with the plan.
 - **When you split,** write the plan as above and send all ready pieces at once. The queue holds
   pieces until eligible slots open. Skip per-piece tester checks when a later step (code review, end-to-end tests)
   checks the combined branch; the combining developer's test run is the check in any case.
