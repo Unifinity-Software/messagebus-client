@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Roles;
 using MessageBus.Contracts.Runner;
 
@@ -17,6 +18,39 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
 {
     private readonly object _exhibitGate = new();
     private Exhibits? _exhibits;
+    private MessageBody? _stepReply;
+
+    internal async Task<SettleResult> AddResultExhibitAsync(SettleResult result, string? agentSummary, TextWriter log, TimeProvider time, CancellationToken ct)
+    {
+        if (result.Status != SettleStatus.Succeeded || _exhibits is not { } exhibits) return result;
+        var reply = Volatile.Read(ref _stepReply);
+        var summary = string.IsNullOrWhiteSpace(reply?.Summary) ? agentSummary : reply.Summary;
+        var markdown = string.Join("\n\n", new[] { summary, reply?.Details }.Where(text => !string.IsNullOrWhiteSpace(text)));
+        if (markdown.Length == 0) return result;
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30), time);
+        using var upload = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        try
+        {
+            var reference = await exhibits.UploadResultAsync(markdown, upload.Token).ConfigureAwait(false);
+            return result.Refs.Any(r => r.Kind == RefKinds.Exhibit && r.Id == reference.Id)
+                ? result : result with { Refs = [.. result.Refs, reference] };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return result;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            await log.WriteLineAsync($"Result exhibit upload for {Delivery.DeliveryId} timed out.").ConfigureAwait(false);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            await log.WriteLineAsync($"Result exhibit for {Delivery.DeliveryId} wasn't uploaded: {ex.Message}").ConfigureAwait(false);
+            return result;
+        }
+    }
 
     internal MessageBus.Mcp.LocalServerOptions WithExhibits(MessageBus.Mcp.LocalServerOptions options)
     {
@@ -46,6 +80,7 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
                 return MessageBus.Contracts.Mcp.McpToolCatalog.Ok(await _exhibits.UploadAsync(path, Text("caption"), Text("kind"), ct).ConfigureAwait(false));
             },
             ExhibitRefs = () => _exhibits?.References ?? [],
+            RecordStepReply = _exhibits is null ? null : reply => Volatile.Write(ref _stepReply, reply),
         };
     }
 

@@ -1308,6 +1308,19 @@ In a runner task, the id comes from the task delivery.
 
 The runner offers `add_exhibit { path, caption?, kind? }` only for workflow steps.
 It uploads a file inside the working folder and adds the returned exhibit ref to settle.
+When an agent workflow step succeeds with a nonempty result, the runner also
+uploads a Markdown document named `<step name>.md` (or `result.md` for an empty
+sanitized name) and captions it with the step name. The runner uses the reply's
+summary and details only when `keepExhibitsLocked` is true, the reply was sealed
+to the workspace key, and no `result.outputs` value is null. If an eligible
+reply has no summary, the runner uses `result.summary` alongside the reply
+details. In all other cases it uses `result.summary` alone. The runner reuses a
+successful upload from the run when its media type is `text/*`, `application/json`,
+`application/xml`, or `image/svg+xml`, and it is at most 1 MiB. Content must match
+after normalizing line endings and trimming trailing whitespace, regardless of
+filename or caption.
+It includes the exhibit ref in the final settlement and logs upload failures
+or a 30-second timeout while still settling the step.
 `POST /api/w/{ws}/jobs/{jobId}/steps/{stepId}/exhibits` uses the runner's machine
 credentials and multipart parts `exhibit` (JSON: `round`, `kind`, `name`, `caption?`,
 `mediaType`, plaintext `size`, `locked`) and `content` (application/octet-stream).

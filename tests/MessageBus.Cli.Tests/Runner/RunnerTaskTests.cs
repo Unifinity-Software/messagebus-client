@@ -1,14 +1,18 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text.Json.Nodes;
 using MessageBus.Cli.Readiness;
 using MessageBus.Cli.Runner;
 using MessageBus.Cli.Tests.Infrastructure;
+using MessageBus.Contracts.Http;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Machines;
 using MessageBus.Contracts.Mcp;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Roles;
 using MessageBus.Contracts.Runner;
+using MessageBus.Contracts.Security;
+using MessageBus.Crypto;
 using MessageBus.Mcp;
 using MessageBus.Tests.Shared;
 using Microsoft.Extensions.Time.Testing;
@@ -178,6 +182,170 @@ public sealed class RunnerTaskTests
 
         Task<ScriptResult> CallAsync() => PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], McpToolNames.Settle,
             arguments, TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, "success")]
+    [InlineData(true, true, false, "success")]
+    [InlineData(true, false, true, "success")]
+    [InlineData(true, false, false, "success")]
+    [InlineData(true, false, false, "fallback")]
+    [InlineData(false, false, false, "empty")]
+    [InlineData(false, false, false, "refused")]
+    [InlineData(false, false, false, "deduplicated")]
+    [InlineData(false, false, false, "stalled")]
+    public async Task Workflow_result_exhibit_respects_reply_privacy_and_is_optional_for_settlement(
+        bool locked, bool privateOutput, bool roleSealed, string scenario)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() && InsideRun.Now, "Windows task sandbox blocks named-pipe clients.");
+        var ct = TestContext.Current.CancellationToken;
+        var summary = scenario == "empty" ? null : "Design summary";
+        var uploadFirst = scenario == "deduplicated";
+        using var server = new ApprovalImpactTests.Harness();
+        using var key = KeyPair.GenerateP256();
+        using var roleKey = KeyPair.GenerateP256();
+        using var log = new StringWriter();
+        var info = new PublicKeyInfo
+        {
+            KeyId = "ek_workspace", Scope = KeyScope.Workspace, Version = 1, Algorithm = key.Algorithm,
+            PublicKey = key.PublicKey.ToBase64(), Fingerprint = key.PublicKey.Fingerprint, CreatedAt = server.Machine.Time.GetUtcNow(),
+        };
+        var roleInfo = info with
+        {
+            KeyId = "ek_reviewer", Scope = KeyScope.Role, Owner = "reviewer",
+            PublicKey = roleKey.PublicKey.ToBase64(), Fingerprint = roleKey.PublicKey.Fingerprint,
+        };
+        using var ring = new KeyRing().Add(info.KeyId, key);
+        server.Machine.Server.On(HttpMethod.Get, "/api/caller", _ => new(HttpStatusCode.OK)
+        { Content = new StringContent("""{"subjectId":"person_test","permissions":[]}""") });
+        server.Machine.Server.On(HttpMethod.Get, "/api/w/ws_test/keys",
+            _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([info, roleInfo]));
+        server.Machine.Server.On(HttpMethod.Get, "/api/w/ws_test/keys/rotation",
+            request => FakeServer.Json<IReadOnlyList<KeyRotationState>>(request.Uri.Query switch
+            {
+                "?scope=workspace" => [new() { Scope = KeyScope.Workspace, Key = info }],
+                "?scope=role&owner=reviewer" => [new() { Scope = KeyScope.Role, Owner = roleInfo.Owner, Key = roleInfo }],
+                _ => [],
+            }));
+        server.Machine.Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(new ServerCapabilitiesResponse
+        { Product = "messagebus.ai", Capabilities = [WorkflowCapabilities.Workflows] }));
+        const string route = "/api/w/ws_test/jobs/job_test/steps/design/exhibits";
+        var uploadStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Machine.Server.OnAsync(HttpMethod.Post, route, async (_, token) =>
+        {
+            if (scenario == "stalled")
+            {
+                uploadStarted.SetResult(token);
+                await new TaskCompletionSource().Task.WaitAsync(token);
+            }
+            return scenario == "refused"
+                ? new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Test upload failure") }
+                : new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"ex_result"}""") };
+        });
+
+        var pipe = new PipeRunTools((request, stream, token) => LocalServer.RunAsync(request.WithExhibits(server.Options with
+        {
+            Input = stream, Output = stream, Delivery = request.Delivery, SettleFile = request.Workspace.SettleFile,
+            Scope = RunToolScope.For(request.Delivery, request.Workspace.Root),
+            TempDirectory = request.Workspace.Root, RecordStepOutcome = request.RecordStepOutcome,
+        }), token), log);
+        var tools = new AgentSettleTools(pipe);
+        await using var h = new RunnerHarness(extensions: e => e with { Tools = tools }, log: log);
+        var task = h.Task("dlv_result_exhibit", directives: d => d["settle"] = "no") with
+        {
+            StepContext = new StepContext
+            {
+                JobId = "job_test", StepId = "design", StepName = "Design", Round = 1, AllowedOutcomes = ["done"], Inputs = [],
+                KeepExhibitsLocked = locked,
+            },
+        };
+
+        if (roleSealed)
+            task = task with { Envelope = task.Envelope with { ReplyTo = new RoleTarget { Role = "reviewer" } } };
+
+        Assert.True((await h.DeliverAsync(task)).Accepted);
+        var session = await tools.Started.Task.WaitAsync(ct);
+        const string replySummary = "Private reply summary";
+        const string details = "customer-note: Private design details";
+        try
+        {
+            if (uploadFirst)
+            {
+                await File.WriteAllTextAsync(Path.Combine(h.WorkTreeOf(task.DeliveryId), "report.md"), summary + "\r\n  ", ct);
+                var uploaded = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], "add_exhibit",
+                    new JsonObject { ["path"] = "report.md" }, ct);
+                Assert.True(uploaded.Succeeded, uploaded.Error?.Message);
+            }
+
+            var accepted = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], McpToolNames.Settle,
+                new JsonObject
+                {
+                    ["threadId"] = task.Envelope.ThreadId, ["outcome"] = "done",
+                    ["result"] = new JsonObject
+                    {
+                        ["status"] = "succeeded", ["summary"] = summary,
+                        ["outputs"] = privateOutput ? new JsonObject { ["customer-note"] = null } : null,
+                    },
+                    ["reply"] = summary is null ? null : new JsonObject
+                    {
+                        ["summary"] = scenario == "fallback" ? null : replySummary,
+                        ["details"] = details,
+                    },
+                }, ct);
+            Assert.True(accepted.Succeeded, accepted.Error?.Message);
+        }
+        finally
+        {
+            tools.CallsComplete.TrySetResult();
+        }
+
+        var settlement = h.Service.SettledAsync(task.DeliveryId);
+        if (scenario == "stalled")
+        {
+            Assert.Same(uploadStarted.Task, await Task.WhenAny(uploadStarted.Task, settlement).WaitAsync(ct));
+            var token = await uploadStarted.Task;
+            h.Time.Advance(TimeSpan.FromSeconds(29));
+            Assert.False(token.IsCancellationRequested);
+            h.Time.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(token.IsCancellationRequested);
+        }
+
+        var result = (await settlement).Result;
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.Equal("done", result.Outcome);
+        if (summary is null)
+        {
+            Assert.Empty(result.Refs);
+            Assert.DoesNotContain(server.Machine.Server.Requests, request => request.Uri.AbsolutePath == route);
+            return;
+        }
+
+        var reply = Assert.Single(server.Calls);
+        Assert.Null(reply["reply"]);
+        Assert.Equal(roleSealed ? roleInfo.KeyId : info.KeyId, (string?)reply["sealedReply"]?["encryption"]?["keyId"]);
+        var upload = server.Machine.Server.Single(HttpMethod.Post, route);
+        var content = locked
+            ? await ExhibitsTests.OpenContentAsync(upload, info.KeyId, ring, ct)
+            : ExhibitsTests.Content(upload);
+        var expected = locked && !privateOutput && !roleSealed
+            ? (scenario == "fallback" ? summary : replySummary) + "\n\n" + details
+            : uploadFirst ? summary + "\r\n  " : summary;
+        Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(content));
+        Assert.Contains("\"kind\":\"document\"", upload.BodyText);
+        if (scenario is "refused" or "stalled")
+        {
+            Assert.Empty(result.Refs);
+            Assert.Contains(scenario == "stalled" ? "timed out" : "Test upload failure", log.ToString());
+        }
+        else
+        {
+            var reference = Assert.Single(result.Refs);
+            Assert.Equal(RefKinds.Exhibit, reference.Kind);
+            Assert.Equal("ex_result", reference.Id);
+            Assert.Equal(uploadFirst ? "report.md" : "Design.md", reference.Exhibit?.Name);
+            Assert.Equal(uploadFirst ? null : "Design", reference.Exhibit?.Caption);
+            Assert.Equal("text/markdown", reference.Exhibit?.MediaType);
+        }
     }
 
     private sealed class AgentSettleTools(IRunTools pipe) : IRunTools

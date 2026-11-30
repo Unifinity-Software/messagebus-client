@@ -236,6 +236,7 @@ internal sealed class AgentRun
         AgentOutcome? outcome = null;
         SettleResult? actionResult = null;
         SettleInput? agentSettle = null;
+        RunToolsRequest? toolsRequest = null;
         IReadOnlyList<string> tail = [];
         int? exitCode = null;
         string? sandboxSettleNote = null;
@@ -434,7 +435,7 @@ internal sealed class AgentRun
             if (failure is null && _s.Tools is { } tools)
             {
                 // the original issue: the agent's mbus tools are served from here, with a credential for this run only.
-                _tools = await tools.StartAsync(new RunToolsRequest(workspace, Delivery, Profile, Sandboxed)
+                toolsRequest = new RunToolsRequest(workspace, Delivery, Profile, Sandboxed)
                 {
                     Session = Resume,
                     ProposalAuthority = ProposalAuthority,
@@ -444,7 +445,8 @@ internal sealed class AgentRun
                     {
                         if (name == McpToolNames.Settle) Volatile.Write(ref _lastRefusal, error.Message);
                     },
-                }, _stop.Token).ConfigureAwait(false);
+                };
+                _tools = await tools.StartAsync(toolsRequest, _stop.Token).ConfigureAwait(false);
             }
             var environment = RunEnvironmentVariables(workspace);
             if (failure is null && verifier is null && Resume is null && Delivery.RunEnvironment.SetupCommand is { Length: > 0 } setup)
@@ -674,6 +676,8 @@ internal sealed class AgentRun
         var settled = false;
         try
         {
+            if (toolsRequest is not null && agentSettle?.Result.Status == SettleStatus.Succeeded)
+                result = await toolsRequest.AddResultExhibitAsync(result, agentSettle.Result.Summary, _s.Log, _s.Time, _stop.Token).ConfigureAwait(false);
             settled = await SettleAsync(result).ConfigureAwait(false);
         }
         finally

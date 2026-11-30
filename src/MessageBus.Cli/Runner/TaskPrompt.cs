@@ -85,6 +85,7 @@ public static class TaskPrompt
     {
         sb.Append("## Workflow step\n\n");
         sb.Append(step.StepName.ReplaceLineEndings(" ")).Append(" (round ").Append(step.Round).Append(")\n\n");
+        sb.Append("Use `add_exhibit` for any diagrams, plans and screenshots you produce.\n");
         sb.Append("Write each private output in your reply on its own line as `<key>: <value>`.\n\n");
         sb.Append("When you have done the step's work, settle as `succeeded` with one of these exact `outcome` values. ");
         sb.Append("Report anything you couldn't check in settle friction notes, such as an issue you couldn't read or tests you couldn't run. ");

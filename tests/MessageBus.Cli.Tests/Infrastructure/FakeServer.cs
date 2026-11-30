@@ -33,7 +33,7 @@ public sealed class FakeServer : HttpMessageHandler
 
     public const string Url = "http://127.0.0.1:5200";
 
-    private readonly Dictionary<string, Func<RecordedRequest, HttpResponseMessage>> _routes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Func<RecordedRequest, CancellationToken, Task<HttpResponseMessage>>> _routes = new(StringComparer.Ordinal);
     private readonly List<RecordedRequest> _requests = [];
 
     public FakeServer() => On(HttpMethod.Get, "/api/server", _ => Json(ConfiguredServerInfo));
@@ -65,7 +65,10 @@ public sealed class FakeServer : HttpMessageHandler
     public RecordedRequest Single(HttpMethod method, string path) =>
         Assert.Single(Requests, r => r.Method == method && r.Uri.AbsolutePath == path);
 
-    public FakeServer On(HttpMethod method, string path, Func<RecordedRequest, HttpResponseMessage> respond)
+    public FakeServer On(HttpMethod method, string path, Func<RecordedRequest, HttpResponseMessage> respond) =>
+        OnAsync(method, path, (request, _) => Task.FromResult(respond(request)));
+
+    public FakeServer OnAsync(HttpMethod method, string path, Func<RecordedRequest, CancellationToken, Task<HttpResponseMessage>> respond)
     {
         _routes[$"{method} {path}"] = respond;
         return this;
@@ -91,7 +94,7 @@ public sealed class FakeServer : HttpMessageHandler
             _requests.Add(recorded);
         }
         return _routes.TryGetValue($"{request.Method} {request.RequestUri!.AbsolutePath}", out var respond)
-            ? respond(recorded)
+            ? await respond(recorded, cancellationToken)
             : new HttpResponseMessage(HttpStatusCode.NotFound);
     }
 }
