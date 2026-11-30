@@ -76,21 +76,29 @@ internal sealed partial class LocalTools
         };
     }
 
-    /// <summary>The service's own refusal text (a JSON <c>message</c> or a short plain-text body), shown unchanged.</summary>
-    private static async Task<string?> ServiceMessageAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>The service's refusal text and optional field, with a fallback for short plain-text bodies.</summary>
+    private static async Task<(string? Message, string? Field)> ServiceErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
         var text = (await response.Content.ReadAsStringAsync(ct)).Trim();
-        if (text.Length == 0) return null;
+        if (text.Length == 0) return default;
         try
         {
             using var doc = JsonDocument.Parse(text);
-            return doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
-                && !string.IsNullOrWhiteSpace(message.GetString()) ? message.GetString() : null;
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return default;
+            return (ReadString(root, "error") ?? ReadString(root, "message"), ReadString(root, "field"));
         }
         catch (JsonException)
         {
-            return text.Length <= 500 && !text.StartsWith('<') ? text : null;
+            return (text.Length <= 500 && !text.StartsWith('<') ? text : null, null);
+        }
+
+        static string? ReadString(JsonElement root, string name)
+        {
+            if (!root.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String)
+                return null;
+            var value = property.GetString();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
         }
     }
 
@@ -112,10 +120,12 @@ internal sealed partial class LocalTools
                 HttpStatusCode.TooManyRequests => McpErrorCodes.LimitReached,
                 _ => McpErrorCodes.Unavailable,
             };
+            var (message, field) = await ServiceErrorAsync(response, ct);
             throw new McpToolException(new McpError
             {
                 Code = code,
-                Message = await ServiceMessageAsync(response, ct) ?? $"The {endpoint} endpoint returned HTTP {(int)response.StatusCode}.",
+                Message = message ?? $"The {endpoint} endpoint returned HTTP {(int)response.StatusCode}.",
+                Field = field,
                 Retryable = response.StatusCode == HttpStatusCode.TooManyRequests
                     || request.Method == HttpMethod.Get && (int)response.StatusCode >= 500,
             });

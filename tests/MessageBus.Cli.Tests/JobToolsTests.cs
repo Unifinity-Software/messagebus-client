@@ -99,6 +99,28 @@ public sealed class JobToolsTests
     }
 
     [Fact]
+    public async Task Start_job_preserves_the_service_conflict_message_and_field()
+    {
+        using var machine = new TestMachine();
+        SetCapability(machine, true);
+        machine.Server
+            .On(HttpMethod.Get, "/api/w/ws_test/workflows", _ =>
+                Json("""[{"id":"wf_feature","name":"Feature","description":"Implement an issue","state":"published","publishedVersion":1,"settings":{}}]"""))
+            .On(HttpMethod.Post, "/api/w/ws_test/jobs", _ =>
+                Json("""{"error":"X belongs to Y, not Z; pick one of its workflows.","field":"workflowId"}""",
+                    HttpStatusCode.Conflict));
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+
+        var call = await Call(tools, McpToolNames.StartJob, """{"workItem":"file:example.md","workflow":"wf_feature"}""");
+
+        var error = Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<StartJobResult>(call)).Error;
+        Assert.Equal("X belongs to Y, not Z; pick one of its workflows.", error.Message);
+        Assert.Equal(McpErrorCodes.Conflict, error.Code);
+        Assert.Equal("workflowId", error.Field);
+    }
+
+    [Fact]
     public async Task Issue_lookup_preserves_the_starters_cancellation()
     {
         using var machine = new TestMachine();
