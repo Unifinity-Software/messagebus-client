@@ -1242,6 +1242,16 @@ The local MCP server offers these six names when `GET /api/server` advertises
 If a workflow route returns HTTP 404, the tool reports “Workflows are not
 switched on for this workspace.”
 
+For other non-success responses, the shared helper maps HTTP 400 and 422 to
+`invalid-input`, 401 and 403 to `forbidden`, 409 to `conflict`, 429 to
+`limit-reached`, and all remaining statuses to `unavailable`. It uses the
+first non-blank JSON string from `error` or `message` as the MCP error message.
+If the body cannot be parsed as JSON, the helper uses the trimmed body when it
+is non-empty, is at most 500 characters, and does not start with `<`.
+Otherwise, when no message is available, it reports the endpoint and HTTP
+status. A non-blank JSON string `field` is passed through unchanged as `field`.
+The factory and rule-book tools use the same helper.
+
 - `list_workflows {}` reads `GET workflows` and returns `{workflows}`, with
   each workflow's `id`, `name`, `description`, `state`, optional
   `publishedVersion`, and `settings`.
