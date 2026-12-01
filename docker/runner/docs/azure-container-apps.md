@@ -10,16 +10,18 @@ Secrets User and, for a private ACR, AcrPull. Use the server URL shown by **Add 
 sure the app can reach it, the attachment store, and the endpoints used by the chosen agent and
 repository.
 
-1. Create a **Sign in runners** API key. Put it in Key Vault as `mbus-api-key`. Add a secret for the
-   agent you intend to run. Keep secret values in the vault.
+1. Create a **Sign in runners** API key and pick the group the runners join. Put it in Key Vault as
+   `mbus-api-key`. It is the only secret the runners need: their agents' keys come from the group's agent keys
+   on **Fleet**, **Agent keys**, and repository access from the workspace's GitHub App.
 2. Build the runner from a release supported by your server. Pin the agent CLI build arguments
    in [Custom images](custom-image.md#build), smoke-check the selected agent with `--version`, and publish the image to your
    registry. Use the resulting digest as `runnerImage` for staging.
 3. Supply `runnerImage`, `serverUrl`, `keyVaultName`, and a unique `runnerName` in the deployment
    parameters. Set `replicas` to the fixed number of runners you want in the app. It defaults to
    `1`. Set `containerRegistryName` for private ACR. The `secrets` array maps environment
-   names to vault secret names. For example, a Claude Code deployment could use
-   `[{"env":"MBUS_API_KEY","secret":"mbus-api-key"},{"env":"ANTHROPIC_API_KEY","secret":"anthropic-api-key"}]`.
+   names to vault secret names; its default, `[{"env":"MBUS_API_KEY","secret":"mbus-api-key"}]`, is all a runner
+   needs. Agent key variables such as `ANTHROPIC_API_KEY` in it work only with a service that doesn't have agent keys;
+   a shared runner on a service that does ignores them.
 4. Compile the template with `az bicep build --file infra/runner.bicep --stdout`. For an approved
    staging deployment, use `az deployment group create --resource-group <group> --template-file infra/runner.bicep --parameters @runner.parameters.json`
    with a parameter file containing vault secret names only. Use the checklist below to verify it.
@@ -75,7 +77,7 @@ digest, runner machine ID, task IDs and returned commit SHAs. Keep evidence free
 
 - Confirm Fleet shows the configured number of runners as shared with Location **Azure**. For two
   replicas, check for `<runnerName>` and `<runnerName>-2`. Approve them if required and confirm
-  that the configured agent is signed in. Agents without credentials should take no tasks.
+  that the agent with an assigned agent key is ready. Agents without a key should take no tasks.
 - Without the GitHub App, send a bundle with the first dummy repository and ask the agent to add a
   unique line to the README, commit, and return a bundle. Confirm that the runner leases and settles
   the task, the input bundle is downloaded and decrypted, and the sender can fetch and inspect the

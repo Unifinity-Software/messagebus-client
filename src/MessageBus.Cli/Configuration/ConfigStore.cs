@@ -286,6 +286,9 @@ public sealed partial class ConfigStore
     /// <summary>The agent sign-in variables kept for the runner service (the original issue).</summary>
     public Runner.Service.AgentEnvironmentStore AgentEnvironment => new(Directory, WriteOwnerOnly);
 
+    /// <summary>The last answer about this machine's agent keys (sealed values only), for a restart while the service is unreachable.</summary>
+    public Agents.AgentKeyCache AgentKeyCache => new(Directory, WriteOwnerOnly);
+
     private Security.IMachineKeyVault? OsKeyVault()
     {
         if (OperatingSystem.IsWindows())

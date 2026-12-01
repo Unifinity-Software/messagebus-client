@@ -9,16 +9,17 @@ keep the same machine on **Fleet**. Nothing runs on your computer.
 ## What you need
 
 - An Azure resource group you can deploy to.
-- A Key Vault that allows template deployment, with these secrets. You need `Microsoft.KeyVault/vaults/deploy/action`
-  on the vault ([how Key Vault references work](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/key-vault-parameter)).
+- A Key Vault that allows template deployment, with one secret: the sign-in key. You need
+  `Microsoft.KeyVault/vaults/deploy/action` on the vault ([how Key Vault references work](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/key-vault-parameter)).
 
 | Secret | What it is | Where to get it |
 | --- | --- | --- |
-| Sign-in key | Lets the runner join your workspace, once | In the dashboard, **Security**, **New API key**, then **Sign in runners** |
-| Anthropic API key **or** Claude subscription token | Claude Code. The token bills your Claude subscription instead of an API account. | An API key from the [Claude Console](https://console.anthropic.com/settings/keys), or run `claude setup-token` on your computer and copy the token it prints |
-| OpenAI API key | Codex | [OpenAI platform](https://platform.openai.com/api-keys) |
+| Sign-in key | Lets the runner join your workspace, once | In the dashboard, **Security**, **New API key**, then **Sign in runners**. Pick the group the runner joins. |
 
-For an agent you don't use, leave its key out (Codex: pass an empty value).
+The agents' keys come from the dashboard, not from Azure: add them on **Fleet**, **Agent keys**, and assign them to the
+runner's group. A shared runner uses only those keys. Repository access comes from the workspace's GitHub App. The
+`anthropicApiKey`, `claudeCodeOauthToken` and `openaiApiKey` parameters are only for a messagebus.ai service that
+doesn't have agent keys yet.
 
 ## 1. Save the parameters
 
@@ -31,15 +32,10 @@ Save this as `runner.parameters.json`, with your vault's resource ID and secret 
   "contentVersion": "1.0.0.0",
   "parameters": {
     "runnerName": {"value": "mbus-aci-runner"},
-    "runnerApiKey": {"reference": {"keyVault": {"id": "<key-vault-resource-id>"}, "secretName": "mbus-runner-sign-in"}},
-    "anthropicApiKey": {"reference": {"keyVault": {"id": "<key-vault-resource-id>"}, "secretName": "anthropic-api-key"}},
-    "openaiApiKey": {"reference": {"keyVault": {"id": "<key-vault-resource-id>"}, "secretName": "openai-api-key"}}
+    "runnerApiKey": {"reference": {"keyVault": {"id": "<key-vault-resource-id>"}, "secretName": "mbus-runner-sign-in"}}
   }
 }
 ```
-
-To use a Claude subscription instead, replace the `anthropicApiKey` line with `claudeCodeOauthToken`, pointing at the
-secret that holds your `claude setup-token` token.
 
 Never put key values in the file or on a command line.
 
@@ -75,7 +71,8 @@ The identity can read and write only that storage, and pull from your registry i
 1. On **Fleet**, approve the new machine if your workspace asks for approval, then assign its roles.
 2. Keep **Tasks at once** at 1 to start with.
 3. Redeploy with `runnerApiKey` empty, and revoke the sign-in key once no other runner needs it. The runner signs in
-   with its own identity from now on. Keep the Claude and OpenAI keys.
+   with its own identity from now on.
+4. Check that the runner's group has an agent key for each agent it should run (**Fleet**, **Agent keys**).
 
 ## Check it works
 
@@ -105,7 +102,8 @@ The runner reporting its Azure address never grants control by itself.
 | What you see | What to do |
 | --- | --- |
 | Claude Code or Codex shows as unavailable | The container didn't allow the isolation the runner needs. The runner won't run tasks without it. Check you deployed the public image or one built from it. |
-| OpenAI says the key is missing or wrong | Check the secret in Key Vault, then restart the container group. |
+| An agent says "No agent key assigned" | Assign one to the runner's group on **Fleet**, **Agent keys**. The runner picks it up without a restart. |
+| OpenAI says the key is missing or wrong | Replace the agent key's value on **Fleet**, **Agent keys**. |
 | OpenAI refuses Codex because of the organization's API Credits for ChatGPT subscriptions | Ask the organization owner for an API project that allows Codex, then retry. |
 | The runner never starts work | It can't read its identity storage, or another copy holds it. Restore access to the storage account, or stop the other container group, then restart. A first sign-in that was interrupted needs the original sign-in key. |
 

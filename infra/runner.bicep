@@ -34,9 +34,10 @@ param keyVaultName string
 
 @description('''Secrets the runner gets as environment variables: each item is { env, secret }, the variable name and
 the Key Vault secret it comes from. Every listed secret must exist in the vault. mbus-api-key (an API key that signs in runners,
-created on the dashboard's Security page) is required; add the keys for the agents this runner uses, for example
-{ env: 'ANTHROPIC_API_KEY', secret: 'anthropic-api-key' } for Claude Code, OPENAI_API_KEY for Codex,
-COPILOT_GITHUB_TOKEN for Copilot. docker/runner/README.md lists them.''')
+created on the dashboard's Security page) is the only one a runner needs: its agents' keys come from its group's agent keys
+(Fleet, Agent keys) and repository access from the workspace's GitHub App. Agent key variables such as
+{ env: 'ANTHROPIC_API_KEY', secret: 'anthropic-api-key' } work only with a service without agent keys; a shared runner
+on a service with them ignores them. docker/runner/README.md says more.''')
 param secrets array = [
   {
     env: 'MBUS_API_KEY'

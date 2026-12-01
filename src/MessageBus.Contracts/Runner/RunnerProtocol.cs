@@ -120,6 +120,13 @@ public static class RunnerRoutes
     /// the account appears when that window finishes. Runners without this route answer 404.
     /// </summary>
     public const string AccountSignIn = "/account-sign-in";
+
+    /// <summary>
+    /// POST <c>{}</c>: this machine's agent keys or their assignment changed (docs/protocol.md, "Agent keys"). The runner
+    /// answers 204 at once, then reads its keys again and, when they changed, scans and reports its inventory. Runners
+    /// without this route answer 404, which the service ignores.
+    /// </summary>
+    public const string AgentKeys = "/agent-keys";
 }
 
 /// <summary>Routes on the service the runner calls over HTTPS (machine-authenticated).</summary>

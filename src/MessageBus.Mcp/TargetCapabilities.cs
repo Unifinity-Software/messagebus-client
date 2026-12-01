@@ -14,22 +14,28 @@ public static class TargetCapabilities
         SupportsAsync(http, WorkflowCapabilities.Workflows, ct);
 
     /// <summary>Reads the actual configured target with no positive cache. Failed or unrecognized discovery gives no support; caller cancellation is preserved.</summary>
-    public static async Task<bool> SupportsAsync(HttpClient http, string capability, CancellationToken ct)
+    public static async Task<bool> SupportsAsync(HttpClient http, string capability, CancellationToken ct) =>
+        await TrySupportsAsync(http, capability, ct).ConfigureAwait(false) ?? false;
+
+    /// <summary>
+    /// As <see cref="SupportsAsync"/>, but null when the service couldn't be asked (unreachable, an error status or an
+    /// answer that isn't the service's), so a caller can fall back to what it last knew.
+    /// </summary>
+    public static async Task<bool?> TrySupportsAsync(HttpClient http, string capability, CancellationToken ct)
     {
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, "api/server");
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
             using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return false;
+            if (!response.IsSuccessStatusCode) return null;
             var info = MessageBusJson.Deserialize<ServerCapabilitiesResponse>(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            return info is { Product: "messagebus.ai", Capabilities: { } capabilities }
-                && capabilities.All(value => value is not null)
-                && capabilities.Contains(capability, StringComparer.Ordinal);
+            if (info is not { Product: "messagebus.ai", Capabilities: { } capabilities }) return null;
+            return capabilities.All(value => value is not null) && capabilities.Contains(capability, StringComparer.Ordinal);
         }
         catch (Exception e) when (e is HttpRequestException or JsonException || e is OperationCanceledException && !ct.IsCancellationRequested)
         {
-            return false;
+            return null;
         }
     }
 }

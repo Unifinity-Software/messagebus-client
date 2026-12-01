@@ -254,6 +254,13 @@ internal static class ContractSamples
 
     public static readonly CentralAccountLease AccountLease = new() { LeaseId = "lease-1", Until = T.AddHours(12) };
 
+    public static readonly AgentKeyGrant AgentKey = new()
+    {
+        KeyId = "akey_1", Kind = AgentKeys.ClaudeCode, Label = "Company Anthropic", Version = 2, GroupId = "grp_docker", Sealed = "eyJ9.c2VhbGVk",
+    };
+
+    public static readonly MachineAgentKeys MachineKeys = new() { Shared = true, Keys = [AgentKey] };
+
     public static readonly ProjectTotals Totals = new()
     {
         Friction = new Dictionary<string, long> { ["missing-context"] = 1 },
@@ -427,7 +434,7 @@ internal static class ContractSamples
         Deployment,
         Inventory,
         Machine,
-        AgentRecord, AccountSeal, CentralAccountSample, CreateAccount, AccountSeals, AccountLease,
+        AgentRecord, AccountSeal, CentralAccountSample, CreateAccount, AccountSeals, AccountLease, AgentKey, MachineKeys,
         CapacityWindowSample,
         CapacityHit,
         CapacitySample,
