@@ -730,6 +730,41 @@ public sealed class JobWorkflowCommandTests
         Assert.Equal(content, (string?)body["content"]);
         Assert.Equal("wf_draft", (string?)body["workflowId"]);
         Assert.False(body.ContainsKey("name"));
+        Assert.False(body.ContainsKey("factoryId"));
+    }
+
+    [Theory]
+    [InlineData("sHoP")]
+    [InlineData("fac_shop")]
+    public async Task Workflow_import_resolves_the_factory_for_a_new_draft(string factory)
+    {
+        using var machine = Machine();
+        const string content = "messagebusWorkflow: 1\n";
+        var file = machine.WriteHomeFile("workflow.yaml", content);
+        machine.Server.On(HttpMethod.Get, Root + "factories", _ => Json("""[{"id":"fac_shop","name":"Shop"}]"""))
+            .On(HttpMethod.Post, Root + "workflows/import", _ => Json("""{"workflow":{"id":"wf_new","name":"New workflow"},"problems":[]}"""));
+
+        var run = await machine.RunAsync("workflow", "import", file, "--factory", factory, "--name", "New workflow");
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        machine.Server.Single(HttpMethod.Get, Root + "factories");
+        var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, Root + "workflows/import").BodyText)!.AsObject();
+        Assert.Equal(content, (string?)body["content"]);
+        Assert.Equal("New workflow", (string?)body["name"]);
+        Assert.Equal("fac_shop", (string?)body["factoryId"]);
+        Assert.False(body.ContainsKey("workflowId"));
+    }
+
+    [Fact]
+    public async Task Workflow_import_rejects_factory_with_into_before_contacting_the_server()
+    {
+        using var machine = Machine();
+
+        var run = await machine.RunAsync("workflow", "import", "workflow.yaml", "--factory", "Shop", "--into", "Draft");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("--factory cannot be combined with --into.", run.Error);
+        Assert.Empty(machine.Server.Requests);
     }
 
     [Fact]
@@ -771,6 +806,8 @@ public sealed class JobWorkflowCommandTests
             Assert.Equal(content, (string?)body["content"]);
             Assert.Equal("New workflow", (string?)body["name"]);
             Assert.False(body.ContainsKey("workflowId"));
+            Assert.False(body.ContainsKey("factoryId"));
+            Assert.DoesNotContain(machine.Server.Requests, r => r.Uri.AbsolutePath == Root + "factories");
         }
         else
         {

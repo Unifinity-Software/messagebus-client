@@ -1402,11 +1402,14 @@ Routes below are relative to `/api/w/{workspaceId}/`:
   marker. Without a version, it returns the published version, or the draft
   if the workflow has never been published.
 - `POST workflows/import` requires workflow editor permission and accepts
-  `{content, name?, workflowId?}`. Content is versioned YAML or repository
+  `{content, name?, workflowId?, factoryId?}`. Content is versioned YAML or repository
   Markdown with a `## Required steps` heading. The CLI rejects files above
   64 KiB before sending. The service returns 413 for content above 65,536
   characters and 400 with `{error}` for unreadable definitions. A workflow
   id selects the draft to replace, and an archived target returns 409.
+  For a new draft, the CLI resolves `--factory` by name or id through `GET factories`
+  and sends `factoryId`. The service uses the default factory when neither id is
+  supplied. The CLI rejects `--factory` combined with `--into`.
   A successful import returns `{workflow, problems}` and saves the draft even
   when it has validation problems.
 - `POST workflows/check` accepts a JSON path directly, or `{content}` containing
