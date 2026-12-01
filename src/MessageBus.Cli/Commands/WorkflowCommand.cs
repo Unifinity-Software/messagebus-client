@@ -163,8 +163,15 @@ internal static class WorkflowCommand
         var file = new Argument<string>("file") { Description = "A workflow YAML or repository Markdown file." };
         var into = new Option<string?>("--into") { Description = "Replace the draft of this workflow by name or id." };
         var name = new Option<string?>("--name") { Description = "Set the name of a new draft workflow." };
+        var factory = ScriptCommands.FactoryOption();
+        factory.Description = "Create the draft in this factory, by name or id (see mbus factory list). Cannot be combined with --into.";
         var json = ScriptRunner.JsonOption();
-        var command = new Command("import", "Import a workflow file as a draft.") { file, into, name, json };
+        var command = new Command("import", "Import a workflow file as a draft.") { file, into, name, factory, json };
+        command.Validators.Add(result =>
+        {
+            if (result.GetValue(factory) is not null && result.GetValue(into) is not null)
+                result.AddError("--factory cannot be combined with --into.");
+        });
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
             var path = Path.GetFullPath(parse.GetValue(file)!, host.CurrentDirectory);
@@ -174,6 +181,10 @@ internal static class WorkflowCommand
             {
                 var existing = await api.ResolveWorkflowAsync(target, false, ct);
                 body["workflowId"] = existing["id"]!.ToString();
+            }
+            else if (await api.ResolveFactoryAsync(parse.GetValue(factory), ct) is { } factoryId)
+            {
+                body["factoryId"] = factoryId;
             }
 
             var result = await api.SendAsync(HttpMethod.Post, "workflows/import", body, ct, FilesUnavailable);

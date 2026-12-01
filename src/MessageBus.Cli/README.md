@@ -35,7 +35,7 @@ mbus workflow create "Bug fix 2" --template "Bug fix" --factory Main
 mbus workflow publish "Bug fix 2"
 mbus workflow export Feature --output feature.workflow.yaml
 mbus workflow check feature.workflow.yaml
-mbus workflow import .messagebus/workflow.md
+mbus workflow import .messagebus/workflow.md --factory Main
 mbus workflow check workflow.json
 mbus job start gh:example/todo-app#42 --workflow Feature --name "Add due dates" --description "Start with calendar tasks"
 mbus job list
@@ -53,8 +53,10 @@ and `--runs-on` (`owner-runners` or `workspace`). `mbus project …` remains an 
 Export writes YAML to standard output unless you pass `--output <file>`. Use `--version <n>`
 or `--version draft` to select a version. Import accepts UTF-8 YAML or the repository's
 [workflow guidance file](../../docs/workflow-file.md), up to 64 KiB. Use `--name <name>` to
-name a new draft, `--into <name-or-id>` to replace an existing draft, or `--json` for the
-server's response. `workflow check` validates the same YAML and Markdown files without saving
+name a new draft and `--factory <name-or-id>` to choose its factory. A new draft goes to the
+default factory if you omit `--factory`. Use `--into <name-or-id>` to replace an existing
+draft. The `--factory` and `--into` options are mutually exclusive. Use `--json` for the server's response.
+`workflow check` validates the same YAML and Markdown files without saving
 a draft, and also accepts a JSON workflow path. It reports errors and warnings and exits non-zero
 when there are errors. File kind is detected from content, regardless of the filename.
 
