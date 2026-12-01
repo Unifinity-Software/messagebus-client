@@ -23,11 +23,12 @@ internal static class SavedSignIns
     {
         // Copilot 1.0.114 has no read-only auth-status command. Its login help documents this
         // precedence and rejects classic PATs and installation tokens. Device-flow sign-ins save
-        // logged_in_users here while the token itself can live in the OS keyring.
+        // logged_in_users here (loggedInUsers from 1.0.112) while the token itself can live in the OS keyring.
         var token = new[] { "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN" }.Select(env).FirstOrDefault(Has);
         return token is not null && (token.StartsWith("github_pat_", StringComparison.Ordinal)
                 || token.StartsWith("gho_", StringComparison.Ordinal) || token.StartsWith("ghu_", StringComparison.Ordinal))
-            || JsonConfigFile.TryRead(loc.CopilotConfig)?["logged_in_users"] is JsonArray { Count: > 0 };
+            || JsonConfigFile.TryRead(loc.CopilotConfig) is { } config
+                && (config["loggedInUsers"] ?? config["logged_in_users"]) is JsonArray { Count: > 0 };
     }
 
     internal static bool OpenCode(AgentLocations loc, Func<string, string?> env)

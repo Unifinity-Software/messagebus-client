@@ -92,7 +92,8 @@ public sealed class AgentReadinessTests
         if (!ready)
         {
             // A missing, scrubbed or unsupported environment token must not hide a device-flow login.
-            machine.WriteHomeFile(".copilot/config.json", """{"logged_in_users":[{"login":"test-user"}]}""");
+            // Copilot 1.0.112 and later name the list loggedInUsers.
+            machine.WriteHomeFile(".copilot/config.json", """{"loggedInUsers":[{"login":"test-user"}]}""");
             var recovered = await AgentScanner.BuildInventoryAsync(machine.CreateHost(), null, null, TestContext.Current.CancellationToken);
             Assert.True(recovered.Agents.Single(a => a.Kind == AgentKind.Copilot).SignedIn);
             Assert.Contains("agent:copilot", recovered.Capabilities);
