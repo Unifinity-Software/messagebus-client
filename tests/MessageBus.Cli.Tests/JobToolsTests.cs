@@ -140,7 +140,8 @@ public sealed class JobToolsTests
         using var machine = new TestMachine();
         SetCapability(machine, true);
         machine.Server.On(HttpMethod.Get, "/api/w/ws_test/jobs/job_test", _ => Json("""
-            {"id":"job_test","state":"running","spentUsd":1.2,"limitUsd":3,"drivenBy":"session",
+            {"id":"job_test","title":"Review calendar tasks","description":"Check recurring tasks first.",
+             "state":"running","spentUsd":1.2,"limitUsd":3,"drivenBy":"session",
              "takenOver":{"who":{"id":"user_test","name":"Ada"},"at":"2026-01-02T03:04:05Z"},
              "workItem":{"key":"gh:owner/repo#42"},"path":{"schema":1,"steps":[],"arrows":[]},
              "activeStepIds":["review"],"steps":[{"stepId":"review","round":2,"state":"waiting","agent":"reviewer",
@@ -156,6 +157,8 @@ public sealed class JobToolsTests
 
         var call = await Call(tools, McpToolNames.JobStatus, """{"jobId":"job_test"}""");
         var result = McpToolCatalog.ReadResult<JobStatusResult>(call);
+        Assert.Equal("Review calendar tasks", result.Title);
+        Assert.Equal("Check recurring tasks first.", result.Description);
         Assert.Equal(1.2m, result.SpentUsd);
         Assert.Equal(3m, result.LimitUsd);
         Assert.Equal("review", Assert.Single(result.ActiveStepIds));
@@ -177,7 +180,7 @@ public sealed class JobToolsTests
         var basic = await Call(tools, McpToolNames.JobStatus, """{"jobId":"job_basic"}""");
         Assert.Equal("job_basic", McpToolCatalog.ReadResult<JobStatusResult>(basic).JobId);
         var basicJson = basic.StructuredContent!.Value;
-        foreach (var field in new[] { "drivenBy", "takenOver", "workItem", "path" })
+        foreach (var field in new[] { "title", "description", "drivenBy", "takenOver", "workItem", "path" })
             Assert.False(basicJson.TryGetProperty(field, out _));
         var basicStep = basicJson.GetProperty("steps")[0];
         foreach (var field in new[] { "threadId", "error", "costUsd" })

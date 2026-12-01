@@ -1283,8 +1283,9 @@ The factory and rule-book tools use the same helper.
   the optional `workItemTitle` and `workItemBody` described below.
   It returns `{jobId, url, state, workflow}` as soon as the job is created.
   The service runs the job after the calling session closes.
-- `job_status {jobId}` reads `GET jobs/{id}` and returns `{jobId, url, state,
+- `job_status {jobId}` reads `GET jobs/{id}` and returns `{jobId, url, title?, description?, state,
   spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?}`.
+  The tool passes through the service's display title and description when present.
   When sent by the service, `drivenBy` is `workflow` or `session`, and
   `takenOver` has shape `{who: {id, name}, at}`. The tool passes `workItem`
   and `path` through as JSON. Each run in `steps` contains `stepId`, `round`,
@@ -1418,9 +1419,12 @@ Routes below are relative to `/api/w/{workspaceId}/`:
   Problems have `kind`, `message`, optional `stepId` and optional `severity`;
   missing severity means error. The CLI prints errors before warnings and exits
   successfully only when there are no errors.
-- `POST jobs` accepts `{workItem, workflowId, instructions?, limitUsd?, runsOn?, workItemTitle?, workItemBody?}`
+- `POST jobs` accepts `{workItem, workflowId, name?, description?, instructions?, limitUsd?, runsOn?, workItemTitle?, workItemBody?}`
   and returns a job. The CLI resolves a published workflow by id or name without
   regard to case, then prints `<server base URL>/jobs/<id>` and returns immediately.
+  `mbus job start` trims both `--name` and `--description`. A supplied name must have
+  1 to 200 characters, and the description can have up to 2,000 characters. The CLI
+  omits unsupplied fields and blank descriptions. With no name, the service supplies the default title.
   The service can refuse a workflow from a different repository factory with
   HTTP 409; the clients preserve its error message for the caller.
   For `gh:owner/repo#n`, both local start paths try
@@ -1432,8 +1436,10 @@ Routes below are relative to `/api/w/{workspaceId}/`:
   out of the request; Azure DevOps items skip the lookup. Null fields are omitted
   and older servers ignore the additional fields.
 - `GET jobs?state=&workflowId=&startedBy=` returns a plain job array.
+  `mbus job list` and `mbus job show` (alias `mbus job status`) print the title and, when present, the description.
   `--mine` resolves `startedBy` from `GET /api/caller`'s `subjectId`.
-  `GET jobs/{id}` returns `id`, `title`, `workItem`, `drivenBy`, optional
+  List entries and `GET jobs/{id}` include the job's `title` and optional `description`.
+  `GET jobs/{id}` also returns `id`, `workItem`, `drivenBy`, optional
   `workflow` (`id`, `name`, `version`), `state`, optional `startedBy`, `startedAt`,
   `runsOn`, `spentUsd`, optional `limitUsd`, optional `path`, `activeStepIds`,
   and `steps`. A step run has `stepId`, `round`, `state` and optional `outcome`,

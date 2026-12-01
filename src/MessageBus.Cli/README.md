@@ -37,7 +37,7 @@ mbus workflow export Feature --output feature.workflow.yaml
 mbus workflow check feature.workflow.yaml
 mbus workflow import .messagebus/workflow.md
 mbus workflow check workflow.json
-mbus job start gh:example/todo-app#42 --workflow Feature
+mbus job start gh:example/todo-app#42 --workflow Feature --name "Add due dates" --description "Start with calendar tasks"
 mbus job list
 mbus job show <id>
 mbus job open <id>
@@ -45,7 +45,10 @@ mbus job stop <id>
 mbus job retry <id> --step code-review
 ```
 
-Starting a job reports its dashboard link. Optional start flags are `--instructions`, `--limit`
+Starting a job reports its dashboard link. Use `--name` for a name of 1 to 200 characters
+and `--description` for up to 2,000 characters. If you omit the name, the service uses
+the work item's title. `mbus job list` and `mbus job show` (alias `mbus job status`) display
+the title and any description. Other optional start flags are `--instructions`, `--limit`
 and `--runs-on` (`owner-runners` or `workspace`). `mbus project …` remains an alias for one release.
 Export writes YAML to standard output unless you pass `--output <file>`. Use `--version <n>`
 or `--version draft` to select a version. Import accepts UTF-8 YAML or the repository's
