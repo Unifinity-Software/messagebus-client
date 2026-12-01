@@ -94,6 +94,11 @@ public sealed class RunnerStartupView
             rows.AddRange(RunnerFacts.Agents(Advice is { } advice
                 ? inventory.Agents.Select(a => a.NotReady is { } why ? a with { NotReady = advice(why) } : a)
                 : inventory.Agents, registry));
+            // Which key or subscription each agent uses (docs/protocol.md, "Agent keys").
+            if (MessageBus.Cli.Agents.AgentKeyRules.Describe(inventory.Agents, host.AgentKeys?.Current) is { Count: > 0 } signIns)
+            {
+                rows.Add(new("Sign-ins", string.Join("\n", signIns)));
+            }
             if (inventory.Agents.Any(a => a is { Kind: AgentKind.ClaudeCode, Found: true, NotReady: null })
                 && MessageBus.Cli.Agents.SignInChecks.SshKeychainWarning(host.GetEnvironmentVariable) is { } warning)
             {
