@@ -1003,6 +1003,11 @@ internal sealed class AgentRun
         {
             env["MBUS_ROLE"] = role;
         }
+        if (GitHubHosts.CliHost(Delivery.Envelope.Refs) is { } gitHubHost)
+        {
+            // The GitHub CLI talks to the task's GitHub Enterprise rather than github.com (the original issue).
+            env["GH_HOST"] = gitHubHost;
+        }
         if (_span?.Id is { } traceParent)
         {
             // So the agent's own telemetry, and what it sends through mbus, joins the task's trace under this run (the original issue).

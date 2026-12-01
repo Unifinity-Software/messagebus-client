@@ -89,6 +89,22 @@ public sealed class RunNetworkTests
         Assert.False(new HostAllowList(RunNetwork.RepositoryHosts(new Uri("https://git.example.org/repo"))).Allows(bucket));
     }
 
+    [Theory]
+    [InlineData("https://acme.ghe.com/example/repo/issues/1", "https://acme.ghe.com/example/repo.git", "acme.ghe.com", "api.acme.ghe.com")]
+    [InlineData("https://github.com/example/repo/issues/1", "https://github.com/example/repo.git", null, "api.github.com")]
+    [InlineData(null, "https://github.com/example/repo.git", null, "api.github.com")]
+    public void A_GitHub_work_item_clones_from_and_reaches_the_GitHub_its_link_is_on(string? link, string clone, string? cliHost, string api)
+    {
+        var issue = new Ref { Kind = RefKinds.GitHubIssue, Repo = "example/repo", Number = 1, Url = link };
+
+        Assert.Equal(clone, RunWorkspace.RepositoryUrl(issue));
+        Assert.Equal(cliHost, GitHubHosts.CliHost([issue]));
+        var hosts = new HostAllowList(RunNetwork.RepositoryHosts(new Uri(clone)));
+        Assert.True(hosts.Allows(new Uri(clone).Host));
+        Assert.True(hosts.Allows(api));
+        Assert.Equal(cliHost is null, hosts.Allows("github.com"));
+    }
+
     [Fact]
     public async Task The_proxy_tunnels_to_hosts_on_the_list_and_refuses_the_rest_without_connecting()
     {
