@@ -775,11 +775,29 @@ For HTTPS workflow runs that use the machine owner's Git sign-in, the runner can
 connection. The runner discards any credential returned by that check. HTTP 204 signals an
 absent connection. Request failures leave connection status unknown.
 
+### GitHub Enterprise
+
+A task's repository can be on github.com, GitHub Enterprise Cloud with data residency (`<name>.ghe.com`) or GitHub
+Enterprise Server. The runner takes the host from the clone URL the service sends; a `github.*` ref (`github.issue`,
+`github.pr`, `github.commit`) with no `repository` ref is cloned from the host of its `url` when that link points into
+its `repo`, and from github.com otherwise. For that host:
+
+- **Open pull request** calls `https://api.github.com` for github.com, `https://api.<name>.ghe.com` (GraphQL at
+  `/graphql`) for ghe.com, and `https://<host>/api/v3` (GraphQL at `https://<host>/api/graphql`) for an Enterprise
+  Server. A repository counts as GitHub when its host is github.com or `*.ghe.com`, or when its ref says so (a `github.*`
+  kind, or a `repository` ref whose `repo` is `owner/repo`); Azure DevOps hosts never do.
+- **The run's network allow-list** has the repository's host and every name under it (`<name>.ghe.com` and
+  `*.<name>.ghe.com`, which covers `api.<name>.ghe.com`), as for github.com.
+- **`GH_HOST`** is set in the run's environment to the repository's host when it is not github.com, so the GitHub CLI
+  talks to that GitHub. Runs get no GitHub token in their environment on any host (no `GH_TOKEN` or
+  `GH_ENTERPRISE_TOKEN`); git uses the run's repository credential.
+
 ### Other repositories in a task
 
 A task can name repositories beside its main one with `repository` refs (`RefKinds.Repository`): `repo` is
 `owner/repo` on GitHub or `org/project/repo` on Azure DevOps, and `url` the clone URL (without one, the runner uses
-`https://github.com/<repo>.git` or `https://dev.azure.com/<org>/<project>/_git/<repo>`). The main repository is the
+`https://github.com/<repo>.git` or `https://dev.azure.com/<org>/<project>/_git/<repo>`). A workspace on GitHub Enterprise
+(`<name>.ghe.com` or an Enterprise Server) sends clone URLs on its own host; the runner never swaps it for github.com. The main repository is the
 first repository-naming ref of any other kind, or the first `repository` ref when there is none, so services list
 `repository` refs after the work's own refs. Older runners ignore `repository` refs whose `url` doesn't end in `.git`.
 

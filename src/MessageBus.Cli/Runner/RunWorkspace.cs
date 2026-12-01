@@ -872,7 +872,8 @@ public sealed partial class RunWorkspace : IDisposable
         {
             if (r.Kind.StartsWith("github.", StringComparison.Ordinal))
             {
-                return $"https://github.com/{repo}.git";
+                // On the GitHub its link points at (github.com, <name>.ghe.com or an Enterprise Server, the original issue).
+                return $"https://{GitHubHosts.WebAuthority(r)}/{repo}.git";
             }
             if (r.Kind.StartsWith("ado.", StringComparison.Ordinal) && repo.Split('/') is [var org, var project, var name])
             {

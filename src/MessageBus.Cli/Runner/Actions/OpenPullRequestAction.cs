@@ -18,7 +18,6 @@ internal sealed class OpenPullRequestAction(
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private static readonly HttpClient GitHub = new(new HttpClientHandler { AllowAutoRedirect = false });
-    private static readonly Uri GitHubApi = new("https://api.github.com/");
     private static readonly HttpClient AzureDevOps = new(new HttpClientHandler { AllowAutoRedirect = false });
     private static readonly Uri AzureDevOpsApi = new("https://dev.azure.com/");
     private static readonly Regex MentionPrefix = new(
@@ -71,15 +70,17 @@ internal sealed class OpenPullRequestAction(
         if (!inputSteps.Contains(parameters.BranchFrom, StringComparer.Ordinal) || !inputSteps.All(IsStepDirectory))
             return Failed("Missing or invalid branch input.");
 
-        var repository = delivery.Envelope.Refs.Select(RunWorkspace.RepositoryUrl)
-            .Select(url => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps ? uri : null)
-            .FirstOrDefault(uri => uri is not null);
+        var (repositoryRef, repository) = delivery.Envelope.Refs
+            .Select(r => (Ref: r, Uri: Uri.TryCreate(RunWorkspace.RepositoryUrl(r), UriKind.Absolute, out var uri)
+                && uri.Scheme == Uri.UriSchemeHttps ? uri : null))
+            .FirstOrDefault(pair => pair.Uri is not null);
         const string invalidRepository = "The task repository must be a GitHub or Azure DevOps HTTPS repository.";
         if (repository is null || !repository.IsDefaultPort
             || repository.UserInfo.Length != 0 || repository.Query.Length != 0 || repository.Fragment.Length != 0)
             return Failed(invalidRepository);
 
-        var github = repository.Host == "github.com";
+        // github.com, <name>.ghe.com or a GitHub Enterprise Server (the original issue).
+        var github = GitHubHosts.IsGitHub(repositoryRef!, repository);
         var parts = github ? repository.AbsolutePath.Trim('/').Split('/') : repository.AbsolutePath[1..].Split('/');
         if (github)
         {
@@ -110,7 +111,8 @@ internal sealed class OpenPullRequestAction(
                 return Failed("Invalid source or destination branch.");
 
             var repositoryName = github ? parts[0] + "/" + parts[1] : string.Join("/", parts[0], parts[1], parts[3]);
-            var description = await DescriptionAsync(context, inputSteps, branch, repositoryName, github, cancellationToken)
+            var description = await DescriptionAsync(context, inputSteps, branch, repositoryName, github,
+                github ? repository.Host : null, cancellationToken)
                 .ConfigureAwait(false);
             operation = "Request repository credential";
             var credential = await credentials.IssueAsync(new RepoCredentialRequest
@@ -130,7 +132,8 @@ internal sealed class OpenPullRequestAction(
             var owner = parts[0];
             var name = parts[1];
             var repo = owner + "/" + name;
-            var pulls = $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/pulls";
+            var pulls = new Uri(GitHubHosts.RestApi(repository), $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/pulls").AbsoluteUri;
+            var graphQl = GitHubHosts.GraphQl(repository);
             var lookup = pulls + "?state=open&head=" + Uri.EscapeDataString(owner + ":" + branch);
             operation = "Look up the open pull request";
             var found = await FindAsync(lookup, credential.Secret, cancellationToken).ConfigureAwait(false);
@@ -192,7 +195,7 @@ internal sealed class OpenPullRequestAction(
             {
                 headSha ??= await RunnerGit.ResolveCommitAsync(context.WorkDirectory, headRef, cancellationToken)
                     .ConfigureAwait(false);
-                return await EnableAutoMergeAsync(pulls, found.Value, reference, owner, name, parameters.Base,
+                return await EnableAutoMergeAsync(pulls, graphQl, found.Value, reference, owner, name, parameters.Base,
                     headSha, existingPull, credential.Secret, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -209,7 +212,7 @@ internal sealed class OpenPullRequestAction(
         }
     }
 
-    private async Task<SettleResult> EnableAutoMergeAsync(string pulls, JsonElement pull, Ref reference,
+    private async Task<SettleResult> EnableAutoMergeAsync(string pulls, Uri graphQl, JsonElement pull, Ref reference,
         string owner, string name, string baseBranch, string? headSha, bool existingPull, string secret, CancellationToken ct)
     {
         var operation = "Read the base branch merge queue";
@@ -222,11 +225,11 @@ internal sealed class OpenPullRequestAction(
 
             if (pull.TryGetProperty("base", out var pullBase))
                 baseBranch = pullBase.GetProperty("ref").GetString() ?? baseBranch;
-            var usesQueue = await UsesMergeQueueAsync(owner, name, baseBranch, secret, ct).ConfigureAwait(false);
+            var usesQueue = await UsesMergeQueueAsync(graphQl, owner, name, baseBranch, secret, ct).ConfigureAwait(false);
             var nodeId = id.GetString()!;
             if (existingPull && usesQueue != false)
             {
-                var queue = await ReadPullQueueAsync(nodeId, secret, ct).ConfigureAwait(false);
+                var queue = await ReadPullQueueAsync(graphQl, nodeId, secret, ct).ConfigureAwait(false);
                 if (headSha is not null && string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
                     return Opened(reference);
                 usesQueue ??= queue.Enabled;
@@ -235,7 +238,7 @@ internal sealed class OpenPullRequestAction(
             operation = "Request pull request auto-merge";
             var input = new JsonObject { ["pullRequestId"] = nodeId };
             if (usesQueue != true) input["mergeMethod"] = "SQUASH";
-            var result = await SendMutationAsync(AutoMergeMutation, input, secret, ct).ConfigureAwait(false);
+            var result = await SendMutationAsync(graphQl, AutoMergeMutation, input, secret, ct).ConfigureAwait(false);
             if (!result.TryGetProperty("errors", out var errors))
             {
                 return result.GetProperty("data").GetProperty("enablePullRequestAutoMerge")
@@ -249,7 +252,7 @@ internal sealed class OpenPullRequestAction(
             var pullPath = $"{pulls}/{number}";
             if (usesQueue is null)
             {
-                var queue = await ReadPullQueueAsync(nodeId, secret, ct).ConfigureAwait(false);
+                var queue = await ReadPullQueueAsync(graphQl, nodeId, secret, ct).ConfigureAwait(false);
                 if (headSha is not null && string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
                     return Opened(reference);
                 usesQueue = queue.Enabled;
@@ -261,14 +264,14 @@ internal sealed class OpenPullRequestAction(
                 if (string.IsNullOrWhiteSpace(headSha))
                     return AutoMergeFailed(reference, "Git did not return the source branch head SHA.");
 
-                var queued = await SendMutationAsync(EnqueueMutation,
+                var queued = await SendMutationAsync(graphQl, EnqueueMutation,
                     new JsonObject { ["pullRequestId"] = nodeId, ["expectedHeadOid"] = headSha }, secret, ct)
                     .ConfigureAwait(false);
                 if (queued.TryGetProperty("errors", out var enqueueErrors))
                 {
                     if (existingPull)
                     {
-                        var queue = await ReadPullQueueAsync(nodeId, secret, ct).ConfigureAwait(false);
+                        var queue = await ReadPullQueueAsync(graphQl, nodeId, secret, ct).ConfigureAwait(false);
                         if (string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
                             return Opened(reference);
                     }
@@ -307,12 +310,12 @@ internal sealed class OpenPullRequestAction(
         }
     }
 
-    private async Task<bool?> UsesMergeQueueAsync(string owner, string name, string branch, string secret,
+    private async Task<bool?> UsesMergeQueueAsync(Uri graphQl, string owner, string name, string branch, string secret,
         CancellationToken ct)
     {
         try
         {
-            var result = await SendGraphQlAsync(MergeQueueQuery,
+            var result = await SendGraphQlAsync(graphQl, MergeQueueQuery,
                 new JsonObject { ["owner"] = owner, ["name"] = name, ["branch"] = branch }, secret, ct)
                 .ConfigureAwait(false);
             if (result.TryGetProperty("errors", out _)) return null;
@@ -329,12 +332,12 @@ internal sealed class OpenPullRequestAction(
         }
     }
 
-    private Task<JsonElement> SendMutationAsync(string query, JsonObject input, string secret, CancellationToken ct) =>
-        SendGraphQlAsync(query, new JsonObject { ["input"] = input }, secret, ct);
+    private Task<JsonElement> SendMutationAsync(Uri graphQl, string query, JsonObject input, string secret, CancellationToken ct) =>
+        SendGraphQlAsync(graphQl, query, new JsonObject { ["input"] = input }, secret, ct);
 
-    private async Task<JsonElement> SendGraphQlAsync(string query, JsonObject variables, string secret, CancellationToken ct)
+    private async Task<JsonElement> SendGraphQlAsync(Uri graphQl, string query, JsonObject variables, string secret, CancellationToken ct)
     {
-        using var response = await SendAsync(HttpMethod.Post, "graphql", secret, new JsonObject
+        using var response = await SendAsync(HttpMethod.Post, graphQl.AbsoluteUri, secret, new JsonObject
         {
             ["query"] = query,
             ["variables"] = variables,
@@ -342,12 +345,12 @@ internal sealed class OpenPullRequestAction(
         return await ReadJsonAsync(response, ct).ConfigureAwait(false);
     }
 
-    private async Task<(bool? Enabled, string? Head)> ReadPullQueueAsync(string nodeId, string secret,
+    private async Task<(bool? Enabled, string? Head)> ReadPullQueueAsync(Uri graphQl, string nodeId, string secret,
         CancellationToken ct)
     {
         try
         {
-            var result = await SendGraphQlAsync(PullQueueQuery, new JsonObject { ["id"] = nodeId }, secret, ct)
+            var result = await SendGraphQlAsync(graphQl, PullQueueQuery, new JsonObject { ["id"] = nodeId }, secret, ct)
                 .ConfigureAwait(false);
             if (result.TryGetProperty("errors", out _)) return default;
 
@@ -548,9 +551,10 @@ internal sealed class OpenPullRequestAction(
         return null;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string secret, JsonObject? body, CancellationToken ct)
+    // url: on the repository's GitHub API (GitHubHosts.RestApi or GraphQl).
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string url, string secret, JsonObject? body, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(method, new Uri(http?.BaseAddress ?? GitHubApi, path));
+        using var request = new HttpRequestMessage(method, new Uri(url));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
         request.Headers.UserAgent.ParseAdd("messagebus-runner");
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
@@ -567,7 +571,7 @@ internal sealed class OpenPullRequestAction(
     }
 
     private static async Task<string> DescriptionAsync(RunnerActionContext context, string[] steps, string branch,
-        string repositoryName, bool github, CancellationToken ct)
+        string repositoryName, bool github, string? gitHubHost, CancellationToken ct)
     {
         var parameters = context.Delivery.RunnerAction!.OpenPullRequest!;
         var howTested = parameters.HowTested ?? context.BranchReport?.HowTested;
@@ -642,7 +646,7 @@ internal sealed class OpenPullRequestAction(
             ending += "\n\n## How tested\n\n" + LimitText(StripMentions(howTested.Trim().ReplaceLineEndings("\n")), 1000);
 
         var footer = new StringBuilder();
-        if (WorkItemLine(context, repositoryName, github) is { } workItem)
+        if (WorkItemLine(context, repositoryName, github, gitHubHost) is { } workItem)
             footer.Append("\n\n").Append(workItem);
         var docsImpact = string.IsNullOrWhiteSpace(reportedDocsImpact)
             ? "not reported"
@@ -687,7 +691,7 @@ internal sealed class OpenPullRequestAction(
         return text[..end] + "…";
     }
 
-    private static string? WorkItemLine(RunnerActionContext context, string repositoryName, bool github)
+    private static string? WorkItemLine(RunnerActionContext context, string repositoryName, bool github, string? gitHubHost)
     {
         var references = context.Delivery.Envelope.Refs;
         foreach (var reference in references)
@@ -697,7 +701,8 @@ internal sealed class OpenPullRequestAction(
                 && parsed.Query.Length == 0 && parsed.Fragment.Length == 0 ? parsed : null;
             if (reference.Kind == RefKinds.GitHubIssue)
             {
-                var parts = url?.Host == "github.com" ? url.AbsolutePath.Trim('/').Split('/') : [];
+                var parts = url is not null && (url.Host == GitHubHosts.GitHubCom || GitHubHosts.IsGheCom(url.Host) || url.Host == gitHubHost)
+                    ? url.AbsolutePath.Trim('/').Split('/') : [];
                 var repo = reference.Repo ?? (parts is [var owner, var name, "issues", _] ? owner + "/" + name : null);
                 var number = reference.Number ?? (parts is [_, _, "issues", var id]
                     && long.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
@@ -706,7 +711,7 @@ internal sealed class OpenPullRequestAction(
                     || user.Length == 0 || project.Length == 0
                     || !repo.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')) continue;
                 var issueNumber = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (!github) return "Work item: https://github.com/" + repo + "/issues/" + issueNumber;
+                if (!github) return $"Work item: https://{(parts.Length > 0 ? url!.Host : GitHubHosts.GitHubCom)}/{repo}/issues/{issueNumber}";
                 return "Fixes " + (string.Equals(repositoryName, repo, StringComparison.OrdinalIgnoreCase) ? "#" : repo + "#")
                     + issueNumber;
             }
