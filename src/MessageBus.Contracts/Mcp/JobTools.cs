@@ -61,6 +61,10 @@ public sealed record StartJobRequest
 
     /// <summary>The resolved workflow id.</summary>
     public required string WorkflowId { get; init; }
+    /// <summary>Optional job name, from 1 to 200 characters.</summary>
+    public string? Name { get; init; }
+    /// <summary>Optional job description, up to 2,000 characters.</summary>
+    public string? Description { get; init; }
 
     /// <summary>Optional context for the job.</summary>
     public string? Instructions { get; init; }
@@ -106,6 +110,10 @@ public sealed record JobStatusResult
 {
     /// <summary>Job id.</summary>
     public required string JobId { get; init; }
+    /// <summary>The job's display title, when reported by the service.</summary>
+    public string? Title { get; init; }
+    /// <summary>The job's description, when set and reported by the service.</summary>
+    public string? Description { get; init; }
 
     /// <summary>Dashboard link for the job.</summary>
     public required string Url { get; init; }

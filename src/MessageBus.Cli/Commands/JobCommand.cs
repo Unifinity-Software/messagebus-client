@@ -32,6 +32,8 @@ internal static class JobCommand
     {
         var item = new Argument<string>("work-item") { Description = "The work item, for example gh:owner/repo#42." };
         var workflow = new Option<string>("--workflow") { Required = true, Description = "The published workflow's name or id." };
+        var name = new Option<string?>("--name") { Description = "The job's name, 1 to 200 characters." };
+        var description = new Option<string?>("--description") { Description = "The job's description, up to 2,000 characters." };
         var instructions = new Option<string?>("--instructions") { Description = "Extra context for this job." };
         var limit = new Option<decimal?>("--limit") { Description = "The job's spending limit in USD." };
         var runsOn = new Option<string?>("--runs-on") { Description = "Use workspace or owner-runners." };
@@ -39,16 +41,24 @@ internal static class JobCommand
         var factory = ScriptCommands.FactoryOption();
         factory.Description = "Look for the workflow in this factory, by name or id (see mbus factory list).";
         var json = ScriptRunner.JsonOption();
-        var command = new Command("start", "Start a job and print its dashboard link.") { item, workflow, instructions, limit, runsOn, factory, json };
+        var command = new Command("start", "Start a job and print its dashboard link.")
+            { item, workflow, name, description, instructions, limit, runsOn, factory, json };
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
             if (parse.GetValue(limit) is < 0) throw new CliException("The spending limit cannot be negative.", ScriptExitCodes.InvalidInput);
+            var jobName = parse.GetValue(name)?.Trim();
+            var jobDescription = parse.GetValue(description)?.Trim();
+            if (jobName is { Length: 0 or > 200 })
+                throw new CliException("--name must be 1 to 200 characters.", ScriptExitCodes.InvalidInput);
+            if (jobDescription is { Length: > 2_000 })
+                throw new CliException("--description must be at most 2,000 characters.", ScriptExitCodes.InvalidInput);
             var factoryId = await api.ResolveFactoryAsync(parse.GetValue(factory), ct);
             var selected = await api.ResolveWorkflowAsync(parse.GetValue(workflow)!, true, ct, factoryId, parse.GetValue(item));
             var issue = await GitHubWorkItem.ReadAsync(parse.GetValue(item)!, host.Time, host.RunWorkItemCommand, ct);
             var body = JsonNode.Parse(MessageBusJson.Serialize(new StartJobRequest
             {
                 WorkItem = parse.GetValue(item)!, WorkflowId = selected["id"]!.ToString(),
+                Name = jobName, Description = jobDescription is { Length: > 0 } ? jobDescription : null,
                 Instructions = parse.GetValue(instructions), LimitUsd = parse.GetValue(limit), RunsOn = parse.GetValue(runsOn),
                 WorkItemTitle = issue?.Title, WorkItemBody = issue?.Body,
             }));
@@ -94,7 +104,11 @@ internal static class JobCommand
             api.Write(jobs, () =>
             {
                 foreach (var job in jobs!.AsArray())
+                {
                     host.Out.WriteLine($"{job!["id"]}  {job["state"]}  {job["title"]}  {job["workflow"]?["name"]}");
+                    if (job["description"]?.ToString() is { Length: > 0 } description)
+                        host.Out.WriteLine("  " + description.ReplaceLineEndings(Environment.NewLine + "  "));
+                }
             });
             return 0;
         }, ct));
@@ -106,6 +120,7 @@ internal static class JobCommand
         var id = new Argument<string>("id") { Description = "The job id." };
         var json = ScriptRunner.JsonOption();
         var command = new Command("show", "Show a job and each step's progress.") { id, json };
+        command.Aliases.Add("status");
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
             var job = await api.GetAsync($"jobs/{WorkflowHttp.Escape(parse.GetValue(id)!)}", ct);
@@ -118,6 +133,8 @@ internal static class JobCommand
     private static void WriteJob(CliHost host, JsonNode job)
     {
         host.Out.WriteLine($"{job["title"]} ({job["id"]})");
+        if (job["description"]?.ToString() is { Length: > 0 } description)
+            host.Out.WriteLine($"Description: {description}");
         host.Out.WriteLine($"Work item: {job["workItem"]?["key"]}");
         host.Out.WriteLine(job["workflow"] is { } workflow
             ? $"Workflow: {workflow["name"]}, version {workflow["version"]}" : "Hands-on job.");

@@ -619,6 +619,7 @@ internal static class ContractSamples
         new StartJobRequest
         {
             WorkItem = "gh:owner/repo#42", WorkflowId = "wf_feature", Instructions = "Fix the list view.",
+            Name = "Update the task list", Description = "Show due dates for open tasks.",
             LimitUsd = 25m, RunsOn = "workspace", WorkItemTitle = "Fix the list view", WorkItemBody = "Show due dates.",
         },
         new StartJobResult
@@ -637,6 +638,7 @@ internal static class ContractSamples
         new JobStatusResult
         {
             JobId = "job_example", Url = "https://example.test/jobs/job_example", State = "needs-you", SpentUsd = 2.5m,
+            Title = "Update the task list", Description = "Show due dates for open tasks.",
             LimitUsd = 25m, ActiveStepIds = ["review"], Steps = [JobStep],
             DrivenBy = "session",
             TakenOver = MessageBusJson.Deserialize<JsonElement>("""{"who":{"id":"user_example","name":"Ada"},"at":"2026-01-02T03:04:05Z"}"""),

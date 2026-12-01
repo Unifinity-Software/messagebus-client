@@ -121,6 +121,44 @@ public sealed class JobWorkflowCommandTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Start_sends_trimmed_job_metadata_at_the_service_limits(bool blankDescription)
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "workflows", _ => Json(Workflows))
+            .On(HttpMethod.Post, Root + "jobs", _ => Json("""{"id":"job_test","state":"running"}"""));
+        var name = new string('n', 200);
+        var description = new string('d', 2_000);
+
+        var run = await machine.RunAsync("job", "start", "ado:org/project#42", "--workflow", "Feature",
+            "--name", $"  {name}  ", "--description", blankDescription ? "   " : $"  {description}  ");
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, Root + "jobs").BodyText)!.AsObject();
+        Assert.Equal(name, (string?)body["name"]);
+        if (blankDescription)
+            Assert.False(body.ContainsKey("description"));
+        else
+            Assert.Equal(description, (string?)body["description"]);
+    }
+
+    [Theory]
+    [InlineData("--name", 0)]
+    [InlineData("--name", 201)]
+    [InlineData("--description", 2_001)]
+    public async Task Start_rejects_invalid_job_metadata_before_resolving_the_workflow(string option, int length)
+    {
+        using var machine = Machine();
+        var run = await machine.RunAsync("job", "start", "ado:org/project#42", "--workflow", "Feature",
+            option, length == 0 ? "   " : new string('x', length));
+
+        Assert.Equal(ScriptExitCodes.InvalidInput, run.ExitCode);
+        Assert.Contains(option, run.Error);
+        Assert.DoesNotContain(machine.Server.Requests, request => request.Uri.AbsolutePath.StartsWith(Root, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Start_sends_the_locally_read_issue_within_service_limits(bool splitSurrogate)
     {
         using var machine = Machine();
@@ -204,14 +242,19 @@ public sealed class JobWorkflowCommandTests
         var body = JsonNode.Parse(machine.Server.Single(HttpMethod.Post, Root + "jobs").BodyText)!.AsObject();
         Assert.False(body.ContainsKey("workItemTitle"));
         Assert.False(body.ContainsKey("workItemBody"));
+        Assert.False(body.ContainsKey("name"));
+        Assert.False(body.ContainsKey("description"));
     }
 
-    [Fact]
-    public async Task Show_prints_step_names_rounds_results_agents_duration_and_waiting_details()
+    [Theory]
+    [InlineData("show")]
+    [InlineData("status")]
+    public async Task Show_prints_job_metadata_and_step_details(string command)
     {
         using var machine = Machine();
         machine.Server.On(HttpMethod.Get, Root + "jobs/job_test", _ => Json("""
-            {"id":"job_test","title":"Add due dates","workItem":{"key":"gh:acme/app#42"},"state":"running",
+            {"id":"job_test","title":"Add due dates","description":"Start with calendar tasks.",
+             "workItem":{"key":"gh:acme/app#42"},"state":"running",
              "workflow":{"id":"wf_feature","name":"Feature","version":3},"spentUsd":2.5,"limitUsd":12,
              "path":{"steps":[{"id":"review","name":"Code review"},{"id":"merge","name":"Wait for merge"}]},
              "steps":[{"stepId":"review","round":2,"state":"passed","outcome":"changes-needed","agent":"agt_review","machineId":"mch_test",
@@ -219,12 +262,30 @@ public sealed class JobWorkflowCommandTests
                {"stepId":"merge","round":1,"state":"waiting","waitingOn":{"kind":"checks","pullRequest":57,"done":2,"total":4}}]}
             """));
 
-        var run = await machine.RunAsync("job", "show", "job_test");
+        var run = await machine.RunAsync("job", command, "job_test");
 
         Assert.Equal(0, run.ExitCode);
-        foreach (var text in new[] { "Add due dates", "gh:acme/app#42", "Feature, version 3", "2.5 / 12", "Code review", "round 2", "passed",
+        foreach (var text in new[] { "Add due dates", "Description: Start with calendar tasks.", "gh:acme/app#42",
+                     "Feature, version 3", "2.5 / 12", "Code review", "round 2", "passed",
                      "changes needed", "agt_review on mch_test", "30s", "Wait for merge", "PR #57: 2/4 done" })
             Assert.Contains(text, run.Output);
+    }
+
+    [Fact]
+    public async Task List_prints_job_descriptions_below_their_rows_when_present()
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "jobs", _ => Json("""
+            [{"id":"job_first","title":"Calendar tasks","state":"running","description":"First line\nSecond line",
+              "workflow":{"name":"Feature"}},
+             {"id":"job_second","title":"Search tasks","state":"running","workflow":{"name":"Feature"}}]
+            """));
+
+        var run = await machine.RunAsync("job", "list");
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        Assert.Equal(new[] { "job_first  running  Calendar tasks  Feature", "  First line", "  Second line",
+            "job_second  running  Search tasks  Feature", "" }, run.Output.Split(Environment.NewLine));
     }
 
     [Theory]
