@@ -56,7 +56,7 @@ Everything is an environment variable. Secrets can also come from your secret st
 Configure credentials or supported sign-in state for the agents you intend to run.
 Installed agent commands alone do not make a runner ready: the runner checks sign-in with the
 same scan as `mbus doctor` and reports a reason and fix for each agent that cannot take work.
-Copilot accepts a saved `logged_in_users` sign-in or a fine-grained (`github_pat_`), OAuth (`gho_`)
+Copilot accepts a saved `loggedInUsers` (or older `logged_in_users`) sign-in or a fine-grained (`github_pat_`), OAuth (`gho_`)
 or GitHub App user (`ghu_`) token with Copilot access; classic (`ghp_`) and installation (`ghs_`)
 tokens alone do not make it ready. Antigravity accepts completed onboarding, enabled ADC, or the
 Gemini provider with `GEMINI_API_KEY`. For headless runners, use the provider credentials above.
