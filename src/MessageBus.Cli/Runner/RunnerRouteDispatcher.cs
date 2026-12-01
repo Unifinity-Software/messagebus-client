@@ -46,11 +46,13 @@ public sealed class RunnerRouteDispatcher(RunnerEngine engine, TextWriter log)
                 ("POST", RunnerRoutes.Drain) => Do(() => engine.Drain(Read<DrainRequest>(body))),
                 ("POST", RunnerRoutes.Update) => Do(() => engine.RequestUpdate(Read<UpdateRequest>(body))),
                 ("POST", RunnerRoutes.Rescan) => Do(() => _ = RescanInBackground()),
+                // Answered at once; the keys are read again (and the inventory sent when they changed) in the background.
+                ("POST", RunnerRoutes.AgentKeys) => AgentKeysChanged(),
                 ("GET", RunnerRoutes.Status) => Ok(engine.GetStatus()),
                 ("POST", RunnerRoutes.Slots) => Ok(engine.SetSlots(Read<SlotsRequest>(body))),
                 ("POST", RunnerRoutes.Policy) => Do(() => engine.ApplyPolicy(Read<RunnerWorkPolicy>(body))),
                 (_, RunnerRoutes.Deliver or RunnerRoutes.Cancel or RunnerRoutes.Drain or RunnerRoutes.Update or RunnerRoutes.Rescan or RunnerRoutes.Status
-                    or RunnerRoutes.Slots or RunnerRoutes.Policy)
+                    or RunnerRoutes.Slots or RunnerRoutes.Policy or RunnerRoutes.AgentKeys)
                     => new RunnerRouteResponse(405, null),
                 _ => new RunnerRouteResponse(404, null),
             });
@@ -105,6 +107,12 @@ public sealed class RunnerRouteDispatcher(RunnerEngine engine, TextWriter log)
         {
             await log.WriteLineAsync($"Rescan failed: {ex.Message}").ConfigureAwait(false);
         }
+    }
+
+    private RunnerRouteResponse AgentKeysChanged()
+    {
+        _ = Task.Run(() => engine.RefreshAgentKeysAsync(CancellationToken.None));
+        return new RunnerRouteResponse(204, null);
     }
 
     private static T Read<T>(string? body) =>

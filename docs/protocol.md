@@ -932,6 +932,51 @@ sealed to machines' device keys, and can't read it. Without the capability the c
   --machines <ids> --from-dashboard`. The person signs in in the browser that opens; the window then adds the account as
   above. A runner without the route answers 404, and the service falls back to showing the command.
 
+### Agent keys
+
+The service advertises `agentKeysV1` in `GET /api/server` capabilities when it keeps a workspace's **agent keys**:
+organisation API keys that an admin pastes on the dashboard (Fleet, Agent keys) and assigns to runner groups (Fleet,
+Groups) and single machines. Unlike a central account, the service holds the value (encrypted at rest) and seals a copy
+to the calling machine's device key on every read. Without the capability the client sends and reads none of this, and
+its runners keep using the sign-ins they find on the machine.
+
+- Kinds and the variable each one sets for its agent's runs: `claude-code` (`ANTHROPIC_API_KEY`), `codex`
+  (`CODEX_API_KEY`) and `copilot` (`COPILOT_GITHUB_TOKEN`; a fine-grained `github_pat_`, `gho_` or `ghu_` token).
+- `GET /api/w/{workspaceId}/agent-keys/mine?machineId=<id>`, signed as that machine (any other caller gets 404), returns
+  `MachineAgentKeys`:
+  - `shared`: true when the machine is a shared runner (enrolled with a runner API key or a runner token).
+  - `keys`: at most one `AgentKeyGrant` per kind, the one this machine uses. A key assigned to the machine itself wins
+    over one assigned to a group the machine is in; among several of the same standing, the one added last wins.
+  - An `AgentKeyGrant` has `keyId` (`akey_…`), `kind`, `label`, `version` (it goes up each time the value is
+    replaced), `groupId` (the group it came through, absent when it is assigned to the machine itself) and `sealed`:
+    the value sealed to the machine's current device key, in the form of a central account seal's `sealed`
+    (`<encryption JSON, base64url>.<ciphertext, base64url>`, whose `keyId` is the device key), opened with
+    `MessageCrypto.Open`. It carries no signature: it is the service's own answer to the machine's signed request.
+  - A machine whose device key the service doesn't list gets no keys. The service audits each read that returns keys.
+- **Shared runners use agent keys only.** With the capability, a runner whose `shared` is true ignores sign-ins found on
+  the machine (`claude login`, `codex login`, Copilot's saved login, agent variables such as `ANTHROPIC_API_KEY` in its
+  own environment) and central accounts. Its inventory reports an agent kind with no key as `signedIn: false` with
+  `notReady` "No agent key assigned", and an agent kind with a key as signed in. (The kinds above; OpenCode and
+  Antigravity CLI have no agent keys and keep their own settings.) The service refuses to assign a central
+  account (a person's subscription) to a shared machine.
+- **Personal machines** keep their own sign-ins and central accounts. An agent kind with an assigned key (an admin put the
+  machine in a group, or assigned the key to it) runs with the key instead of the machine's own sign-in; a central
+  account's agent still runs as its account.
+- A run of an agent kind with a key gets the opened value in that kind's variable, for that run only, and the other
+  sign-in variables of that agent are unset: `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN` for Claude Code,
+  `OPENAI_API_KEY` and `CODEX_ACCESS_TOKEN` for Codex, `GH_TOKEN` and `GITHUB_TOKEN` for Copilot. Runs of other
+  agents never see it.
+- The runner reads its keys at start, on every reconnect and on a change notice, and keeps the answer in memory. It may
+  keep the last answer on disk (`agent-keys.json` in the mbus home, `0600` outside Windows) so a restart while the
+  service is unreachable still has its keys: the values in it are sealed to the device key and open nowhere else.
+- **Change notice.** When a key's value or assignment, a group's members, or a runner API key's group changes, the service
+  sends `POST /agent-keys` (`RunnerRoutes.AgentKeys`) with `{}` over the runner connection of each machine it
+  affects that is connected. The runner answers 204 at once, then reads its keys again and, when they changed, scans and
+  reports its inventory. A runner without the route answers 404, which the service ignores. There is no polling.
+- **Runner API keys name a group.** A runner API key (`ApiKeyScopes.Runner`) may name a Fleet group on the dashboard. A
+  machine that enrolls with it joins that group, so a new container has its group's agent keys from its first start.
+  Nothing changes on the wire for enrollment.
+
 ## End-to-end encryption
 
 Message bodies and attachments are encrypted on the sending machine and opened on the receiving one; the service

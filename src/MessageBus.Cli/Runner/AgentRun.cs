@@ -1115,10 +1115,15 @@ internal sealed class AgentRun
         return merged;
     }
 
-    /// <summary>What the agent sees: its own sign-in, or the account's (<see cref="SignInEnvironment.ForAccount"/>).</summary>
+    /// <summary>
+    /// What the agent sees: its own sign-in, the account's (<see cref="SignInEnvironment.ForAccount"/>), or its agent key
+    /// (<see cref="AgentKeyRules.RunVariables"/>), which on a shared runner replaces every sign-in found on the machine.
+    /// </summary>
     private SignInEnvironment AccountSignIns(SignInEnvironment own) =>
         _central is not null ? own with { Account = _central.Variables }
-        : _account is null ? own : own with { Account = SignInEnvironment.AccountVariables(Adapter.Kind, _account.Folder) };
+        : _account is not null ? own with { Account = SignInEnvironment.AccountVariables(Adapter.Kind, _account.Folder) }
+        : AgentKeyRules.RunVariables(_s.Host.AgentKeys?.Current, Adapter.Kind) is { } keyed ? own with { Account = keyed }
+        : own;
 
     private void QueueCapacity(AgentCapacityReport? report)
     {

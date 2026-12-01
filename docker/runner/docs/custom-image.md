@@ -47,16 +47,21 @@ Everything is an environment variable. Secrets can also come from your secret st
 | `MBUS_API_KEY` | An API key that signs in runners (below). Secret. |
 | `MBUS_MACHINE_NAME` | How the dashboard names this machine. |
 | `MBUS_LOCATION` | The machine's Location label in the dashboard. |
-| `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code (the token comes from `claude setup-token`). Secret. |
+| `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code (the token comes from `claude setup-token`). Secret. Not needed with agent keys (below). |
 | `CODEX_API_KEY` | Codex API key. Secret. Takes precedence over `OPENAI_API_KEY`. |
 | `OPENAI_API_KEY` | Fallback Codex API key. Secret. The runner passes it to Codex as `CODEX_API_KEY`. |
 | The key for OpenCode's provider | OpenCode, for example `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Secret. |
 | `COPILOT_GITHUB_TOKEN` | GitHub Copilot CLI: a fine-grained token with the "Copilot Requests" permission. Secret. |
 
+With a messagebus.ai service that has agent keys, a shared runner gets its agents' keys from the dashboard
+(**Fleet**, **Agent keys**, assigned to the runner's group) and ignores the agent variables above and any sign-in
+saved in the image. Set them only for a service without agent keys, or for OpenCode and Antigravity, which have no
+agent keys.
+
 Configure credentials or supported sign-in state for the agents you intend to run.
 Installed agent commands alone do not make a runner ready: the runner checks sign-in with the
 same scan as `mbus doctor` and reports a reason and fix for each agent that cannot take work.
-Copilot accepts a saved `logged_in_users` sign-in or a fine-grained (`github_pat_`), OAuth (`gho_`)
+Copilot accepts a saved `loggedInUsers` (or older `logged_in_users`) sign-in or a fine-grained (`github_pat_`), OAuth (`gho_`)
 or GitHub App user (`ghu_`) token with Copilot access; classic (`ghp_`) and installation (`ghs_`)
 tokens alone do not make it ready. Antigravity accepts completed onboarding, enabled ADC, or the
 Gemini provider with `GEMINI_API_KEY`. For headless runners, use the provider credentials above.

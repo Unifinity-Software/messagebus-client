@@ -30,7 +30,7 @@ internal sealed class RunnerHarness : IAsyncDisposable
         IReadOnlyDictionary<string, string>? agentEnvironment = null, Func<RunnerExtensions, RunnerExtensions>? extensions = null,
         bool agentsInstalled = false, IReadOnlyDictionary<string, bool>? roleKeysReadable = null, TextWriter? log = null, TimeSpan? heartbeat = null, bool keepRunFolders = true,
         string? openCodeCommand = null, (int CpuCount, long MemoryBytes)? machineSize = null,
-        Func<string, string?>? locateCommand = null)
+        Func<string, string?>? locateCommand = null, MessageBus.Cli.Agents.IAgentKeys? agentKeys = null)
     {
         Directory.CreateDirectory(_root);
         _http = new HttpClient(Service) { BaseAddress = new Uri("http://127.0.0.1:9/") };
@@ -49,7 +49,7 @@ internal sealed class RunnerHarness : IAsyncDisposable
         };
         if (openCodeCommand is not null) ((Dictionary<AgentKind, string>)options.AgentCommands)[AgentKind.OpenCode] = openCodeCommand;
         var (cpuCount, memoryBytes) = machineSize ?? (Environment.ProcessorCount, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
-        Engine = new RunnerEngine(options, new TestHost(policy ?? RunnerPolicy.Workspace, Home, environment, agentEnvironment, agentsInstalled, roleKeysReadable, locateCommand), new HttpRunnerServiceClient(_http), Time, log ?? TextWriter.Null,
+        Engine = new RunnerEngine(options, new TestHost(policy ?? RunnerPolicy.Workspace, Home, environment, agentEnvironment, agentsInstalled, roleKeysReadable, locateCommand, agentKeys), new HttpRunnerServiceClient(_http), Time, log ?? TextWriter.Null,
             (extensions ?? (e => e)).Invoke(new RunnerExtensions
             {
                 Bundles = bundles, Sandbox = sandbox?.Invoke(WorkRoot) ?? new NoSandbox(), Sessions = Sessions, ToolSetup = toolSetup,
@@ -176,8 +176,10 @@ internal sealed class RunnerHarness : IAsyncDisposable
     /// <param name="agentsInstalled">Every agent counts as installed (the fake agent), whatever this machine's PATH has; otherwise
     /// the scan finds what is really installed, which differs between a developer's machine and CI.</param>
     private sealed class TestHost(RunnerPolicy policy, string home, IReadOnlyDictionary<string, string>? environment,
-        IReadOnlyDictionary<string, string>? agentEnvironment, bool agentsInstalled, IReadOnlyDictionary<string, bool>? roleKeysReadable, Func<string, string?>? locateCommand) : IRunnerHostContext
+        IReadOnlyDictionary<string, string>? agentEnvironment, bool agentsInstalled, IReadOnlyDictionary<string, bool>? roleKeysReadable, Func<string, string?>? locateCommand,
+        MessageBus.Cli.Agents.IAgentKeys? agentKeys) : IRunnerHostContext
     {
+        MessageBus.Cli.Agents.IAgentKeys? IRunnerHostContext.AgentKeys => agentKeys;
         public Uri ServerUrl { get; } = new("http://127.0.0.1:9");
         public string? MachineId => "mch_test";
         public string MachineName => "test-machine";

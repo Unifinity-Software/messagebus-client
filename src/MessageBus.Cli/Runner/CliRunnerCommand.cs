@@ -291,6 +291,8 @@ namespace MessageBus.Cli.Runner
     /// <summary>The runner's view of the signed-in machine (the original issue's settings, key and agent scan).</summary>
     internal sealed class CliRunnerHostContext(CommandContext context) : IRunnerHostContext
     {
+        private readonly AgentKeyVault? _agentKeys = AgentKeyVault.For(context, context.Host.Error);
+
         public Uri ServerUrl => context.Settings.Server!;
 
         public AgentCapacityStore CapacityStore => context.Store.AgentCapacity;
@@ -355,7 +357,9 @@ namespace MessageBus.Cli.Runner
             var keyProblem = await Readiness.WorkspaceKeyReadiness.CheckAsync(context, cancellationToken).ConfigureAwait(false);
             if (keyProblem.CouldNotCheck) await context.Host.Error.WriteLineAsync(keyProblem.Problem).ConfigureAwait(false);
             var inventory = await AgentScanner.BuildInventoryAsync(context.Host, MachineId, Location, cancellationToken).ConfigureAwait(false);
-            inventory = await CentralAccountVault.WithCentralAsync(context, inventory, cancellationToken).ConfigureAwait(false);
+            // A shared runner with agent keys neither lists nor opens central accounts (docs/protocol.md, "Agent keys").
+            if (_agentKeys?.Current is not { Shared: true })
+                inventory = await CentralAccountVault.WithCentralAsync(context, inventory, cancellationToken).ConfigureAwait(false);
             inventory = Readiness.WorkspaceKeyReadiness.Apply(inventory with { Slots = slots }, keyProblem);
             return await MessageBus.Cli.Readiness.RoleKeyChecks.CheckAsync(context, inventory, cancellationToken).ConfigureAwait(false);
         }
@@ -363,6 +367,8 @@ namespace MessageBus.Cli.Runner
         public string? GetEnvironmentVariable(string name) => context.Host.GetEnvironmentVariable(name);
 
         ICentralCredentials? IRunnerHostContext.CentralCredentials => new CentralCredentials(context);
+
+        IAgentKeys? IRunnerHostContext.AgentKeys => _agentKeys;
 
         public IReadOnlyDictionary<string, string> AgentEnvironment() => context.Store.AgentEnvironment.Load();
     }
@@ -447,6 +453,8 @@ namespace MessageBus.Cli.Runner
                         engine.ConfirmUpdateConnected();
                         // the original issue: the owner may have changed whose work it runs while it was away.
                         _ = engine.RefreshPolicyAsync(cancellationToken);
+                        // Agent keys may have changed while it was away (docs/protocol.md, "Agent keys").
+                        _ = engine.RefreshAgentKeysAsync(cancellationToken);
                     }
                     log.WriteLine($"Runner connection: {status.State.ToString().ToLowerInvariant()}{(status.Reason is { } r ? $" ({r})" : "")}");
                 },

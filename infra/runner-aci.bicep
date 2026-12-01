@@ -23,17 +23,17 @@ param runnerApiKey string = ''
 @description('Display name of the shared runner in the workspace.')
 param machineName string = runnerName
 
-@description('Claude Code API key, supplied from the customer\'s secret store. Empty when Claude Code uses claudeCodeOauthToken or is not used.')
+@description('Claude Code API key, only for a service without agent keys (agent keys come from the runner\'s group on the dashboard). Empty otherwise.')
 @secure()
 param anthropicApiKey string = ''
 
-@description('Claude Code on a Claude subscription instead of an API key: the token from claude setup-token, supplied from the customer\'s secret store.')
+@description('Claude Code on a Claude subscription, only for a service without agent keys: the token from claude setup-token. Empty otherwise.')
 @secure()
 param claudeCodeOauthToken string = ''
 
-@description('Codex API key, supplied from the customer\'s secret store.')
+@description('Codex API key, only for a service without agent keys (agent keys come from the runner\'s group on the dashboard). Empty otherwise.')
 @secure()
-param openaiApiKey string
+param openaiApiKey string = ''
 
 @description('CPU cores. Set Tasks at once to one in the dashboard for the initial deployment.')
 @minValue(1)
@@ -136,6 +136,7 @@ resource runner 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {
           { name: 'MBUS_DEPLOYMENT_TARGET', value: 'aci' }
           { name: 'MBUS_AZURE_RESOURCE_ID', value: resourceId('Microsoft.ContainerInstance/containerGroups', runnerName) }
           { name: 'MBUS_KEY_STORE', value: 'file' }
+        ], empty(openaiApiKey) ? [] : [
           { name: 'OPENAI_API_KEY', secureValue: openaiApiKey }
         ], empty(anthropicApiKey) ? [] : [
           { name: 'ANTHROPIC_API_KEY', secureValue: anthropicApiKey }

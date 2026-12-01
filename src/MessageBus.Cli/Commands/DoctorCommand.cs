@@ -56,9 +56,19 @@ internal static class DoctorCommand
             }
             var asking = DoctorServerView.AskAsync(context, ct);
             var keyCheck = WorkspaceKeyReadiness.CheckAsync(context, ct);
+            // the agent keys this machine would run with (docs/protocol.md, "Agent keys").
+            var agentKeys = AgentKeyVault.For(context, TextWriter.Null);
+            var readingKeys = agentKeys?.RefreshAsync(ct) ?? Task.FromResult(false);
             var scan = await AgentScanner.ScanMachineAsync(host, ct);
             var sleep = await host.SleepSettings(ct);
-            return Report(context, scan, await asking, sleep, await keyCheck) ? 0 : 1;
+            await readingKeys;
+            var keys = agentKeys?.Current;
+            scan = scan with
+            {
+                Agents = [.. scan.Agents.Where(a => keys is not { Shared: true } || a.Agent.Account is null)
+                    .Select(a => a with { Agent = AgentKeyRules.Apply(a.Agent, keys) })],
+            };
+            return Report(context, scan, await asking, sleep, await keyCheck, keys) ? 0 : 1;
         });
         return command;
     }
@@ -114,7 +124,8 @@ internal static class DoctorCommand
         return rows;
     }
 
-    private static bool Report(CommandContext context, MachineScan scan, DoctorServerView view, string? sleep, WorkspaceKeyReadiness.CheckResult keyCheck)
+    private static bool Report(CommandContext context, MachineScan scan, DoctorServerView view, string? sleep, WorkspaceKeyReadiness.CheckResult keyCheck,
+        AgentKeyState? agentKeys = null)
     {
         var console = context.Console;
         var env = context.Host.GetEnvironmentVariable;
@@ -239,6 +250,16 @@ internal static class DoctorCommand
         if (found.Count > 0 && found.All(a => a.Agent.NotReady is not null || !a.Agent.SignedIn))
         {
             ready = false;
+        }
+
+        // Which key, subscription or sign-in each agent uses.
+        if (AgentKeyRules.Describe(found.Select(a => a.Agent), agentKeys) is { Count: > 0 } signIns)
+        {
+            console.WriteLine();
+            console.MarkupLine(agentKeys is { Shared: true }
+                ? "Sign-ins (a shared runner uses only agent keys from the dashboard):"
+                : "Sign-ins:");
+            foreach (var line in signIns) console.MarkupLineInterpolated($"  {line}");
         }
 
         // the original issue: the agent sign-ins stored for the runner service (names only, never values).

@@ -302,6 +302,10 @@ public sealed class RunnerEngine : IAsyncDisposable
                 return Decline(DeclineReason.MachineNotReady, isolationNotReady);
             if (_ext.Sandbox.UsesPrivateHome && (delivery.Envelope.Target is InboxTarget || delivery.RunEnvironment.KeepAgentTools is { Count: > 0 }))
                 return Decline(DeclineReason.MachineNotReady, "Protected ACI tasks need a fresh harness session without tools from the runner's own home.");
+            // A shared runner runs these agents only with an agent key (docs/protocol.md, "Agent keys").
+            if (agent.Account is null && _host.AgentKeys?.Current is { Shared: true } keyState
+                && MessageBus.Cli.Agents.AgentKeyRules.Keyed.Contains(agent.Adapter.Kind) && !keyState.Keys.ContainsKey(agent.Adapter.Kind))
+                return Decline(DeclineReason.MachineNotReady, MessageBus.Cli.Agents.AgentKeyRules.NoKey);
             if (_ext.Readiness?.Admit(delivery, agent.Adapter.Kind, agent.Account?.Id) is { } notReady)
             {
                 return Decline(DeclineReason.MachineNotReady, notReady);
@@ -547,11 +551,35 @@ public sealed class RunnerEngine : IAsyncDisposable
         return GetStatus();
     }
 
-    /// <summary>Scans for agents and sends the inventory.</summary>
-    public async Task RescanAsync(CancellationToken cancellationToken)
+    /// <summary>Scans for agents and sends the inventory (reading this machine's agent keys first).</summary>
+    public Task RescanAsync(CancellationToken cancellationToken) => RescanAsync(readAgentKeys: true, cancellationToken);
+
+    /// <summary>
+    /// Reads this machine's agent keys again (docs/protocol.md, "Agent keys": a change notice, a reconnect) and, when they
+    /// changed, scans and sends the inventory.
+    /// </summary>
+    public async Task RefreshAgentKeysAsync(CancellationToken cancellationToken)
+    {
+        if (_host.AgentKeys is not { } keys) return;
+        try
+        {
+            if (await keys.RefreshAsync(cancellationToken).ConfigureAwait(false))
+                await RescanAsync(readAgentKeys: false, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or System.Text.Json.JsonException
+                                   && !cancellationToken.IsCancellationRequested)
+        {
+            await _log.WriteLineAsync($"Couldn't report this machine's agents after its agent keys changed: {ex.Message}").ConfigureAwait(false);
+        }
+    }
+
+    private async Task RescanAsync(bool readAgentKeys, CancellationToken cancellationToken)
     {
         var slots = Volatile.Read(ref _slots);
+        if (readAgentKeys && _host.AgentKeys is { } keys) await keys.RefreshAsync(cancellationToken).ConfigureAwait(false);
         var inventory = await _host.BuildInventoryAsync(slots, cancellationToken).ConfigureAwait(false);
+        // Agent keys: a shared runner uses them only; an agent with one counts as signed in.
+        inventory = MessageBus.Cli.Agents.AgentKeyRules.Apply(inventory, _host.AgentKeys?.Current);
         if (_ext.Sandbox.UsesPrivateHome)
         {
             var found = inventory.Agents.Select(agent => agent.Found && _ext.Sandbox.AgentRefusal(agent.Kind) is { } refusal
@@ -824,6 +852,8 @@ public sealed class RunnerEngine : IAsyncDisposable
             return null;
         }
         if (registered != default && !_host.AgentIds.ContainsKey(agentId)) kind = registered.Kind;
+        // A shared runner runs no accounts: neither subscriptions nor sign-ins added on the machine.
+        if (accountId is not null && _host.AgentKeys?.Current is { Shared: true }) return null;
         AgentRunAccount? account = null;
         if (accountId is not null && accountId.StartsWith(CentralAccounts.IdPrefix, StringComparison.Ordinal))
         {

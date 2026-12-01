@@ -31,9 +31,7 @@ public static class AccountSealCrypto
             throw new ArgumentException("Account seals are sealed to a machine key.", nameof(machineKey));
         if (signerKey.Scope != KeyScope.Machine || signerKey.Owner is null || signer.PublicKey.Fingerprint != signerKey.Fingerprint)
             throw new ArgumentException("The signer must be this machine's own device key.", nameof(signer));
-        var sealedBytes = MessageCrypto.Seal(credential, machineKey);
-        var sealedText = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(MessageBusJson.Serialize(sealedBytes.Encryption)))
-                         + "." + Base64Url.EncodeToString(sealedBytes.Ciphertext);
+        var sealedText = SealText(credential, machineKey);
         var unsigned = new CentralAccountSeal
         {
             AccountId = accountId, Version = version, MachineId = machineKey.Owner, Sealed = sealedText,
@@ -67,16 +65,43 @@ public static class AccountSealCrypto
     {
         if (!Verify(seal, workspaceId, signerKey))
             throw new CryptographicException($"The seal of account {seal.AccountId} has a bad signature.");
-        var dot = seal.Sealed.IndexOf('.');
-        if (dot <= 0 || dot == seal.Sealed.Length - 1)
+        return OpenText(seal.Sealed, machineKeys);
+    }
+
+    /// <summary>
+    /// Seals <paramref name="value"/> to <paramref name="machineKey"/> in the form of <see cref="CentralAccountSeal.Sealed"/>
+    /// (<c>&lt;encryption JSON, base64url&gt;.&lt;ciphertext, base64url&gt;</c>), with no signature: an agent key
+    /// (<see cref="AgentKeyGrant.Sealed"/>) as the service hands it to one machine.
+    /// </summary>
+    /// <param name="value">The value, UTF-8.</param>
+    /// <param name="machineKey">The receiving machine's device key.</param>
+    public static string SealText(ReadOnlySpan<byte> value, PublicKeyInfo machineKey)
+    {
+        var sealedBytes = MessageCrypto.Seal(value, machineKey);
+        return Base64Url.EncodeToString(Encoding.UTF8.GetBytes(MessageBusJson.Serialize(sealedBytes.Encryption)))
+               + "." + Base64Url.EncodeToString(sealedBytes.Ciphertext);
+    }
+
+    /// <summary>
+    /// Opens a value sealed with <see cref="SealText"/> (or a seal's <see cref="CentralAccountSeal.Sealed"/>) with this
+    /// machine's device key. It checks no signature: use <see cref="Open"/> for a central account's seal.
+    /// </summary>
+    /// <param name="sealedText">The sealed value.</param>
+    /// <param name="machineKeys">This machine's keys (its device key at least).</param>
+    /// <returns>The value, UTF-8. Clear it after use.</returns>
+    /// <exception cref="CryptographicException">The sealed value isn't in the expected form or doesn't open here.</exception>
+    public static byte[] OpenText(string sealedText, IKeyRing machineKeys)
+    {
+        var dot = sealedText.IndexOf('.');
+        if (dot <= 0 || dot == sealedText.Length - 1)
             throw new CryptographicException("The sealed credential isn't in the expected form.");
         EncryptionInfo encryption;
         byte[] ciphertext;
         try
         {
-            encryption = MessageBusJson.Deserialize<EncryptionInfo>(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(seal.Sealed.AsSpan(0, dot))))
+            encryption = MessageBusJson.Deserialize<EncryptionInfo>(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(sealedText.AsSpan(0, dot))))
                          ?? throw new CryptographicException("The sealed credential has no encryption details.");
-            ciphertext = Base64Url.DecodeFromChars(seal.Sealed.AsSpan(dot + 1));
+            ciphertext = Base64Url.DecodeFromChars(sealedText.AsSpan(dot + 1));
         }
         catch (Exception e) when (e is FormatException or System.Text.Json.JsonException)
         {
