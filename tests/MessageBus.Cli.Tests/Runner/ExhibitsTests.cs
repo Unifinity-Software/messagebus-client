@@ -227,6 +227,72 @@ public sealed class ExhibitsTests
     }
 
     [Theory]
+    [InlineData("design.md", "text/markdown")]
+    [InlineData("notes.log", "text/plain")]
+    public async Task Tool_uploads_text_given_as_content_under_its_name_without_a_file(string name, string mediaType)
+    {
+        using var h = new ApprovalImpactTests.Harness();
+        await using var runner = new RunnerHarness();
+        using var run = RunWorkspace.Create(h.Machine.Home, "dlv_exhibit", 1);
+        Directory.CreateDirectory(run.WorkTree);
+        Support(h.Machine.Server);
+        await using var tools = StepTools(h, runner, run);
+        const string text = "# Design\n\nQueue the uploads: naïve retries lose order.";
+
+        var result = await ApprovalImpactTests.CallAsync(tools, "add_exhibit",
+            new JsonObject { ["content"] = text, ["name"] = name, ["caption"] = "Upload design" }.ToJsonString());
+
+        Assert.True(result.IsError != true, result.StructuredContent.ToString());
+        var uploaded = h.Machine.Server.Single(HttpMethod.Post, Route);
+        using var metadata = Metadata(uploaded);
+        Assert.Equal(name, metadata.RootElement.GetProperty("name").GetString());
+        Assert.Equal(mediaType, metadata.RootElement.GetProperty("mediaType").GetString());
+        Assert.Equal("document", metadata.RootElement.GetProperty("kind").GetString());
+        Assert.Equal("Upload design", metadata.RootElement.GetProperty("caption").GetString());
+        Assert.Equal(Encoding.UTF8.GetByteCount(text), metadata.RootElement.GetProperty("size").GetInt64());
+        Assert.Equal(text, Encoding.UTF8.GetString(Content(uploaded)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(run.WorkTree));
+    }
+
+    [Theory]
+    [InlineData("""{"path":"plan.md","content":"Text","name":"design.md"}""", "content")]
+    [InlineData("""{"content":"Text"}""", "name")]
+    [InlineData("""{"path":null,"content":"Text","name":"design.md"}""", "path")]
+    [InlineData("""{"content":null,"name":"design.md"}""", "content")]
+    [InlineData("""{"content":"Text","name":null}""", "name")]
+    [InlineData("""{"path":"plan.md","name":"design.md"}""", "name")]
+    [InlineData("""{"content":"Text","name":"../design.md"}""", "name")]
+    [InlineData("""{"content":"Text","name":"design.png"}""", "name")]
+    [InlineData("""{"content":"Credential: {secret}","name":"design.md"}""", "content")]
+    [InlineData("""{"path":"missing.md","kind":"poster"}""", "kind")]
+    public async Task Tool_refuses_arguments_it_cannot_take_before_any_upload(string arguments, string field)
+    {
+        using var h = new ApprovalImpactTests.Harness();
+        await using var runner = new RunnerHarness();
+        using var run = RunWorkspace.Create(h.Machine.Home, "dlv_exhibit", 1);
+        Directory.CreateDirectory(run.WorkTree);
+        Support(h.Machine.Server);
+        await File.WriteAllTextAsync(Path.Combine(run.WorkTree, "plan.md"), "Proposed implementation", Ct);
+        await using var tools = StepTools(h, runner, run);
+
+        var result = await ApprovalImpactTests.CallAsync(tools, "add_exhibit",
+            arguments.Replace("{secret}", "ghp_" + new string('A', 36), StringComparison.Ordinal));
+
+        Assert.True(result.IsError);
+        var error = result.StructuredContent!.Value.Deserialize<McpError>(MessageBusJson.Options)!;
+        Assert.Equal(McpErrorCodes.InvalidInput, error.Code);
+        Assert.Equal(field, error.Field);
+        Assert.Empty(h.Machine.Server.Requests);
+    }
+
+    private static LocalTools StepTools(ApprovalImpactTests.Harness h, RunnerHarness runner, RunWorkspace run)
+    {
+        var delivery = runner.Task("dlv_exhibit") with { StepContext = Step() };
+        var request = new RunToolsRequest(run, delivery, new PermissionProfile { Name = "worker" }, p => p);
+        return new LocalTools(request.WithExhibits(h.Options with { TempDirectory = run.Root }));
+    }
+
+    [Theory]
     [InlineData(null, "nothing-to-record")]
     [InlineData(0, "recorded")]
     [InlineData(1, "tests-failed")]

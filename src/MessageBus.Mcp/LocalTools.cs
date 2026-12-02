@@ -1428,9 +1428,11 @@ internal sealed partial class LocalTools : IAsyncDisposable
             if (input.Reply is { } reply)
             {
                 input = input with { Reply = null, SealedReply = Seal(reply, key, "reply") };
+                // The step's result document. A step that keeps exhibits locked publishes its reply only when that was
+                // sealed to the workspace key, which also seals the document. Any other step publishes it in a form the
+                // service can read, whatever key the reply went to. A reply carrying private outputs is never published.
                 if (_o.RecordStepReply is not null && !input.FrictionOnly
-                    && Delivery?.StepContext?.KeepExhibitsLocked == true
-                    && key.Scope == KeyScope.Workspace
+                    && (Delivery?.StepContext?.KeepExhibitsLocked != true || key.Scope == KeyScope.Workspace)
                     && input.Result.Outputs?.Values.Any(value => value is null or { ValueKind: JsonValueKind.Null }) != true)
                     stepReply = reply;
             }
