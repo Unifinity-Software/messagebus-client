@@ -550,6 +550,24 @@ public sealed class OpenPullRequestActionTests
     }
 
     [Fact]
+    public async Task Missing_credential_names_the_repository_and_the_fix()
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, false) with
+        {
+            InputBranches = new Dictionary<string, string> { ["implement"] = "topic/reviewed" },
+        };
+
+        var result = await new OpenPullRequestAction(new NoRepoCredentials()).RunAsync(context, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SettleStatus.Failed, result.Status);
+        Assert.Contains("no GitHub token for example/repo", result.Summary);
+        Assert.Contains("Repository access", result.Summary);
+    }
+
+    [Fact]
     public async Task Failure_reports_status_without_echoing_remote_response()
     {
         await using var harness = new RunnerHarness();
