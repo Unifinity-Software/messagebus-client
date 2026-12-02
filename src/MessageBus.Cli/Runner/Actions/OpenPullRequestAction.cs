@@ -123,7 +123,9 @@ internal sealed class OpenPullRequestAction(
                 CanPush = true,
             }, cancellationToken).ConfigureAwait(false);
             if (credential is null || string.IsNullOrEmpty(credential.Secret))
-                return Failed("no repository credential");
+                return Failed(github
+                    ? $"messagebus.ai has no GitHub token for {repositoryName}. Give the workspace's GitHub App access to it (on GitHub: the organization's Settings, GitHub Apps, Configure, Repository access), then retry this step."
+                    : $"messagebus.ai has no Azure DevOps token for {repositoryName}. Let runs use the workspace's Azure DevOps connection (Settings, Integrations), then retry this step.");
 
             if (!github)
                 return await OpenAzureDevOpsAsync(context, repository, parts, headRef, baseRef, description,
