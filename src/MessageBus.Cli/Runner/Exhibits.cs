@@ -26,13 +26,14 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
     private readonly List<Ref> _references = [];
     private readonly Dictionary<string, Ref> _resultDocuments = new(StringComparer.Ordinal);
     private const int DocumentHashLimit = 1024 * 1024;
+    private const string InvalidNameCharacters = "<>:\"/\\|?*";
 
     private string ResultName
     {
         get
         {
             if (string.IsNullOrWhiteSpace(step.StepName)) return "result.md";
-            var name = string.Concat(step.StepName.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c))
+            var name = string.Concat(step.StepName.Select(c => char.IsControl(c) || InvalidNameCharacters.Contains(c) ? '_' : c))
                 .TrimEnd(' ', '.');
             return name.Length == 0 ? "result.md" : name + ".md";
         }
@@ -55,26 +56,57 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
     /// <summary>Uploads one file immediately, returning its stored id and display metadata.</summary>
     public async Task<Ref> UploadAsync(string path, string? caption = null, string? kind = null, CancellationToken ct = default)
     {
+        // Before the file is touched, so a wrong kind is reported as such whether or not the file can be read.
+        CheckKind(kind);
         var full = Path.GetFullPath(path, workingDirectory);
         if (!RunToolScope.IsInside(workingDirectory, full))
             throw McpToolException.Invalid("path", "Exhibits must be inside the run's working folder, without symbolic links or junctions.");
         if (!File.Exists(full)) throw McpToolException.Invalid("path", "The exhibit file does not exist.");
         await using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-        return await UploadAsync(file, Path.GetFileName(full), caption, kind, deduplicate: false, ct).ConfigureAwait(false);
+        var name = Path.GetFileName(full);
+        return await UploadAsync(file, name, MediaTypeOf(name), caption, kind, deduplicate: false, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Uploads text the agent passed directly (it may not be able to write files), as a document called
+    /// <paramref name="name"/>, with the same scanning, sealing and reuse as a file.
+    /// </summary>
+    public async Task<Ref> UploadTextAsync(string content, string name, string? caption = null, string? kind = null, CancellationToken ct = default)
+    {
+        CheckKind(kind);
+        if (string.IsNullOrWhiteSpace(content)) throw McpToolException.Invalid("content", "Give the document's text.");
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 200 || name != name.Trim() || name.EndsWith('.')
+            || name.Any(c => char.IsControl(c) || InvalidNameCharacters.Contains(c)))
+            throw McpToolException.Invalid("name", "Give content a plain file name whose extension says what it is, such as design.md.");
+        // The name's extension sets the media type; text under a name nothing recognises is plain text.
+        var mediaType = MediaTypeOf(name);
+        if (mediaType == MediaTypes.Binary) mediaType = "text/plain";
+        else if (!IsTextMediaType(mediaType))
+            throw McpToolException.Invalid("name", $"content is text, so it can't be a {Path.GetExtension(name)} file. Use a text extension such as .md, .txt, .json or .svg, or give the file's path instead.");
+        using var text = new MemoryStream(Encoding.UTF8.GetBytes(content), writable: false);
+        return await UploadAsync(text, name, mediaType, caption, kind, deduplicate: false, ct).ConfigureAwait(false);
     }
 
     internal async Task<Ref> UploadResultAsync(string markdown, CancellationToken ct)
     {
         using var content = new MemoryStream(Encoding.UTF8.GetBytes(markdown), writable: false);
-        return await UploadAsync(content, ResultName, step.StepName, "document", deduplicate: true, ct).ConfigureAwait(false);
+        var name = ResultName;
+        return await UploadAsync(content, name, MediaTypeOf(name), step.StepName, "document", deduplicate: true, ct).ConfigureAwait(false);
     }
 
-    private async Task<Ref> UploadAsync(Stream file, string name, string? caption, string? kind, bool deduplicate, CancellationToken ct)
+    private static string MediaTypeOf(string name) => Path.GetExtension(name).ToLowerInvariant() switch
     {
-        var mediaType = Path.GetExtension(name).ToLowerInvariant() switch
-        {
-            ".mp4" => "video/mp4", ".webm" => "video/webm", _ => MediaTypes.ForFileName(name),
-        };
+        ".mp4" => "video/mp4", ".webm" => "video/webm", _ => MediaTypes.ForFileName(name),
+    };
+
+    private static void CheckKind(string? kind)
+    {
+        if (kind is not null && !Kinds.Contains(kind))
+            throw McpToolException.Invalid("kind", "Use document, diagram, plan, screenshot, video, trace or file.");
+    }
+
+    private async Task<Ref> UploadAsync(Stream file, string name, string mediaType, string? caption, string? kind, bool deduplicate, CancellationToken ct)
+    {
         kind ??= mediaType switch
         {
             "image/svg+xml" => "diagram", "application/zip" => "trace",
@@ -83,7 +115,6 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             _ when mediaType.StartsWith("text/", StringComparison.Ordinal) || mediaType == "application/pdf" => "document",
             _ => "file",
         };
-        if (!Kinds.Contains(kind)) throw McpToolException.Invalid("kind", "Use document, diagram, plan, screenshot, video, trace or file.");
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try

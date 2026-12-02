@@ -155,14 +155,43 @@ The envelope stays readable so the service can route, deliver, retry, show the d
 - Encryption details: algorithms, recipient key id, wrapped key, nonce, ephemeral public key
 - Public keys, fingerprints, versions, retirement and expiry times
 - Grants: role, version, machine, sealed private key, signer and signature
+- Workflow exhibits: name, caption, kind, media type and size of every exhibit, and its contents unless
+  the workflow keeps exhibits locked (see "Workflow step results and attached documents")
 
 Titles, refs, labels and progress text are written by agents and are **not** encrypted. Agents are told
 to keep secrets and code out of them.
 
+## Workflow step results and attached documents
+
+A workflow job has a file store for the things its steps make for people to read: designs, plans,
+reviews, screenshots, recordings. The service keeps these files (exhibits) and shows them on the job
+page. They are separate from messages, and whether the service can read them is the workflow's choice
+(`keepExhibitsLocked`):
+
+- **A workflow that does not keep exhibits locked stores them in a form the service can read.** That
+  covers every file or text a step attaches with `add_exhibit`, every file a command leaves in the
+  exhibits folder, and the step's result document. For a step that succeeds, the result document is a
+  copy of the summary and details of the step's reply, whatever key the reply itself was sealed to. The
+  reply as a message is still encrypted end to end; this copy of it is not.
+- **A workflow that keeps exhibits locked** seals each exhibit to the workspace key on the runner's
+  machine before upload, so the service stores ciphertext. Its result document holds the reply's
+  summary and details only when the reply was itself sealed to the workspace key; otherwise it holds
+  the one-line result summary alone.
+- **Private outputs never go to the file store.** When a step reports a private output, its value is
+  written in the reply, so that reply is never copied: the result document is the result summary alone,
+  locked or not.
+
+The runner scans text exhibits for secrets before upload (see "Secret scan before sending") and refuses
+one that holds an obvious credential. Use a locked workflow when designs, reviews or step results
+must stay unreadable to the service.
+
 ## What the service never sees
 
-- Message bodies (summary, details, structured data) of messages sent through `mbus`.
+- Message bodies (summary, details, structured data) of messages sent through `mbus`. The one copy the
+  service can read is the result document of a workflow that doesn't keep exhibits locked, described
+  above.
 - Attachment contents.
+- Exhibits of a workflow that keeps exhibits locked.
 - Any private key: machine, workspace or role. The key endpoints refuse anything that isn't a public key.
 - Recovery kits and their passphrases.
 

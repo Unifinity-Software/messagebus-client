@@ -54,7 +54,15 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
 
     internal MessageBus.Mcp.LocalServerOptions WithExhibits(MessageBus.Mcp.LocalServerOptions options)
     {
-        using var schema = JsonDocument.Parse("""{"type":"object","properties":{"path":{"type":"string"},"caption":{"type":"string"},"kind":{"type":"string","enum":["document","diagram","plan","screenshot","video","trace","file"]}},"required":["path"],"additionalProperties":false}""");
+        using var schema = JsonDocument.Parse("""
+            {"type":"object","properties":{
+                "path":{"type":"string","description":"A file in the working folder. Give this or content, never both."},
+                "content":{"type":"string","description":"The document's text, for when you can't write a file. Needs name."},
+                "name":{"type":"string","description":"The file name for content; its extension sets the type, such as design.md."},
+                "caption":{"type":"string"},
+                "kind":{"type":"string","enum":["document","diagram","plan","screenshot","video","trace","file"]}
+            },"additionalProperties":false}
+            """);
         lock (_exhibitGate)
         {
             _exhibits ??= Exhibits.Create(options, Delivery.StepContext, Workspace.WorkTree);
@@ -64,20 +72,35 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
             AdditionalRunTool = _exhibits is null ? null : new ModelContextProtocol.Protocol.Tool
             {
                 Name = "add_exhibit",
-                Description = "Upload a file from this run's working folder for people to view on the workflow step. Text is scanned for secrets; the step decides whether to encrypt it.",
+                Description = "Attach something for people to view on the workflow step: a file from this run's working folder (`path`), or text you pass as `content` with a `name` such as design.md when you can't write files. Give either `path` or `content`, never both. Text is scanned for secrets; the step decides whether to encrypt it.",
                 InputSchema = schema.RootElement.Clone(),
             },
             CallRunTool = async (arguments, ct) =>
             {
                 if (_exhibits is null) throw MessageBus.Contracts.Mcp.McpToolException.Invalid("path", "Exhibits belong to workflow steps.");
-                string? Text(string name) => arguments is not null && arguments.TryGetValue(name, out var value)
-                    && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                // Every argument is checked before anything is read or uploaded. path, content and name choose what is
+                // uploaded, so an explicit null is refused rather than read as "left out"; caption and kind may be null.
+                string? Text(string name, bool orNull = false)
+                {
+                    if (arguments is null || !arguments.TryGetValue(name, out var value)) return null;
+                    if (value.ValueKind == JsonValueKind.String) return value.GetString();
+                    if (orNull && value.ValueKind == JsonValueKind.Null) return null;
+                    throw MessageBus.Contracts.Mcp.McpToolException.Invalid(name, "Give text.");
+                }
                 var path = Text("path");
-                if (string.IsNullOrWhiteSpace(path)) throw MessageBus.Contracts.Mcp.McpToolException.Invalid("path", "Give the exhibit file's path.");
-                foreach (var name in new[] { "caption", "kind" })
-                    if (arguments!.TryGetValue(name, out var value) && value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
-                        throw MessageBus.Contracts.Mcp.McpToolException.Invalid(name, "Give text.");
-                return MessageBus.Contracts.Mcp.McpToolCatalog.Ok(await _exhibits.UploadAsync(path, Text("caption"), Text("kind"), ct).ConfigureAwait(false));
+                var content = Text("content");
+                var name = Text("name");
+                var caption = Text("caption", orNull: true);
+                var kind = Text("kind", orNull: true);
+                if (content is null)
+                {
+                    if (name is not null) throw MessageBus.Contracts.Mcp.McpToolException.Invalid("name", "name goes with content; a file keeps its own name.");
+                    if (string.IsNullOrWhiteSpace(path)) throw MessageBus.Contracts.Mcp.McpToolException.Invalid("path", "Give the exhibit file's path, or content with a name.");
+                    return MessageBus.Contracts.Mcp.McpToolCatalog.Ok(await _exhibits.UploadAsync(path, caption, kind, ct).ConfigureAwait(false));
+                }
+                if (path is not null) throw MessageBus.Contracts.Mcp.McpToolException.Invalid("content", "Give either path or content, never both.");
+                if (name is null) throw MessageBus.Contracts.Mcp.McpToolException.Invalid("name", "Give content a file name, such as design.md.");
+                return MessageBus.Contracts.Mcp.McpToolCatalog.Ok(await _exhibits.UploadTextAsync(content, name, caption, kind, ct).ConfigureAwait(false));
             },
             ExhibitRefs = () => _exhibits?.References ?? [],
             RecordStepReply = _exhibits is null ? null : reply => Volatile.Write(ref _stepReply, reply),

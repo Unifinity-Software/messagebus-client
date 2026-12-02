@@ -186,6 +186,8 @@ public sealed class RunnerTaskTests
 
     [Theory]
     [InlineData(false, false, false, "success")]
+    [InlineData(false, false, true, "success")]
+    [InlineData(false, true, false, "success")]
     [InlineData(true, true, false, "success")]
     [InlineData(true, false, true, "success")]
     [InlineData(true, false, false, "success")]
@@ -267,11 +269,14 @@ public sealed class RunnerTaskTests
         var session = await tools.Started.Task.WaitAsync(ct);
         const string replySummary = "Private reply summary";
         const string details = "customer-note: Private design details";
+        // Unlocked steps publish the whole reply whatever key sealed it; locked ones only a reply sealed to the workspace key.
+        var wholeReply = !privateOutput && (!locked || !roleSealed);
+        var document = wholeReply ? (scenario == "fallback" ? summary : replySummary) + "\n\n" + details : summary;
         try
         {
             if (uploadFirst)
             {
-                await File.WriteAllTextAsync(Path.Combine(h.WorkTreeOf(task.DeliveryId), "report.md"), summary + "\r\n  ", ct);
+                await File.WriteAllTextAsync(Path.Combine(h.WorkTreeOf(task.DeliveryId), "report.md"), document + "\r\n  ", ct);
                 var uploaded = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], "add_exhibit",
                     new JsonObject { ["path"] = "report.md" }, ct);
                 Assert.True(uploaded.Succeeded, uploaded.Error?.Message);
@@ -327,10 +332,7 @@ public sealed class RunnerTaskTests
         var content = locked
             ? await ExhibitsTests.OpenContentAsync(upload, info.KeyId, ring, ct)
             : ExhibitsTests.Content(upload);
-        var expected = locked && !privateOutput && !roleSealed
-            ? (scenario == "fallback" ? summary : replySummary) + "\n\n" + details
-            : uploadFirst ? summary + "\r\n  " : summary;
-        Assert.Equal(expected, System.Text.Encoding.UTF8.GetString(content));
+        Assert.Equal(uploadFirst ? document + "\r\n  " : document, System.Text.Encoding.UTF8.GetString(content));
         Assert.Contains("\"kind\":\"document\"", upload.BodyText);
         if (scenario is "refused" or "stalled")
         {

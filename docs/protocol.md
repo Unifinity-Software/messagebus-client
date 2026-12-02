@@ -1390,15 +1390,41 @@ In a runner task, the id comes from the task delivery.
 
 ### Exhibits from workflow steps
 
-The runner offers `add_exhibit { path, caption?, kind? }` only for workflow steps.
-It uploads a file inside the working folder and adds the returned exhibit ref to settle.
+The runner offers `add_exhibit { path?, content?, name?, caption?, kind? }` only for
+workflow steps. Give either `path` or `content`, never both:
+
+- `path` uploads a file inside the working folder under its own name.
+- `content` uploads the given text as a document called `name`, for an agent that
+  can't write files. `name` is required with `content` and refused without it. It
+  is a plain file name (no folders); its extension sets the media type as it does
+  for a file (`design.md` is `text/markdown`), an extension the runner doesn't
+  know is `text/plain`, and one that isn't text (`.png`, `.pdf`, `.zip`) is refused.
+  The text is scanned, sealed and reused exactly as a file with that content is.
+  The runner sets no size limit of its own; the service's exhibit limit applies.
+
+The runner checks every argument before it reads or uploads anything and answers
+`invalid-input` with `field` naming the argument: `path`, `content` and `name`
+must be text when present (an explicit `null` is refused, not read as left out),
+`caption` and `kind` are text or `null`, and `kind` is one of `document`,
+`diagram`, `plan`, `screenshot`, `video`, `trace` or `file`. A successful call
+adds the returned exhibit ref to settle.
+
 When an agent workflow step succeeds with a nonempty result, the runner also
 uploads a Markdown document named `<step name>.md` (or `result.md` for an empty
-sanitized name) and captions it with the step name. The runner uses the reply's
-summary and details only when `keepExhibitsLocked` is true, the reply was sealed
-to the workspace key, and no `result.outputs` value is null. If an eligible
-reply has no summary, the runner uses `result.summary` alongside the reply
-details. In all other cases it uses `result.summary` alone. The runner reuses a
+sanitized name) and captions it with the step name. What it holds depends on
+`keepExhibitsLocked`:
+
+- Not locked (false or absent): the reply's summary and details, whatever key the
+  reply was sealed to. The document is stored in a form the service can read.
+- Locked: the reply's summary and details only when the reply was sealed to the
+  workspace key; the document is sealed to that key too.
+- Either way, a reply whose `result.outputs` has a null value (a private output,
+  whose value is written in the reply) is never copied: the document is
+  `result.summary` alone, as it is for a locked step whose reply was sealed to
+  another key.
+
+If an eligible reply has no summary, the runner uses `result.summary` alongside
+the reply details. The runner reuses a
 successful upload from the run when its media type is `text/*`, `application/json`,
 `application/xml`, or `image/svg+xml`, and it is at most 1 MiB. Content must match
 after normalizing line endings and trimming trailing whitespace, regardless of
