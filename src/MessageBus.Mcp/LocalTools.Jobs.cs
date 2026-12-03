@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Mcp;
+using MessageBus.Contracts.Messaging;
 
 namespace MessageBus.Mcp;
 
@@ -35,6 +36,9 @@ internal sealed partial class LocalTools
         if (input.RunsOn is not (null or "workspace" or "owner-runners"))
             throw McpToolException.Invalid("runsOn", "Use workspace or owner-runners.");
 
+        if (input.Repository is not null && !await TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.JobRepositorySelection, ct))
+            throw McpToolException.Invalid("repository", "This server does not support choosing a job repository.");
+
         var workflow = FindWorkflow((await ListWorkflowsAsync(ct, input.WorkItem)).Workflows)
             ?? FindWorkflow((await ListWorkflowsAsync(ct)).Workflows)
             ?? throw McpToolException.NotFound("No workflow matches that id or name.");
@@ -44,7 +48,7 @@ internal sealed partial class LocalTools
         {
             Content = JsonContent.Create(new StartJobRequest
             {
-                WorkItem = input.WorkItem, WorkflowId = workflow.Id, Instructions = input.Instructions,
+                WorkItem = input.WorkItem, WorkflowId = workflow.Id, Instructions = input.Instructions, Repository = input.Repository,
                 LimitUsd = input.LimitUsd, RunsOn = input.RunsOn, WorkItemTitle = issue?.Title, WorkItemBody = issue?.Body,
             }, MessageBusJsonContext.Default.StartJobRequest),
         };

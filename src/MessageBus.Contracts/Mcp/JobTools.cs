@@ -46,6 +46,9 @@ public sealed record StartJobInput
     /// <summary>Optional context for the job.</summary>
     public string? Instructions { get; init; }
 
+    /// <summary>The repository to work in, selected separately from the work item.</summary>
+    public string? Repository { get; init; }
+
     /// <summary>Optional spending limit in USD.</summary>
     public decimal? LimitUsd { get; init; }
 
@@ -68,6 +71,9 @@ public sealed record StartJobRequest
 
     /// <summary>Optional context for the job.</summary>
     public string? Instructions { get; init; }
+
+    /// <summary>The repository to work in, selected separately from the work item.</summary>
+    public string? Repository { get; init; }
 
     /// <summary>Optional spending limit in USD.</summary>
     public decimal? LimitUsd { get; init; }

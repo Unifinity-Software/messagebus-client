@@ -944,6 +944,8 @@ internal sealed partial class LocalTools : IAsyncDisposable
 
     private async Task<StatusResult> StatusAsync(StatusInput input, CancellationToken ct)
     {
+        if (input.FactoryId is not null && !await TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.WorkspaceStatus, ct))
+            throw McpToolException.Invalid("factoryId", "This server does not support factory status.");
         var result = await ForwardAsync<StatusInput, StatusResult>(McpToolNames.Status, input, ct);
         if (input.Compact ?? (input.ThreadIds is not { Count: > 0 }))
         {

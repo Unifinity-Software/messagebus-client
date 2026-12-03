@@ -461,6 +461,9 @@ public sealed partial class RunWorkspace : IDisposable
         Func<ProcessLaunch, ProcessLaunch> wrap, Func<ProgressRequest, CancellationToken, Task>? ask, TimeSpan? historyWait)
     {
         var mode = delivery.RunEnvironment.Checkout;
+        var workflowItem = delivery.StepContext is not null && delivery.Envelope.Refs.Any(reference =>
+            reference.Kind is RefKinds.AdoWorkItem or RefKinds.GitHubIssue or RefKinds.GitHubPullRequest);
+        var hasBranchInput = delivery.StepContext?.Inputs.Any(input => input.What == "branch") == true;
         if (mode == CheckoutMode.Empty)
         {
             EnsureWorkTree();
@@ -488,13 +491,16 @@ public sealed partial class RunWorkspace : IDisposable
                     var error = await CheckOutRepositoryAsync(git, delivery, repositoryRef, wrap, cancellationToken).ConfigureAwait(false);
                     if (error is null)
                         return null;
-                    if (RepositoryRefused) return error;
+                    if (RepositoryRefused || workflowItem && !hasBranchInput) return error;
 
                     if (!TryDelete(WorkTree))
                         return $"Couldn't remove the incomplete repository checkout. {error}";
 
                     GitLog?.Invoke($"Repository checkout failed. Starting with an empty repository. {error}");
                 }
+
+                if (workflowItem && !hasBranchInput)
+                    return "The workflow could not check out the work item's repository.";
 
                 // A bundle the runner couldn't get is still available to the agent through the mbus tools.
                 EnsureWorkTree();
@@ -558,6 +564,9 @@ public sealed partial class RunWorkspace : IDisposable
                 }
             }
         }
+        if (error is null && delivery.StepContext is not null
+            && await GitAsync(git, ["-C", WorkTree, "rev-parse", "--verify", "HEAD"], wrap, cancellationToken).ConfigureAwait(false) is not null)
+            error = "The workflow repository has no default commit to check out.";
         if (error is null && repoRef.Sha is { Length: > 0 } sha)
         {
             error = await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", sha], wrap, cancellationToken).ConfigureAwait(false);
@@ -864,7 +873,7 @@ public sealed partial class RunWorkspace : IDisposable
             return r.Repo?.Split('/') switch
             {
                 [var owner, var name] when owner.Length > 0 && name.Length > 0 => $"https://github.com/{owner}/{name}.git",
-                [var org, var project, var name] when org.Length > 0 && project.Length > 0 && name.Length > 0 => $"https://dev.azure.com/{org}/{project}/_git/{name}",
+                [var org, var project, var name] when org.Length > 0 && project.Length > 0 && name.Length > 0 => AdoCloneUrl(org, project, name),
                 _ => null,
             };
         }
@@ -877,12 +886,15 @@ public sealed partial class RunWorkspace : IDisposable
             }
             if (r.Kind.StartsWith("ado.", StringComparison.Ordinal) && repo.Split('/') is [var org, var project, var name])
             {
-                return $"https://dev.azure.com/{org}/{project}/_git/{name}";
+                return AdoCloneUrl(org, project, name);
             }
         }
         return r.Url is { Length: > 0 } url && (r.Kind is "git.repository" or "git.repo"
             || url.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) ? url : null;
     }
+
+    private static string AdoCloneUrl(string org, string project, string name) =>
+        $"https://dev.azure.com/{Uri.EscapeDataString(org)}/{Uri.EscapeDataString(project)}/_git/{Uri.EscapeDataString(name)}";
 
     /// <summary>Deletes a folder tree, including git's read-only object files; leaves it when something still holds a file.</summary>
     public static bool TryDelete(string path)

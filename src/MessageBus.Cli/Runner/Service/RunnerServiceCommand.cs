@@ -164,6 +164,7 @@ internal static class RunnerServiceCommand
                 stored.Save(signIns);
             }
             Directory.CreateDirectory(Path.GetDirectoryName(plan.DefinitionPath)!);
+            DurableProfileFile.CreatePrivateDirectory(directory);
             Directory.CreateDirectory(Path.GetDirectoryName(plan.LogPath)!);
             await File.WriteAllTextAsync(plan.DefinitionPath, plan.Definition, plan.DefinitionEncoding, ct);
             await RunAsync(host, plan.Install, ct);

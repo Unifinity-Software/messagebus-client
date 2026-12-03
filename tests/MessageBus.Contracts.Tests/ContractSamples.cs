@@ -384,8 +384,17 @@ internal static class ContractSamples
     };
     public static readonly ReceivedMessage Received = new() { Envelope = Envelope, Body = PlainBody, Delivery = Delivery, Links = [Link], Decrypted = true };
 
+    private static readonly StatusJob RecentJob = new()
+    {
+        JobId = Prj, Title = "Fix task", State = "running", FactoryId = "fac_default",
+        Sender = Sender, WorkItem = "gh:owner/repo#42", ActiveStepIds = ["code"],
+    };
+
+    private static readonly StatusQueueWait QueueWait = new() { Reason = "requirements", Missing = ["Model: test-model"] };
+
     public static readonly ThreadBrief Brief = new()
     {
+        Sender = Sender, ProjectId = Prj,
         Verification = Verification, CurrentFrictionKinds = ["build-or-test"],
         ThreadId = Thr, Title = "Add due dates", Type = "task.implement", To = "role:developer", Status = ThreadStatus.Settled,
         ParentThreadId = "thr_01jcz7m2v1g3x4y5z6a7b8c9db", AgentId = Agt, MachineId = Mch, Attempts = 1, UpdatedAt = T,
@@ -602,8 +611,15 @@ internal static class ContractSamples
         new FetchAttachmentInput { ThreadId = Thr, AttachmentId = Att, DeliveryId = Dlv, Repository = "/src/app", Into = "refs/remotes/mbus/feature", Path = "/tmp/a.patch" },
         new FetchAttachmentResult { AttachmentId = Att, Format = AttachmentFormat.GitBundle, Commit = "0123abcd", Ref = "refs/remotes/mbus/feature", Path = "/tmp/a.patch" },
         new SettleOutput { Status = ThreadStatus.Replied, ReplyMessageId = Msg },
-        new StatusInput { ThreadIds = [Thr], ProjectId = Prj, Compact = true, Limit = 20 },
-        new StatusResult { Threads = [Thread], Replies = [Received], Partial = true, Project = Project, Tasks = [Brief], More = true },
+        new StatusInput { ThreadIds = [Thr], ProjectId = Prj, FactoryId = "fac_default", Compact = true, Limit = 20 },
+        new StatusResult
+        {
+            Threads = [Thread], Replies = [Received], Partial = true, Project = Project, Tasks = [Brief], More = true,
+            Jobs = [RecentJob],
+            Waiting = new Dictionary<string, StatusQueueWait> { [Thr] = QueueWait },
+        },
+        RecentJob,
+        QueueWait,
         Brief,
         new RetargetInput { ThreadId = Thr, To = RoleTo, Reason = "Wrong recipient", DryRun = true,
             ExpectedTaskMessageId = Msg, OperationId = "operation-example", SealedBody = new SealedBody { Body = Body, Encryption = Enc }, Attachments = [Attachment] },
@@ -622,11 +638,11 @@ internal static class ContractSamples
         new ListWorkflowsInput(),
         new ListWorkflowsResult { Workflows = [Workflow] },
         Workflow,
-        new StartJobInput { WorkItem = "gh:owner/repo#42", Workflow = "Feature", Instructions = "Fix the list view.", LimitUsd = 25m, RunsOn = "workspace" },
+        new StartJobInput { WorkItem = "gh:owner/repo#42", Workflow = "Feature", Instructions = "Fix the list view.", Repository = "owner/repo", LimitUsd = 25m, RunsOn = "workspace" },
         new StartJobRequest
         {
             WorkItem = "gh:owner/repo#42", WorkflowId = "wf_feature", Instructions = "Fix the list view.",
-            Name = "Update the task list", Description = "Show due dates for open tasks.",
+            Name = "Update the task list", Description = "Show due dates for open tasks.", Repository = "owner/repo",
             LimitUsd = 25m, RunsOn = "workspace", WorkItemTitle = "Fix the list view", WorkItemBody = "Show due dates.",
         },
         new StartJobResult

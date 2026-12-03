@@ -1340,7 +1340,8 @@ The factory and rule-book tools use the same helper.
 - `list_workflows {}` reads `GET workflows` and returns `{workflows}`, with
   each workflow's `id`, `name`, `description`, `state`, optional
   `publishedVersion`, and `settings`.
-- `start_job {workItem, workflow, instructions?, limitUsd?, runsOn?}` resolves
+- On servers advertising `workspaceStatusV1`, `status` without thread or project IDs lists recent workspace threads and visible workflow jobs. Optional `factoryId` scopes recent activity. Compact tasks can include `sender` and `projectId`. Optional `waiting` maps thread IDs to a reason and missing requirements.
+- `start_job {workItem, workflow, instructions?, limitUsd?, runsOn?, repository?}` resolves
   `workflow` as a case-insensitive id or name using `GET workflows?workItem=<key>`,
   falling back to `GET workflows` if no match is found, and
   posts the resolved `workflowId` with the other fields to `POST jobs`.
@@ -1348,6 +1349,7 @@ The factory and rule-book tools use the same helper.
   the optional `workItemTitle` and `workItemBody` described below.
   It returns `{jobId, url, state, workflow}` as soon as the job is created.
   The service runs the job after the calling session closes.
+  The optional `repository` is sent only when the service advertises `jobRepositorySelectionV1`.
 - `job_status {jobId}` reads `GET jobs/{id}` and returns `{jobId, url, title?, description?, state,
   spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?}`.
   The tool passes through the service's display title and description when present.
