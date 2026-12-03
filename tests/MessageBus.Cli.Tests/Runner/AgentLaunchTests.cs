@@ -280,6 +280,8 @@ public sealed class AgentLaunchTests : IDisposable
         Assert.Equal(["mcp_servers.fal-ai.enabled=false", "mcp_servers.node_repl.enabled=false"], disabled);
         Assert.Contains("features.plugins=false", args);
         Assert.Contains("features.apps=false", args);
+        // A repository whose agent instructions are in CLAUDE.md gives them to Codex too.
+        Assert.Contains("project_doc_fallback_filenames=[\"CLAUDE.md\"]", args);
     }
 
     [Fact]
