@@ -41,6 +41,9 @@ public sealed partial class CodexAdapter(
     Func<string, string?>? getEnvironmentVariable = null,
     string? sandboxOverride = null) : IAgentAdapter
 {
+    /// <summary>The instruction files Codex reads when a repository has no AGENTS.md.</summary>
+    internal const string ProjectDocFallback = "project_doc_fallback_filenames=[\"CLAUDE.md\"]";
+
     /// <summary>
     /// the original issue: set to <c>unelevated</c>, Codex on Windows uses its restricted-token sandbox even where Windows has its own
     /// isolation (MXC); <c>always</c> requires Codex's sandbox regardless of the role's opt-in.
@@ -162,6 +165,9 @@ public sealed partial class CodexAdapter(
             prompt += "\n" + DotnetPromptNote + "\n";
         }
         args.AddRange(["-c", "features.plugins=false", "-c", "features.apps=false"]);
+        // Codex reads a repository's AGENTS.md only; in one that keeps its agent instructions in CLAUDE.md, it reads that
+        // instead, so a run follows the same rules as Claude Code there. A repository with an AGENTS.md is unaffected.
+        args.AddRange(["-c", ProjectDocFallback]);
         if (context.UsesCodexEnvironmentKey)
         {
             // Keep the user's shell filters while replacing the client's key in every command environment.

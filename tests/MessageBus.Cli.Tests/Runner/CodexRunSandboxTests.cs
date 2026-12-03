@@ -76,7 +76,7 @@ public sealed class CodexRunSandboxTests : IDisposable
             ? ["exec", "resume", "session", "--json", "--skip-git-repo-check", "-c", "sandbox_mode=\"workspace-write\""]
             : ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write"];
         string[] unchanged = [.. prefix, "-c", "sandbox_workspace_write.network_access=true", "-c", "features.plugins=false", "-c", "features.apps=false",
-            "-c", "mcp_servers.a.enabled=false", "-c", "mcp_servers.playwright.enabled=false", "-"];
+            "-c", CodexAdapter.ProjectDocFallback, "-c", "mcp_servers.a.enabled=false", "-c", "mcp_servers.playwright.enabled=false", "-"];
         Assert.Equal(unchanged, adapter.BuildLaunch(context, windows: false).Arguments);
         var kept = context with { KeepAgentTools = ["playwright"] };
         var launch = adapter.BuildLaunch(kept, windows: false);
