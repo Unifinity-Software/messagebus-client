@@ -192,6 +192,8 @@ jobs:
           scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: 'true'
+          # Dated exceptions, each scoped to one package version; see the file.
+          trivyignores: .trivyignore.yaml
           exit-code: '1'
           cache: 'false'
       - uses: actions/upload-artifact@v4
