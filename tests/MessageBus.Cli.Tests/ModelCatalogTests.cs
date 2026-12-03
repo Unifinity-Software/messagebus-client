@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using MessageBus.Cli.Agents;
 using MessageBus.Cli.Output;
 using MessageBus.Cli.Tests.Infrastructure;
@@ -70,6 +71,32 @@ public sealed class ModelCatalogTests
         Assert.Contains("GitHub Copilot CLI models: gpt-5.4 · default: gpt-5.4 · partial", doctor.Output);
         Assert.Contains(RunnerFacts.Agents([copilot], registry: null),
             row => row is { Label: "Models", Value: "gpt-5.4 · default: gpt-5.4 · partial" });
+    }
+
+    [Fact]
+    public async Task Copilot_that_lists_its_choices_reports_a_complete_catalog_to_the_service_and_doctor()
+    {
+        using var machine = new TestMachine();
+        // copilot --help 1.0.0 (cut to two choices); the configured default isn't one of them, so it leads the list.
+        machine.InstallFake("copilot", new("GitHub Copilot CLI 1.0.0."), new Dictionary<string, FakeAnswer>
+        {
+            ["--help"] = new("""
+                  --model <model>                     Set the AI model to use (choices:
+                                                      "claude-sonnet-4.5", "gpt-5.1-codex")
+                  --mouse [value]                     Enable mouse support in alt screen mode
+                """),
+        });
+        machine.Env["COPILOT_MODEL"] = "custom-model";
+
+        var run = await machine.RunAsync("connect", "--rescan", "--json");
+        Assert.Equal(0, run.ExitCode);
+        var copilot = JsonNode.Parse(run.Output)!["agents"]!.AsArray().Single(a => (string?)a!["kind"] == "copilot")!;
+        Assert.Equal(["custom-model", "claude-sonnet-4.5", "gpt-5.1-codex"], copilot["models"]!.AsArray().Select(m => (string?)m));
+        Assert.Equal("custom-model", (string?)copilot["defaultModel"]);
+        Assert.False(copilot["modelsPartial"]?.GetValue<bool>() ?? false);
+
+        var doctor = await machine.RunAsync("doctor");
+        Assert.Contains("GitHub Copilot CLI models: custom-model, claude-sonnet-4.5, gpt-5.1-codex · default: custom-model" + Environment.NewLine, doctor.Output);
     }
 
     [Theory]
