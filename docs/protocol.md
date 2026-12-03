@@ -20,8 +20,10 @@ dispatch before a model request has verified access. A provider refusal before m
 and populate `notReady` using the existing machine-not-ready handling.
 
 Copilot CLI model inventory uses the existing `models`, `defaultModel` and `modelsPartial` fields. Model IDs keep
-their original spelling, including dots. When the CLI help omits model choices, as in 1.0.114, inventory reports
-only the configured default, when known, with `modelsPartial: true`.
+their original spelling, including dots. When `copilot --help` lists choices for `--model`, inventory reports those
+choices and adds the configured default if it is missing from the list. When choices cannot be read, including
+when the help omits them as in 1.0.114, inventory reports only the configured default, when known, with
+`modelsPartial: true`.
 
 OpenCode configured-model inventory uses existing fields only. `models`/`defaultModel` may contain configured
 OpenCode IDs (including additional slashes); `modelsPartial` remains true because configuration is not the complete

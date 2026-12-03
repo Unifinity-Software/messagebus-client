@@ -80,6 +80,16 @@ machine record can be removed separately from the Runners page.
 
 Help center: [messagebus.ai/docs](https://messagebus.ai/docs).
 
+## GitHub Copilot CLI models
+
+Run `mbus doctor` on the runner machine to see the models reported for GitHub Copilot CLI.
+The runner startup summary shows the same information. When `copilot --help` lists model choices,
+`mbus` reports those choices and the configured default, if set.
+
+Some versions, including Copilot CLI 1.0.114, omit the choices from help. In that case, `mbus` marks
+the list as `partial` and shows only the configured default, if set. A partial list can leave out models
+that Copilot can run. `mbus` reads the default from `COPILOT_MODEL` first, then from Copilot's settings.
+
 ## OpenCode with LM Studio
 
 The runner reads a partial configured model inventory and checks LM Studio's loaded-model state without inference.
