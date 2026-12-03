@@ -113,21 +113,80 @@ public sealed class ExhibitsTests
         Assert.Equal("plan", metadata.RootElement.GetProperty("kind").GetString());
         Assert.Equal(2, metadata.RootElement.GetProperty("round").GetInt32());
         Assert.False(metadata.RootElement.GetProperty("locked").GetBoolean());
+        Assert.False(metadata.RootElement.TryGetProperty("result", out _));
         Assert.Equal("Proposed implementation", Encoding.UTF8.GetString(Content(uploaded)));
         Assert.Equal("MbusKey test", uploaded.Header("Authorization"));
 
         var settled = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], McpToolNames.Settle,
             new JsonObject { ["threadId"] = delivery.Envelope.ThreadId, ["outcome"] = "done", ["result"] = new JsonObject
             {
-                ["status"] = "succeeded", ["refs"] = new JsonArray(new JsonObject
-                { ["kind"] = "exhibit", ["id"] = "ex_test", ["exhibit"] = new JsonObject { ["name"] = "wrong.txt", ["mediaType"] = "text/plain", ["size"] = 1 } }),
+                ["status"] = "succeeded", ["refs"] = JsonNode.Parse("""
+                    [{"kind":"exhibit","id":"ex_test","exhibit":{"name":"wrong.txt","mediaType":"text/plain","size":1,"result":true}},
+                     {"kind":"exhibit","id":"ex_forged","exhibit":{"name":"other.txt","mediaType":"text/plain","size":1,"result":true}}]
+                    """),
             } }, Ct);
         Assert.True(settled.Succeeded, settled.Error?.Message);
         var recorded = MessageBusJson.Deserialize<SettleInput>(await File.ReadAllTextAsync(run.SettleFile, Ct))!;
-        var reference = Assert.Single(recorded.Result.Refs);
+        Assert.Equal(2, recorded.Result.Refs.Count);
+        var reference = Assert.Single(recorded.Result.Refs, r => r.Id == "ex_test");
         Assert.Equal(RefKinds.Exhibit, reference.Kind);
         Assert.Equal("ex_test", reference.Id);
         Assert.Equal(new ExhibitRef { Name = "plan.md", MediaType = "text/markdown", Size = 23, Caption = "Implementation plan" }, reference.Exhibit);
+        var other = Assert.Single(recorded.Result.Refs, r => r.Id == "ex_forged");
+        Assert.Null(other.Exhibit!.Result);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Runner_result_reuses_only_marked_uploads_when_the_service_opts_in(bool supported)
+    {
+        using var machine = new TestMachine();
+        using var http = new HttpClient(machine.Server, false) { BaseAddress = new Uri(FakeServer.Url + "/") };
+        machine.Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(new ServerCapabilitiesResponse
+        {
+            Product = "messagebus.ai",
+            Capabilities = supported
+                ? [WorkflowCapabilities.Workflows, WorkflowCapabilities.RunnerResultExhibits]
+                : [WorkflowCapabilities.Workflows],
+        }));
+        var nextId = 0;
+        machine.Server.On(HttpMethod.Post, Route, _ => new(HttpStatusCode.Created)
+        {
+            Content = new StringContent($$"""{"id":"ex_{{Interlocked.Increment(ref nextId)}}"}"""),
+        });
+        var exhibits = new Exhibits(http, "ws_test", Step(), machine.Home, _ => throw new InvalidOperationException(), machine.Home);
+        const string markdown = "# Design";
+        var agent = await exhibits.UploadTextAsync(markdown, "Design.md", ct: Ct);
+        var result = await exhibits.UploadResultAsync(markdown, Ct);
+        Assert.Same(result, await exhibits.UploadResultAsync(markdown + "\r\n  ", Ct));
+
+        var uploads = machine.Server.Requests.Where(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == Route).ToArray();
+        Assert.Equal(supported ? 2 : 1, uploads.Length);
+        Assert.Equal(supported ? "ex_2" : agent.Id, result.Id);
+        Assert.Null(agent.Exhibit!.Result);
+        Assert.Equal(supported ? true : (bool?)null, result.Exhibit!.Result);
+        using var agentMetadata = Metadata(uploads[0]);
+        Assert.False(agentMetadata.RootElement.TryGetProperty("result", out _));
+        using var resultMetadata = Metadata(uploads[^1]);
+        Assert.Equal(supported, resultMetadata.RootElement.TryGetProperty("result", out var marker));
+        if (supported) Assert.True(marker.GetBoolean());
+    }
+
+    [Fact]
+    public void Runner_composition_clears_agent_result_marks_from_recorded_settlements()
+    {
+        var reference = new Ref
+        {
+            Kind = RefKinds.Exhibit, Id = "ex_forged",
+            Exhibit = new ExhibitRef { Name = "Design.md", MediaType = "text/markdown", Size = 1, Result = true },
+        };
+        var input = new SettleInput
+        {
+            ThreadId = "thr_test", Result = new SettleResult { Status = SettleStatus.Succeeded, Refs = [reference] },
+        };
+        var result = AgentRun.Compose(StopReason.None, null, null, 0, null, input, [], TimeSpan.Zero);
+        Assert.Equal(reference with { Exhibit = reference.Exhibit with { Result = null } }, Assert.Single(result.Refs));
     }
 
     [Fact]
@@ -416,7 +475,7 @@ public sealed class ExhibitsTests
         public ProcessLaunch Wrap(ProcessLaunch launch, RunWorkspace workspace, PermissionProfile profile) => launch;
     }
 
-    private static JsonDocument Metadata(RecordedRequest request)
+    internal static JsonDocument Metadata(RecordedRequest request)
     {
         var text = request.BodyText;
         var start = text.IndexOf('{');

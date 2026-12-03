@@ -24,7 +24,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
     Func<CancellationToken, Task<PublicKeyInfo>> workspaceKey, string tempDirectory)
 {
     private readonly List<Ref> _references = [];
-    private readonly Dictionary<string, Ref> _resultDocuments = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Hash, bool MarkedResult), Ref> _documents = [];
     private const int DocumentHashLimit = 1024 * 1024;
     private const string InvalidNameCharacters = "<>:\"/\\|?*";
 
@@ -64,7 +64,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
         if (!File.Exists(full)) throw McpToolException.Invalid("path", "The exhibit file does not exist.");
         await using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
         var name = Path.GetFileName(full);
-        return await UploadAsync(file, name, MediaTypeOf(name), caption, kind, deduplicate: false, ct).ConfigureAwait(false);
+        return await UploadAsync(file, name, MediaTypeOf(name), caption, kind, runnerResult: false, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -84,14 +84,14 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
         else if (!IsTextMediaType(mediaType))
             throw McpToolException.Invalid("name", $"content is text, so it can't be a {Path.GetExtension(name)} file. Use a text extension such as .md, .txt, .json or .svg, or give the file's path instead.");
         using var text = new MemoryStream(Encoding.UTF8.GetBytes(content), writable: false);
-        return await UploadAsync(text, name, mediaType, caption, kind, deduplicate: false, ct).ConfigureAwait(false);
+        return await UploadAsync(text, name, mediaType, caption, kind, runnerResult: false, ct).ConfigureAwait(false);
     }
 
     internal async Task<Ref> UploadResultAsync(string markdown, CancellationToken ct)
     {
         using var content = new MemoryStream(Encoding.UTF8.GetBytes(markdown), writable: false);
         var name = ResultName;
-        return await UploadAsync(content, name, MediaTypeOf(name), step.StepName, "document", deduplicate: true, ct).ConfigureAwait(false);
+        return await UploadAsync(content, name, MediaTypeOf(name), step.StepName, "document", runnerResult: true, ct).ConfigureAwait(false);
     }
 
     private static string MediaTypeOf(string name) => Path.GetExtension(name).ToLowerInvariant() switch
@@ -105,7 +105,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             throw McpToolException.Invalid("kind", "Use document, diagram, plan, screenshot, video, trace or file.");
     }
 
-    private async Task<Ref> UploadAsync(Stream file, string name, string mediaType, string? caption, string? kind, bool deduplicate, CancellationToken ct)
+    private async Task<Ref> UploadAsync(Stream file, string name, string mediaType, string? caption, string? kind, bool runnerResult, CancellationToken ct)
     {
         kind ??= mediaType switch
         {
@@ -119,6 +119,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            var markedResult = runnerResult && await TargetCapabilities.SupportsAsync(http, WorkflowCapabilities.RunnerResultExhibits, ct).ConfigureAwait(false);
             string? hash = null;
             if (file.Length <= DocumentHashLimit && IsTextMediaType(mediaType))
             {
@@ -127,7 +128,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
                 var normalized = text.ReplaceLineEndings("\n").TrimEnd();
                 hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
                 file.Position = 0;
-                if (deduplicate && _resultDocuments.TryGetValue(hash, out var existing)) return existing;
+                if (runnerResult && _documents.TryGetValue((hash, markedResult), out var existing)) return existing;
             }
             Scan(name, "name");
             Scan(caption, "caption");
@@ -153,6 +154,7 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
                 ["round"] = step.Round, ["kind"] = kind, ["name"] = name, ["caption"] = caption,
                 ["mediaType"] = mediaType, ["size"] = file.Length, ["locked"] = locked,
             };
+            if (markedResult) metadata["result"] = true;
             using var multipart = new MultipartFormDataContent();
             multipart.Add(new StringContent(metadata.ToJsonString(), Encoding.UTF8, "application/json"), "exhibit");
             multipart.Add(content, "content", name);
@@ -164,9 +166,9 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             var id = stored.RootElement.GetProperty("id").GetString();
             if (string.IsNullOrWhiteSpace(id)) throw new JsonException("The service returned no exhibit id.");
             var reference = new Ref { Kind = RefKinds.Exhibit, Id = id,
-                Exhibit = new ExhibitRef { Name = name, MediaType = mediaType, Size = file.Length, Caption = caption } };
+                Exhibit = new ExhibitRef { Name = name, MediaType = mediaType, Size = file.Length, Caption = caption, Result = markedResult ? true : null } };
             lock (_references) _references.Add(reference);
-            if (hash is not null) _resultDocuments.TryAdd(hash, reference);
+            if (hash is not null) _documents.TryAdd((hash, markedResult), reference);
             return reference;
         }
         finally { _gate.Release(); }

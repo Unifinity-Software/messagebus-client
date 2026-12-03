@@ -5,6 +5,9 @@ public static class WorkflowCapabilities
 {
     /// <summary>The token in the service's server-info capabilities list.</summary>
     public const string Workflows = "workflows";
+
+    /// <summary>The server-info capability for runner result markers on exhibit uploads and settlement refs.</summary>
+    public const string RunnerResultExhibits = "runnerResultExhibitsV1";
 }
 
 /// <summary>Service-provided context for a task dispatched by a workflow step.</summary>
@@ -59,4 +62,7 @@ public sealed record ExhibitRef
 
     /// <summary>An optional caption.</summary>
     public string? Caption { get; init; }
+
+    /// <summary>True for the runner's own step result document. Omitted for other exhibits.</summary>
+    public bool? Result { get; init; }
 }

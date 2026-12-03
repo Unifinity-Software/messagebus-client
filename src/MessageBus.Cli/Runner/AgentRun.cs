@@ -830,7 +830,9 @@ internal sealed class AgentRun
         }
         var claimed = agentSettle?.Result;
         var summary = claimed?.Summary ?? AgentText.OneLine(outcome?.FinalText, 500);
-        var refs = claimed?.Refs ?? [];
+        var refs = (claimed?.Refs ?? []).Select(r => r is { Exhibit.Result: not null }
+            ? r with { Exhibit = r.Exhibit with { Result = null } }
+            : r).ToArray();
 
         SettleResult Result(SettleStatus status, string? error) => new()
         {

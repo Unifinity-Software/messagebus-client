@@ -1307,7 +1307,9 @@ If the service does not advertise `workflows`, the inventory omits all
   available exhibits), or `nothing-to-record` if the checkout has no Playwright
   configuration. A missing required browser fails the action with an error.
 - A `Ref` of kind `exhibit` carries an `exhibit` object with `name`,
-  `mediaType`, `size` in bytes, and optional `caption`.
+  `mediaType`, `size` in bytes, and optional `caption` and `result` fields.
+  The runner sets `result` to `true` for its own result document when the
+  service advertises `runnerResultExhibitsV1`.
 - `SettleResult.outputs` is an optional object of a workflow step's named
   values: each key the step declares, with text, a number or `true`/`false` for
   a value shown on the job page, or `null` for a private value the agent wrote
@@ -1424,16 +1426,25 @@ sanitized name) and captions it with the step name. What it holds depends on
   another key.
 
 If an eligible reply has no summary, the runner uses `result.summary` alongside
-the reply details. The runner reuses a
-successful upload from the run when its media type is `text/*`, `application/json`,
-`application/xml`, or `image/svg+xml`, and it is at most 1 MiB. Content must match
-after normalizing line endings and trimming trailing whitespace, regardless of
-filename or caption.
-It includes the exhibit ref in the final settlement and logs upload failures
+the reply details. The service advertises `runnerResultExhibitsV1` alongside
+`workflows` in the `GET /api/server` capabilities when it accepts the optional
+`result: true` marker in exhibit upload metadata and preserves it on settlement
+exhibit refs. With that capability, the runner sets the marker in both places
+for its own result document and can reuse only a previous marked runner result
+from the same run. The service gives the marked result a distinct exhibit ID
+even if an agent exhibit has the same name and content. Agent exhibit uploads
+omit the marker, and the client clears agent-supplied markers when settling.
+Without the capability, the runner omits the marker and can reuse any matching
+unmarked upload from the same run.
+
+Reuse applies to text uploads (`text/*`, `application/json`, `application/xml`,
+or `image/svg+xml`) of at most 1 MiB. Content must match after normalizing line
+endings and trimming trailing whitespace, regardless of filename or caption.
+The runner includes the exhibit ref in the final settlement and logs upload failures
 or a 30-second timeout while still settling the step.
 `POST /api/w/{ws}/jobs/{jobId}/steps/{stepId}/exhibits` uses the runner's machine
 credentials and multipart parts `exhibit` (JSON: `round`, `kind`, `name`, `caption?`,
-`mediaType`, plaintext `size`, `locked`) and `content` (application/octet-stream).
+`mediaType`, plaintext `size`, `locked`, `result?`) and `content` (application/octet-stream).
 Success (200/201) returns the stored exhibit, including its `id`. Refusals preserve
 the service's JSON `message` or plain-text body. Text files are scanned for secrets
 before upload. Locked content is `mbus-sealed-exhibit/1\n`, one line of compact

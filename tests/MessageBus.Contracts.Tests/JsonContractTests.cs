@@ -65,6 +65,25 @@ public class JsonContractTests
     }
 
     [Fact]
+    public void Runner_result_marker_uses_its_published_wire_names_and_is_omitted_on_agent_exhibits()
+    {
+        // The service reads these literal names (docs/protocol.md); renaming either breaks the live protocol.
+        Assert.Equal("runnerResultExhibitsV1", WorkflowCapabilities.RunnerResultExhibits);
+        var exhibit = new ExhibitRef { Name = "Code review.md", MediaType = "text/markdown", Size = 12 };
+
+        var runner = JsonNode.Parse(MessageBusJson.Serialize(new Ref
+        { Kind = RefKinds.Exhibit, Id = "ex_runner", Exhibit = exhibit with { Result = true } }))!;
+        Assert.True((bool)runner["exhibit"]!["result"]!);
+
+        var agent = JsonNode.Parse(MessageBusJson.Serialize(new Ref
+        { Kind = RefKinds.Exhibit, Id = "ex_agent", Exhibit = exhibit }))!;
+        Assert.False(agent["exhibit"]!.AsObject().ContainsKey("result"));
+
+        var older = MessageBusJson.Deserialize<Ref>("""{"kind":"exhibit","id":"ex_old","exhibit":{"name":"a.md","mediaType":"text/markdown","size":1}}""")!;
+        Assert.Null(older.Exhibit!.Result);
+    }
+
+    [Fact]
     public void Older_heartbeat_ack_does_not_enable_resource_samples()
     {
         var ack = MessageBusJson.Deserialize<HeartbeatAck>("""{"leases":[],"runnerConnected":true}""")!;
