@@ -68,9 +68,18 @@ ARG CODEX_VERSION=0.171.0
 ARG OPENCODE_VERSION=1.19.6
 ARG COPILOT_VERSION=1.0.114
 ARG NPM_VERSION=12.2.3
+# npm 12.2.3 bundles tar 7.5.22, which has HIGH CVEs (CVE-2026-140234 to 140252) fixed in 7.5.24, a patch release with the
+# same dependencies and inside npm's own "^7.5.22" range. Swap it in until an npm release bundles a fixed tar, then
+# remove this argument and the swap below.
+ARG NPM_TAR_VERSION=7.5.24
 
 # Allow the two install scripts that fetch each CLI's native binary.
 RUN npm install -g --no-fund --no-audit --ignore-scripts "npm@${NPM_VERSION}" \
+ && npm_tar=/usr/local/lib/node_modules/npm/node_modules/tar \
+ && tar_pack="$(cd /tmp && npm pack --silent "tar@${NPM_TAR_VERSION}")" \
+ && rm -rf "$npm_tar" && mkdir "$npm_tar" \
+ && tar -xzf "/tmp/$tar_pack" --strip-components=1 -C "$npm_tar" && rm "/tmp/$tar_pack" \
+ && test "$(node -p "require('$npm_tar/package.json').version")" = "${NPM_TAR_VERSION}" \
  && npm install -g --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code,opencode-ai \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
       "@openai/codex@${CODEX_VERSION}" \
