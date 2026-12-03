@@ -1307,7 +1307,9 @@ If the service does not advertise `workflows`, the inventory omits all
   available exhibits), or `nothing-to-record` if the checkout has no Playwright
   configuration. A missing required browser fails the action with an error.
 - A `Ref` of kind `exhibit` carries an `exhibit` object with `name`,
-  `mediaType`, `size` in bytes, and optional `caption`.
+  `mediaType`, `size` in bytes, and optional `caption` and `result` fields.
+  The runner sets `result` to `true` for its own result document when the
+  service advertises `runnerResultExhibitsV1`.
 - `SettleResult.outputs` is an optional object of a workflow step's named
   values: each key the step declares, with text, a number or `true`/`false` for
   a value shown on the job page, or `null` for a private value the agent wrote
@@ -1438,7 +1440,7 @@ unmarked upload from the same run.
 Reuse applies to text uploads (`text/*`, `application/json`, `application/xml`,
 or `image/svg+xml`) of at most 1 MiB. Content must match after normalizing line
 endings and trimming trailing whitespace, regardless of filename or caption.
-It includes the exhibit ref in the final settlement and logs upload failures
+The runner includes the exhibit ref in the final settlement and logs upload failures
 or a 30-second timeout while still settling the step.
 `POST /api/w/{ws}/jobs/{jobId}/steps/{stepId}/exhibits` uses the runner's machine
 credentials and multipart parts `exhibit` (JSON: `round`, `kind`, `name`, `caption?`,
