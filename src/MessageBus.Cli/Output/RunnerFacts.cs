@@ -106,7 +106,7 @@ public static class RunnerFacts
     }
 
     /// <summary>
-    /// One row per installed agent: ready or not (with the reason and its fix), and its roles from the registry
+    /// Rows for each installed agent: readiness (with the reason and its fix), roles from the registry, and models
     /// (<paramref name="registry"/>; null when the server wasn't asked or didn't answer).
     /// </summary>
     public static IEnumerable<SummaryRow> Agents(IEnumerable<DetectedAgent> agents, IReadOnlyList<AgentInfo>? registry)
@@ -122,11 +122,19 @@ public static class RunnerFacts
                 : agent.Kind == AgentKind.Codex
                     ? new(name, roles, SummaryTone.Note, agent.SignedIn ? "model access unverified" : "credentials missing")
                     : new(name, roles, SummaryTone.Good, "ready");
+            yield return new("Models", DescribeModels(agent));
         }
         if (!any)
         {
             yield return new("Agents", "none installed. Install Claude Code, Codex, GitHub Copilot CLI or OpenCode, then mbus connect.", SummaryTone.Bad);
         }
+    }
+
+    internal static string DescribeModels(DetectedAgent agent)
+    {
+        var models = agent.Models.Count == 0 ? "none reported" : string.Join(", ", agent.Models);
+        var defaultModel = agent.DefaultModel is { } model ? $" · default: {model}" : "";
+        return models + defaultModel + (agent.ModelsPartial ? " · partial" : "");
     }
 
     private static string? Roles(AgentKind kind, IReadOnlyList<AgentInfo>? registry)

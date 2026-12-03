@@ -101,7 +101,7 @@ public sealed class CopilotAdapter(Mcp.McpLaunchCommand? mbus = null, string? co
         }
         if (context.Model is { Length: > 0 } model)
         {
-            args.Add("--model=" + model); // the role's cheaper model (the original issue)
+            args.Add("--model=" + model); // The task model or the resolved role default (including overflow).
         }
         return new AgentLaunch(args, null);
     }

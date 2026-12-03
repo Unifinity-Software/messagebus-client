@@ -1,4 +1,5 @@
 using MessageBus.Cli.Agents;
+using MessageBus.Cli.Output;
 using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Contracts.Machines;
 using Xunit;
@@ -8,6 +9,91 @@ namespace MessageBus.Cli.Tests;
 /// <summary>The models each agent CLI reports (the original issue), parsed from what the CLIs wrote, cut down to the fields read.</summary>
 public sealed class ModelCatalogTests
 {
+    // settings.json written by Copilot CLI 1.0.114 running `copilot config model gpt-5.4` in an empty COPILOT_HOME.
+    private const string CopilotSettings = """
+        {
+          "model": "gpt-5.4"
+        }
+        """;
+
+    [Fact]
+    public void Copilot_help_reports_the_wrapped_model_choices_when_the_cli_lists_them()
+    {
+        // Option excerpts from copilot --help, versions 1.0.0 and 1.0.114 respectively.
+        const string listed = """
+          --model <model>                     Set the AI model to use (choices:
+                                              "claude-sonnet-4.6", "claude-sonnet-4.5",
+                                              "claude-haiku-4.5", "claude-opus-4.6",
+                                              "claude-opus-4.6-fast", "claude-opus-4.5",
+                                              "claude-sonnet-4", "gemini-3-pro-preview",
+                                              "gpt-5.4", "gpt-5.3-codex",
+                                              "gpt-5.2-codex", "gpt-5.2",
+                                              "gpt-5.1-codex-max", "gpt-5.1-codex",
+                                              "gpt-5.1", "gpt-5.1-codex-mini",
+                                              "gpt-5-mini", "gpt-4.1")
+          --mouse [value]                     Enable mouse support in alt screen mode
+        """;
+        const string unlisted = """
+              --model <model>
+                  Set the AI model to use (use 'auto' to let Copilot pick
+                  automatically)
+              --mouse [<value>]
+                  Enable mouse support in alt screen mode (on|off)
+        """;
+        Assert.Equal(
+            ["claude-sonnet-4.6", "claude-sonnet-4.5", "claude-haiku-4.5", "claude-opus-4.6", "claude-opus-4.6-fast",
+                "claude-opus-4.5", "claude-sonnet-4", "gemini-3-pro-preview", "gpt-5.4", "gpt-5.3-codex",
+                "gpt-5.2-codex", "gpt-5.2", "gpt-5.1-codex-max", "gpt-5.1-codex", "gpt-5.1", "gpt-5.1-codex-mini",
+                "gpt-5-mini", "gpt-4.1"],
+            ModelCatalog.ParseCopilotModels(listed));
+        Assert.Null(ModelCatalog.ParseCopilotModels(unlisted));
+        Assert.Null(ModelCatalog.ParseCopilotModels(listed[..listed.IndexOf(')')]));
+    }
+
+    [Fact]
+    public async Task Copilot_reports_its_configured_default_in_inventory_doctor_and_startup()
+    {
+        using var machine = new TestMachine();
+        machine.InstallAgent("copilot", "GitHub Copilot CLI 1.0.114.");
+        var home = Path.Combine(machine.Home, "copilot-settings");
+        Directory.CreateDirectory(home);
+        machine.Env["COPILOT_HOME"] = home;
+        File.WriteAllText(Path.Combine(home, "settings.json"), CopilotSettings);
+
+        var scan = await AgentScanner.ScanMachineAsync(machine.CreateHost(), TestContext.Current.CancellationToken);
+        var copilot = Assert.Single(scan.Agents, a => a.Agent is { Kind: AgentKind.Copilot, Found: true }).Agent;
+        Assert.Equal("gpt-5.4", copilot.DefaultModel);
+        Assert.Equal(["gpt-5.4"], copilot.Models);
+        Assert.True(copilot.ModelsPartial);
+
+        var doctor = await machine.RunAsync("doctor");
+        Assert.Contains("GitHub Copilot CLI models: gpt-5.4 · default: gpt-5.4 · partial", doctor.Output);
+        Assert.Contains(RunnerFacts.Agents([copilot], registry: null),
+            row => row is { Label: "Models", Value: "gpt-5.4 · default: gpt-5.4 · partial" });
+    }
+
+    [Theory]
+    [InlineData("1.0.114", "settings.json", " custom-model ", "custom-model")]
+    [InlineData("1.0.114", "config.json", null, null)]
+    [InlineData("1.0.35", "config.json", null, null)]
+    [InlineData("1.0.0", "config.json", " ", "gpt-5.4")]
+    public async Task Copilot_prefers_the_environment_and_uses_legacy_config_for_older_versions(
+        string version, string settingsFile, string? fromEnv, string? expected)
+    {
+        using var machine = new TestMachine();
+        var env = new SignInEnvironment(name => name == "COPILOT_MODEL" ? fromEnv : null, new Dictionary<string, string>());
+        var locations = new AgentLocations(machine.CreateHost(), env.Get);
+        Directory.CreateDirectory(locations.CopilotDirectory);
+        File.WriteAllText(Path.Combine(locations.CopilotDirectory, settingsFile), CopilotSettings);
+
+        var unavailable = Path.Combine(machine.Bin, "copilot-unavailable");
+        var catalog = await ModelCatalog.ReadAsync(AgentKind.Copilot, unavailable, version, locations, env, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, catalog.Default);
+        Assert.Equal(expected is null ? [] : new[] { expected }, catalog.Models);
+        Assert.True(catalog.Partial);
+    }
+
     /// <summary><c>codex debug models</c> from codex-cli 0.169.0 (first entries; every model has many more fields).</summary>
     private const string CodexDebugModels = """
         {
