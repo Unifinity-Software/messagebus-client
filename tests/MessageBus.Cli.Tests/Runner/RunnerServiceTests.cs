@@ -15,6 +15,21 @@ namespace MessageBus.Cli.Tests.Runner;
 public sealed class RunnerServiceTests
 {
     [Fact]
+    public void Runner_lock_creates_a_private_profile_on_a_fresh_home()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix directory modes.");
+        using var machine = new TestMachine();
+        Assert.False(Directory.Exists(machine.MbusFolder));
+
+        using var runner = RunnerInstance.TryAcquire(machine.MbusFolder, out _);
+
+        Assert.NotNull(runner);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+            File.GetUnixFileMode(machine.MbusFolder));
+        Configuration.DurableProfileFile.ValidatePrivateDirectory(machine.MbusFolder);
+    }
+
+    [Fact]
     public void Runner_console_capture_shares_the_log_and_a_locked_log_does_not_block_startup()
     {
         using var machine = new TestMachine();

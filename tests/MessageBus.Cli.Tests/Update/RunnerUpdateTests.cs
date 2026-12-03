@@ -73,7 +73,9 @@ public sealed class RunnerUpdateTests
         await using var h = new RunnerHarness();
         using var feed = new TestReleaseFeed();
         var installed = File.ReadAllText(feed.InstallCurrent("0.1.0"));
-        feed.Publish("0.2.0", startExitCode: 1);
+        feed.Publish("0.2.0");
+        // The command tests exercise real process startup. This test follows the startup failure through rollback and reporting.
+        const string startFailure = "it exited with code 1";
         // The persisted result belongs to a standalone versioned install, as a real runner now uses (the original issue).
         var current = VersionedInstall.NewVersionFile(feed.Target, "0.1.0");
         File.Copy(feed.Target, current);
@@ -85,7 +87,7 @@ public sealed class RunnerUpdateTests
         var transport = new HeldTransport();
         using var stopFirst = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var runner = RunnerCommand.RunAsync(new Host(h.Service), options, transport, TextWriter.Null, h.Time, stopFirst.Token,
-            Updater(feed, record), Reporting);
+            Updater(feed, record, (_, _, _) => Task.FromResult<string?>(startFailure)), Reporting);
         var routes = await transport.Serving.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.Null((await h.Service.NextInventoryAsync()).LastUpdate); // it never updated before
         await routes.HandleAsync("POST", RunnerRoutes.Update, MessageBusJson.Serialize(new UpdateRequest { Version = "0.2.0" }), TestContext.Current.CancellationToken);
@@ -108,7 +110,7 @@ public sealed class RunnerUpdateTests
         var report = (await h.Service.NextInventoryAsync()).LastUpdate;
         Assert.Equal((RunnerUpdateOutcome.RolledBack, "0.1.0", "0.2.0"), Summary(report));
         Assert.Contains("didn't start", report!.Reason);
-        Assert.Contains("code 1", report.Reason); // what the new mbus did, for the Runners page
+        Assert.Contains(startFailure, report.Reason);
         // Stopped only once it has started, not while it still reads its work policy (a race under load).
         await againTransport.Serving.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         await stop.CancelAsync();
@@ -213,12 +215,14 @@ public sealed class RunnerUpdateTests
         Assert.Equal(supervised, RunnerRestart.IsSupervised(logFile, name => name == RunnerRestart.SupervisedEnvVar ? supervisedVariable : null, parent));
     }
 
-    private static RunnerSelfUpdater Updater(TestReleaseFeed feed, RunnerUpdateRecord record) => new(_ => new SelfUpdater(new SelfUpdaterOptions
+    private static RunnerSelfUpdater Updater(TestReleaseFeed feed, RunnerUpdateRecord record,
+        Func<string, string, CancellationToken, Task<string?>>? startCheck = null) => new(_ => new SelfUpdater(new SelfUpdaterOptions
     {
         Source = new FolderReleaseSource(feed.ChannelFolder),
         PublicKey = feed.PublicKey,
         CurrentVersion = "0.1.0",
         TargetPath = feed.Target,
+        StartCheck = startCheck ?? VersionStartCheck.RunAsync,
     }), TextWriter.Null, record, "0.1.0");
 
     private static (RunnerUpdateOutcome?, string?, string?) Summary(RunnerUpdateReport? report) => (report?.Outcome, report?.FromVersion, report?.ToVersion);

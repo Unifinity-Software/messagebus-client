@@ -1,4 +1,5 @@
 using System.Globalization;
+using MessageBus.Cli.Configuration;
 
 namespace MessageBus.Cli.Runner.Service;
 
@@ -80,7 +81,7 @@ public sealed class RunnerInstance : IDisposable
     public static RunnerInstance? TryAcquire(string directory, out RunnerHolder? holder, ProcessTable? processes = null, IReadOnlyCollection<string>? installs = null,
         bool supervised = false)
     {
-        Directory.CreateDirectory(directory);
+        DurableProfileFile.CreatePrivateDirectory(directory);
         if (Open(directory) is not { } held)
         {
             holder = ReadHolder(directory);
@@ -179,7 +180,7 @@ public sealed class RunnerInstance : IDisposable
     /// <param name="directory">mbus's settings folder.</param>
     public static void RequestStop(string directory)
     {
-        Directory.CreateDirectory(directory);
+        DurableProfileFile.CreatePrivateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, StopFile), "Written by mbus runner stop, uninstall or install. A runner started by hand or mbus runner install removes it.\n");
     }
 

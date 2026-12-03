@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MessageBus.Cli.Commands;
+using MessageBus.Cli.Configuration;
 using MessageBus.Cli.Hosting;
 using MessageBus.Cli.Scripts;
 using MessageBus.Contracts.Mcp;
@@ -151,7 +152,7 @@ internal static class ApprovalsCommand
     {
         try
         {
-            Directory.CreateDirectory(context.Store.Directory);
+            DurableProfileFile.CreatePrivateDirectory(context.Store.Directory);
             var file = new JsonObject
             {
                 ["server"] = context.Settings.Server?.AbsoluteUri,

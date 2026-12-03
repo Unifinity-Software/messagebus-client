@@ -560,7 +560,7 @@ public sealed record SettleOutput
     public string? ReplyMessageId { get; init; }
 }
 
-/// <summary>Input of <c>status</c>. Give thread ids, a project, or neither for the caller's recent threads.</summary>
+/// <summary>Input of <c>status</c>. Give thread ids, a project, or neither for recent workspace activity.</summary>
 public sealed record StatusInput
 {
     /// <summary>Threads to look up.</summary>
@@ -569,13 +569,16 @@ public sealed record StatusInput
     /// <summary>A project to look up (with its threads).</summary>
     public string? ProjectId { get; init; }
 
+    /// <summary>Limit recent activity to a factory the caller can read.</summary>
+    public string? FactoryId { get; init; }
+
     /// <summary>
     /// One short line per thread (<see cref="StatusResult.Tasks"/>) instead of full threads, omitting replies. Default: compact for a
-    /// project or your recent threads, full for threads named in <see cref="ThreadIds"/>.
+    /// project or recent workspace activity, full for threads named in <see cref="ThreadIds"/>.
     /// </summary>
     public bool? Compact { get; init; }
 
-    /// <summary>Most threads to return, newest first (1–200; default 50).</summary>
+    /// <summary>Most results in each list, newest first (1–200; defaults to 20 for recent activity and 50 for a project).</summary>
     public int? Limit { get; init; }
 }
 
@@ -597,8 +600,49 @@ public sealed record StatusResult
     /// <summary>The threads, one short line each, when the result is compact (<see cref="StatusInput.Compact"/>).</summary>
     public IReadOnlyList<ThreadBrief> Tasks { get; set; } = [];
 
-    /// <summary>True when there are more threads than the limit returned.</summary>
+    /// <summary>Recent workflow jobs visible to the caller, when requesting workspace or factory activity.</summary>
+    public IReadOnlyList<StatusJob>? Jobs { get; init; }
+
+    /// <summary>Queue diagnostics for returned threads still waiting for an agent.</summary>
+    public IReadOnlyDictionary<string, StatusQueueWait>? Waiting { get; init; }
+
+    /// <summary>True when there are more results than the limit returned.</summary>
     public bool More { get; init; }
+}
+
+/// <summary>A workflow job in recent workspace or factory activity.</summary>
+public sealed record StatusJob
+{
+    /// <summary>The job id.</summary>
+    public required string JobId { get; init; }
+
+    /// <summary>The job's title.</summary>
+    public required string Title { get; init; }
+
+    /// <summary>The job's state.</summary>
+    public required string State { get; init; }
+
+    /// <summary>The factory containing the job.</summary>
+    public required string FactoryId { get; init; }
+
+    /// <summary>Who started the job.</summary>
+    public SenderIdentity? Sender { get; init; }
+
+    /// <summary>The job's work item key.</summary>
+    public required string WorkItem { get; init; }
+
+    /// <summary>The workflow steps currently active.</summary>
+    public IReadOnlyList<string> ActiveStepIds { get; set; } = [];
+}
+
+/// <summary>Why a thread has yet to be picked up.</summary>
+public sealed record StatusQueueWait
+{
+    /// <summary>The current routing or availability reason.</summary>
+    public required string Reason { get; init; }
+
+    /// <summary>The capabilities or model required when reporting a mismatch.</summary>
+    public IReadOnlyList<string> Missing { get; set; } = [];
 }
 
 /// <summary>One thread in a compact <c>status</c> result: what it is, where it stands and how it ended.</summary>
@@ -612,6 +656,12 @@ public sealed record ThreadBrief
 
     /// <summary>The thread.</summary>
     public required string ThreadId { get; init; }
+
+    /// <summary>Who sent the thread.</summary>
+    public SenderIdentity? Sender { get; init; }
+
+    /// <summary>The associated project or workflow job.</summary>
+    public string? ProjectId { get; init; }
 
     /// <summary>The first message's title.</summary>
     public string? Title { get; init; }

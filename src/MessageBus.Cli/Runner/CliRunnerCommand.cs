@@ -2,6 +2,7 @@
 using System.CommandLine;
 using MessageBus.Cli.Agents;
 using MessageBus.Cli.Commands;
+using MessageBus.Cli.Configuration;
 using MessageBus.Cli.Hosting;
 using MessageBus.Cli.Runner;
 using MessageBus.Cli.Server;
@@ -88,7 +89,12 @@ namespace MessageBus.Cli.Runner
             command.SetAction(async (parse, ct) =>
             {
                 // the original issue: as a service, the runner keeps its own log (rotated by size) instead of an ever-growing redirect.
-                using var file = parse.GetValue(logFile) is { Length: > 0 } path ? new Service.RunnerLogFile(Path.GetFullPath(path, host.CurrentDirectory)) : null;
+                var settings = host.ConfigDirectory;
+                var logPath = parse.GetValue(logFile);
+                if (!string.IsNullOrEmpty(logPath))
+                    DurableProfileFile.CreatePrivateDirectory(settings);
+                using var file = string.IsNullOrEmpty(logPath) ? null
+                    : new Service.RunnerLogFile(Path.GetFullPath(logPath, host.CurrentDirectory));
                 // the original issue: every line says when; on a terminal the start-up lines become one summary (RunnerStartupView).
                 var terminal = RunnerStartupView.Wanted(host.ErrorIsTerminal, file is not null);
                 var log = TextWriter.Synchronized(new Output.TimestampedWriter(file ?? host.Error, host.Time, timeOnly: terminal));
@@ -101,7 +107,6 @@ namespace MessageBus.Cli.Runner
                 // the original issue: one runner per settings folder, and a stop request (mbus runner stop, uninstall) that sticks: a
                 // service manager that starts it again gets exit 0 at once and leaves it stopped. Started by hand, you
                 // mean it to run.
-                var settings = host.ConfigDirectory;
                 if (supervised && Service.RunnerInstance.StopRequested(settings))
                 {
                     await log.WriteLineAsync("Not starting: the runner was stopped with mbus runner stop or uninstall. To start it again: " + (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()

@@ -6,6 +6,12 @@ public static class WorkflowCapabilities
     /// <summary>The token in the service's server-info capabilities list.</summary>
     public const string Workflows = "workflows";
 
+    /// <summary>The service accepts a separate repository when starting a workflow job.</summary>
+    public const string JobRepositorySelection = "jobRepositorySelectionV1";
+
+    /// <summary>The service lists workspace and factory activity in status.</summary>
+    public const string WorkspaceStatus = "workspaceStatusV1";
+
     /// <summary>The server-info capability for runner result markers on exhibit uploads and settlement refs.</summary>
     public const string RunnerResultExhibits = "runnerResultExhibitsV1";
 }

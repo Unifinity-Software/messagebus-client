@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MessageBus.Cli.Configuration;
 using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Releases;
 
@@ -29,7 +30,7 @@ public sealed class RunnerUpdateRecord(string path)
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            DurableProfileFile.CreatePrivateDirectory(Path.GetDirectoryName(path)!);
             var temp = path + ".tmp";
             var stored = JsonNode.Parse(MessageBusJson.Serialize(report))!.AsObject();
             stored["install"] = InstallKind(toolInstall);

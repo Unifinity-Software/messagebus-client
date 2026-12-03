@@ -24,7 +24,19 @@ internal static class DurableProfileFile
             new DirectoryInfo(directory).Create(security);
         }
         else
+        {
+            var missing = new List<string>();
+            var current = Path.GetFullPath(directory);
+            while (!Directory.Exists(current))
+            {
+                missing.Add(current);
+                current = Path.GetDirectoryName(current) ?? throw new IOException("Cannot locate the profile parent directory.");
+            }
+
             Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            // The profile cannot survive a crash if its parent entry has not reached disk.
+            foreach (var created in missing) FlushDirectory(Path.GetDirectoryName(created)!);
+        }
         ValidatePrivateDirectory(directory);
     }
 
