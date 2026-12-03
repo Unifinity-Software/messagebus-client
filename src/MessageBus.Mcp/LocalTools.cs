@@ -1310,7 +1310,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
 
     private async Task<SettleOutput> SettleCoreAsync(SettleInput input, bool runnerTask, CancellationToken ct)
     {
-        input = input with { Attempt = TrustedAttempt(input) };
+        input = ClearExhibitResultMarkers(input) with { Attempt = TrustedAttempt(input) };
         if (IsRunnerTask(input.ThreadId, input.DeliveryId) && _o.ExhibitRefs?.Invoke() is { Count: > 0 } exhibits)
         {
             var refs = input.Result.Refs ?? [];
@@ -1444,6 +1444,17 @@ internal sealed partial class LocalTools : IAsyncDisposable
         return output;
     }
 
+    private static SettleInput ClearExhibitResultMarkers(SettleInput input)
+    {
+        if (input.Result.Refs is not { } refs || !refs.Any(r => r is { Exhibit.Result: not null })) return input;
+        return input with { Result = input.Result with
+        {
+            Refs = refs.Select(r => r is { Exhibit.Result: not null }
+                ? r with { Exhibit = r.Exhibit with { Result = null } }
+                : r).ToArray(),
+        } };
+    }
+
     private async Task<SettleOutput> ForwardSettleAsync(SettleInput input, CancellationToken ct)
     {
         // Only the runner-owned delivery is trusted. Never use an agent's arguments, delivery file or kept answer for identity.
@@ -1509,7 +1520,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
         var element = JsonSerializer.SerializeToElement(kept, MessageBusJson.Options.GetTypeInfo(typeof(SettleInput)));
         var arguments = element.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal);
         if (scope.Check(McpToolNames.Settle, arguments, new HashSet<string>(StringComparer.Ordinal)) is not null) return false;
-        await SettleRunnerTaskAsync(kept with { DeliveryId = scope.DeliveryId }, ct);
+        await SettleRunnerTaskAsync(ClearExhibitResultMarkers(kept) with { DeliveryId = scope.DeliveryId }, ct);
         return true;
     }
 

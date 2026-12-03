@@ -33,8 +33,9 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
         try
         {
             var reference = await exhibits.UploadResultAsync(markdown, upload.Token).ConfigureAwait(false);
-            return result.Refs.Any(r => r.Kind == RefKinds.Exhibit && r.Id == reference.Id)
-                ? result : result with { Refs = [.. result.Refs, reference] };
+            bool SameExhibit(Ref r) => r.Kind == RefKinds.Exhibit && r.Id == reference.Id;
+            if (reference.Exhibit?.Result != true && result.Refs.Any(SameExhibit)) return result;
+            return result with { Refs = [.. result.Refs.Where(r => !SameExhibit(r)), reference] };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

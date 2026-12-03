@@ -47,7 +47,7 @@ internal static class ContractSamples
     public static readonly RoleTarget RoleTo = new() { Role = "developer" };
     private static readonly ExhibitRef Exhibit = new()
     {
-        Name = "Walkthrough", MediaType = "video/mp4", Size = 4000, Caption = "Creating a task",
+        Name = "Code.md", MediaType = "text/markdown", Size = 80, Caption = "Code", Result = true,
     };
     private static readonly StepInput ReviewInput = new() { FromStep = "code", ThreadId = Thr, What = "branch" };
     private static readonly StepContext ReviewContext = new()

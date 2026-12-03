@@ -194,7 +194,8 @@ public sealed class RunnerTaskTests
     [InlineData(true, false, false, "fallback")]
     [InlineData(false, false, false, "empty")]
     [InlineData(false, false, false, "refused")]
-    [InlineData(false, false, false, "deduplicated")]
+    [InlineData(false, false, false, "legacy")]
+    [InlineData(false, false, false, "matching-agent-exhibit")]
     [InlineData(false, false, false, "stalled")]
     public async Task Workflow_result_exhibit_respects_reply_privacy_and_is_optional_for_settlement(
         bool locked, bool privateOutput, bool roleSealed, string scenario)
@@ -202,7 +203,8 @@ public sealed class RunnerTaskTests
         Assert.SkipWhen(OperatingSystem.IsWindows() && InsideRun.Now, "Windows task sandbox blocks named-pipe clients.");
         var ct = TestContext.Current.CancellationToken;
         var summary = scenario == "empty" ? null : "Design summary";
-        var uploadFirst = scenario == "deduplicated";
+        var uploadFirst = scenario is "legacy" or "matching-agent-exhibit";
+        var supportsResultMarker = scenario != "legacy";
         using var server = new ApprovalImpactTests.Harness();
         using var key = KeyPair.GenerateP256();
         using var roleKey = KeyPair.GenerateP256();
@@ -230,11 +232,18 @@ public sealed class RunnerTaskTests
                 _ => [],
             }));
         server.Machine.Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(new ServerCapabilitiesResponse
-        { Product = "messagebus.ai", Capabilities = [WorkflowCapabilities.Workflows] }));
+        {
+            Product = "messagebus.ai",
+            Capabilities = supportsResultMarker
+                ? [WorkflowCapabilities.Workflows, WorkflowCapabilities.RunnerResultExhibits]
+                : [WorkflowCapabilities.Workflows],
+        }));
         const string route = "/api/w/ws_test/jobs/job_test/steps/design/exhibits";
         var uploadStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var uploadCount = 0;
         server.Machine.Server.OnAsync(HttpMethod.Post, route, async (_, token) =>
         {
+            var id = uploadFirst && Interlocked.Increment(ref uploadCount) == 1 ? "ex_agent" : "ex_result";
             if (scenario == "stalled")
             {
                 uploadStarted.SetResult(token);
@@ -242,7 +251,7 @@ public sealed class RunnerTaskTests
             }
             return scenario == "refused"
                 ? new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("Test upload failure") }
-                : new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"ex_result"}""") };
+                : new(HttpStatusCode.Created) { Content = new StringContent($$"""{"id":"{{id}}"}""") };
         });
 
         var pipe = new PipeRunTools((request, stream, token) => LocalServer.RunAsync(request.WithExhibits(server.Options with
@@ -276,9 +285,9 @@ public sealed class RunnerTaskTests
         {
             if (uploadFirst)
             {
-                await File.WriteAllTextAsync(Path.Combine(h.WorkTreeOf(task.DeliveryId), "report.md"), document + "\r\n  ", ct);
+                await File.WriteAllTextAsync(Path.Combine(h.WorkTreeOf(task.DeliveryId), "Design.md"), document!, ct);
                 var uploaded = await PipeRunTools.CallAsync(session.Variables[RunToolsVariables.File], "add_exhibit",
-                    new JsonObject { ["path"] = "report.md" }, ct);
+                    new JsonObject { ["path"] = "Design.md" }, ct);
                 Assert.True(uploaded.Succeeded, uploaded.Error?.Message);
             }
 
@@ -290,6 +299,10 @@ public sealed class RunnerTaskTests
                     {
                         ["status"] = "succeeded", ["summary"] = summary,
                         ["outputs"] = privateOutput ? new JsonObject { ["customer-note"] = null } : null,
+                        ["refs"] = scenario == "matching-agent-exhibit" ? JsonNode.Parse("""
+                            [{"kind":"exhibit","id":"ex_agent","exhibit":{"name":"Design.md","mediaType":"text/markdown","size":1,"result":true}},
+                             {"kind":"exhibit","id":"ex_result","exhibit":{"name":"forged.md","mediaType":"text/markdown","size":1,"result":true}}]
+                            """) : null,
                     },
                     ["reply"] = summary is null ? null : new JsonObject
                     {
@@ -328,11 +341,25 @@ public sealed class RunnerTaskTests
         var reply = Assert.Single(server.Calls);
         Assert.Null(reply["reply"]);
         Assert.Equal(roleSealed ? roleInfo.KeyId : info.KeyId, (string?)reply["sealedReply"]?["encryption"]?["keyId"]);
-        var upload = server.Machine.Server.Single(HttpMethod.Post, route);
+        if (scenario == "matching-agent-exhibit")
+            Assert.All(reply["result"]!["refs"]!.AsArray(), r => Assert.Null(r!["exhibit"]!["result"]));
+        var uploads = server.Machine.Server.Requests.Where(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == route).ToArray();
+        Assert.Equal(supportsResultMarker && uploadFirst ? 2 : 1, uploads.Length);
+        if (uploadFirst)
+        {
+            using var agentMetadata = ExhibitsTests.Metadata(uploads[0]);
+            Assert.False(agentMetadata.RootElement.TryGetProperty("result", out _));
+            Assert.Equal("Design.md", agentMetadata.RootElement.GetProperty("name").GetString());
+            Assert.Equal(document, System.Text.Encoding.UTF8.GetString(ExhibitsTests.Content(uploads[0])));
+        }
+        var upload = uploads[^1];
+        using var metadata = ExhibitsTests.Metadata(upload);
+        Assert.Equal(supportsResultMarker, metadata.RootElement.TryGetProperty("result", out var marker));
+        if (supportsResultMarker) Assert.True(marker.GetBoolean());
         var content = locked
             ? await ExhibitsTests.OpenContentAsync(upload, info.KeyId, ring, ct)
             : ExhibitsTests.Content(upload);
-        Assert.Equal(uploadFirst ? document + "\r\n  " : document, System.Text.Encoding.UTF8.GetString(content));
+        Assert.Equal(document, System.Text.Encoding.UTF8.GetString(content));
         Assert.Contains("\"kind\":\"document\"", upload.BodyText);
         if (scenario is "refused" or "stalled")
         {
@@ -341,12 +368,19 @@ public sealed class RunnerTaskTests
         }
         else
         {
-            var reference = Assert.Single(result.Refs);
+            Assert.Equal(uploadFirst && supportsResultMarker ? 2 : 1, result.Refs.Count);
+            if (uploadFirst && supportsResultMarker)
+            {
+                var agent = Assert.Single(result.Refs, r => r.Id == "ex_agent");
+                Assert.Equal(new ExhibitRef { Name = "Design.md", MediaType = "text/markdown",
+                    Size = System.Text.Encoding.UTF8.GetByteCount(document!) }, agent.Exhibit);
+            }
+            var reference = Assert.Single(result.Refs, r => r.Id == (supportsResultMarker ? "ex_result" : "ex_agent"));
             Assert.Equal(RefKinds.Exhibit, reference.Kind);
-            Assert.Equal("ex_result", reference.Id);
-            Assert.Equal(uploadFirst ? "report.md" : "Design.md", reference.Exhibit?.Name);
-            Assert.Equal(uploadFirst ? null : "Design", reference.Exhibit?.Caption);
+            Assert.Equal("Design.md", reference.Exhibit?.Name);
+            Assert.Equal(supportsResultMarker ? "Design" : null, reference.Exhibit?.Caption);
             Assert.Equal("text/markdown", reference.Exhibit?.MediaType);
+            Assert.Equal(supportsResultMarker ? true : (bool?)null, reference.Exhibit?.Result);
         }
     }
 
