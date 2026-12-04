@@ -12,6 +12,7 @@
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'MessageBus.Contracts' Or '$(MSBuildProjectName)' == 'MessageBus.Crypto' Or '$(MSBuildProjectName)' == 'MessageBus.Runner.Transport' Or '$(MSBuildProjectName)' == 'MessageBus.Attachments.Client' Or '$(MSBuildProjectName)' == 'MessageBus.Mcp' Or '$(MSBuildProjectName)' == 'MessageBus.Cli' Or '$(MSBuildProjectName)' == 'MessageBus.Testing' Or '$(MSBuildProjectName)' == 'MessageBus.Cli.Tool'">
     <IsPackable>true</IsPackable>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageTags>messagebus;messagebus.ai;mbus;mcp;coding-agents</PackageTags>
     <Copyright>Copyright (c) 2026 Unifinity Software Corporation</Copyright>
     <RepositoryUrl>https://github.com/Unifinity-Software/messagebus-client</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -24,7 +25,6 @@
     <Company>Unifinity Software Corporation</Company>
     <Product>messagebus.ai</Product>
     <PackageProjectUrl>https://messagebus.ai</PackageProjectUrl>
-    <PackageTags>messagebus.ai;mbus;mcp;coding-agents</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeSymbols>true</IncludeSymbols>
