@@ -2,6 +2,12 @@ name: Organization strings
 on:
   push:
     branches: [main]
+  # Runs the workflow file from main, never from the pull request, and the scan only reads Git objects as data.
+  # Only branches in this repository run on their own (people and jobs with write access); a fork's pull request
+  # still needs a maintainer to dispatch the scan.
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
   workflow_dispatch:
     inputs:
       pr:
@@ -13,7 +19,10 @@ permissions: {}
 
 jobs:
   scan:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     environment: org-strings
     permissions:
@@ -31,6 +40,8 @@ jobs:
         env:
           PR: ${{ inputs.pr }}
           BEFORE: ${{ github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
@@ -46,6 +57,9 @@ jobs:
             fields=$(gh api "repos/$GH_REPO/pulls/$PR" \
               --jq 'select(.state == "open" and .base.ref == "main") | [.head.sha, .base.sha] | @tsv' 2>/dev/null)
             read -r sha base <<< "$fields"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
+            sha=$PR_HEAD
+            base=$PR_BASE
           else
             sha=$GITHUB_SHA
             base=$BEFORE

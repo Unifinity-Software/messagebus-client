@@ -16,8 +16,11 @@ public Contracts surface and scans for credentials.
   start with `#`, and matches ASCII letters case-insensitively. Set the repository variable `MBUS_MAINTAINERS` to the space-separated GitHub logins
   authorized to dispatch the scanner. The scanner also uses the list to check
   GitHub-attributed commit authors and committers for noreply addresses.
-- From main, dispatch **Organization strings** with a pull request number.
-  It scans the exact head SHA. Dispatch again when the head changes. Before
+- A pull request from a branch in this repository is scanned on its own each
+  time its head changes; the workflow file always comes from main. A pull
+  request from a fork is not: from main, dispatch **Organization strings**
+  with its number. It scans the exact head SHA. Dispatch again when the head
+  changes. Before
   making the check required, verify on a canary PR that a synthetic restricted
   string produces a failing status without including the matched literal or
   filename in diagnostics. The scan covers the tip tree, newly reachable
