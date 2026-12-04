@@ -10,6 +10,7 @@ internal sealed class RunCommits
     private readonly string? _git;
     private readonly RunWorkspace _workspace;
     private HashSet<string>? _before;
+    private readonly Dictionary<string, HashSet<string>?> _otherBefore = new(StringComparer.Ordinal);
 
     public RunCommits(string? git, RunWorkspace workspace)
     {
@@ -21,11 +22,13 @@ internal sealed class RunCommits
 
     // Packaging runs as the runner after the agent's sandbox has ended. Never follow an
     // agent's gitdir, alternates, or links into another repository on this machine.
-    internal static bool IsLocalRepository(RunWorkspace workspace)
+    internal static bool IsLocalRepository(RunWorkspace workspace) => IsLocalRepository(workspace, workspace.WorkTree);
+
+    private static bool IsLocalRepository(RunWorkspace workspace, string checkout)
     {
-        var git = Path.Combine(workspace.WorkTree, ".git");
+        var git = Path.Combine(checkout, ".git");
         if (!Directory.Exists(git) || new DirectoryInfo(workspace.Root).LinkTarget is not null
-            || new DirectoryInfo(workspace.WorkTree).LinkTarget is not null
+            || new DirectoryInfo(checkout).LinkTarget is not null
             || File.Exists(Path.Combine(git, "commondir")) || File.Exists(Path.Combine(git, "objects", "info", "alternates"))) return false;
         var pending = new Stack<DirectoryInfo>();
         pending.Push(new DirectoryInfo(git));
@@ -43,8 +46,10 @@ internal sealed class RunCommits
 
     private bool LocalRepository => _workspace.LocalRepositoryAfterExit ?? IsLocalRepository(_workspace);
 
-    internal static string[] GitArguments(RunWorkspace workspace, params string[] args) =>
-        RunnerGit.Arguments(["--git-dir=" + Path.Combine(workspace.WorkTree, ".git"), "--work-tree=" + workspace.WorkTree,
+    internal static string[] GitArguments(RunWorkspace workspace, params string[] args) => GitArguments(workspace.WorkTree, args);
+
+    private static string[] GitArguments(string checkout, params string[] args) =>
+        RunnerGit.Arguments(["--git-dir=" + Path.Combine(checkout, ".git"), "--work-tree=" + checkout,
             "-c", "protocol.allow=never", "-c", "core.sshCommand=", .. args]);
 
     internal static Dictionary<string, string?> GitEnvironment(RunWorkspace workspace) => new()
@@ -59,14 +64,16 @@ internal sealed class RunCommits
     };
 
     // Read only this config, without includes. Fail closed on malformed or unsupported configs.
-    internal static async Task<bool> HasSafeConfigAsync(string git, RunWorkspace workspace)
+    internal static Task<bool> HasSafeConfigAsync(string git, RunWorkspace workspace) => HasSafeConfigAsync(git, workspace, workspace.WorkTree);
+
+    private static async Task<bool> HasSafeConfigAsync(string git, RunWorkspace workspace, string checkout)
     {
         var start = new System.Diagnostics.ProcessStartInfo(git)
         {
-            WorkingDirectory = workspace.WorkTree, UseShellExecute = false,
+            WorkingDirectory = checkout, UseShellExecute = false,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
         };
-        foreach (var arg in GitArguments(workspace, "config", "--no-includes", "--null", "--file", Path.Combine(workspace.WorkTree, ".git", "config"), "--list")) start.ArgumentList.Add(arg);
+        foreach (var arg in GitArguments(checkout, "config", "--no-includes", "--null", "--file", Path.Combine(checkout, ".git", "config"), "--list")) start.ArgumentList.Add(arg);
         foreach (var entry in GitEnvironment(workspace)) start.Environment[entry.Key] = entry.Value;
         MessageBus.Cli.Agents.CodexAuthentication.RemoveKeys(start.Environment);
         using var process = System.Diagnostics.Process.Start(start)!;
@@ -99,6 +106,18 @@ internal sealed class RunCommits
     {
         _before = await ReadAsync().ConfigureAwait(false);
         BaseCommit = await RevisionAsync("rev-parse", "--verify", "HEAD").ConfigureAwait(false);
+        foreach (var other in _workspace.OtherRepositories.Where(other => other.Error is null))
+            _otherBefore[other.Folder] = await ReadCheckoutAsync(other.Folder).ConfigureAwait(false);
+    }
+
+    internal async Task<bool> HasOtherRepositoryCommitsAsync()
+    {
+        foreach (var (folder, before) in _otherBefore)
+        {
+            var after = await ReadCheckoutAsync(folder).ConfigureAwait(false);
+            if (before is null || after is null || after.Except(before).Any()) return true;
+        }
+        return false;
     }
 
     public Task<string?> BranchAsync() => RevisionAsync("symbolic-ref", "--quiet", "--short", "HEAD");
@@ -128,7 +147,14 @@ internal sealed class RunCommits
     private async Task<HashSet<string>?> ReadAsync(string? excludeBranch = null)
     {
         if (!HasRepository) return [];
-        if (_git is null || !LocalRepository || !await HasSafeConfigAsync(_git, _workspace).ConfigureAwait(false)) return null;
+        if (!LocalRepository) return null;
+        return await ReadCheckoutAsync(_workspace.WorkTree, excludeBranch, safelyLocal: true).ConfigureAwait(false);
+    }
+
+    private async Task<HashSet<string>?> ReadCheckoutAsync(string checkout, string? excludeBranch = null, bool safelyLocal = false)
+    {
+        if (_git is null || (!safelyLocal && !IsLocalRepository(_workspace, checkout))
+            || !await HasSafeConfigAsync(_git, _workspace, checkout).ConfigureAwait(false)) return null;
         try
         {
             // Read objects only; do not run repository hooks, fsmonitor, or the user's pager.
@@ -136,8 +162,8 @@ internal sealed class RunCommits
             using var process = AgentProcess.Start(new ProcessLaunch
             {
                 FileName = _git,
-                WorkingDirectory = _workspace.WorkTree,
-                Arguments = GitArguments(_workspace, ["--no-pager", "-c", "core.fsmonitor=false", "rev-list", "--branches", "--tags", "HEAD", .. excludeBranch is null ? Array.Empty<string>() : new[] { "^refs/heads/" + excludeBranch }]),
+                WorkingDirectory = checkout,
+                Arguments = GitArguments(checkout, ["--no-pager", "-c", "core.fsmonitor=false", "rev-list", "--branches", "--tags", "HEAD", .. excludeBranch is null ? Array.Empty<string>() : new[] { "^refs/heads/" + excludeBranch }]),
                 Environment = GitEnvironment(_workspace),
             }, line => { if (line.Length is 40 or 64 && line.All(char.IsAsciiHexDigit)) commits.Add(line); }, tailLines: 0);
             var exit = await process.WaitForExitAsync().ConfigureAwait(false);

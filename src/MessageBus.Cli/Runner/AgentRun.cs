@@ -647,6 +647,8 @@ internal sealed class AgentRun
                 }
                 if (!returned) keptBecause ??= "commits may not have been returned";
             }
+            if (commits is not null && await commits.HasOtherRepositoryCommitsAsync().ConfigureAwait(false))
+                keptBecause ??= "another checkout may have commits that were not returned";
             if (RunningAgentKind is { } kind)
                 Telemetry.RunnerTelemetry.Finish(span, Delivery, kind, result, _s.Time.GetElapsedTime(started));
             if (verifier is null && workspace is not null && Delivery.RunEnvironment.Logs != LogCapture.None)
