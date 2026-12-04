@@ -2,6 +2,7 @@
 using System.CommandLine;
 using MessageBus.Cli.Agents;
 using MessageBus.Cli.Commands;
+using MessageBus.Cli.Configuration;
 using MessageBus.Cli.Hosting;
 using MessageBus.Cli.Runner;
 using MessageBus.Cli.Server;
@@ -85,10 +86,16 @@ namespace MessageBus.Cli.Runner
                 Description = "Write the runner's output to this file, starting a new one when it reaches 10 MB and keeping the last three (mbus runner install sets it).",
             };
             var command = new Command("runner", "Keep this machine available for work: start an agent for each task it receives.") { slots, workDir, logFile, keepAwake, codexSandbox, agentTools };
+            command.Subcommands.Add(RunnerSecretCommand.Create(host));
             command.SetAction(async (parse, ct) =>
             {
                 // the original issue: as a service, the runner keeps its own log (rotated by size) instead of an ever-growing redirect.
-                using var file = parse.GetValue(logFile) is { Length: > 0 } path ? new Service.RunnerLogFile(Path.GetFullPath(path, host.CurrentDirectory)) : null;
+                var settings = host.ConfigDirectory;
+                var logPath = parse.GetValue(logFile);
+                if (!string.IsNullOrEmpty(logPath))
+                    DurableProfileFile.CreatePrivateDirectory(settings);
+                using var file = string.IsNullOrEmpty(logPath) ? null
+                    : new Service.RunnerLogFile(Path.GetFullPath(logPath, host.CurrentDirectory));
                 // the original issue: every line says when; on a terminal the start-up lines become one summary (RunnerStartupView).
                 var terminal = RunnerStartupView.Wanted(host.ErrorIsTerminal, file is not null);
                 var log = TextWriter.Synchronized(new Output.TimestampedWriter(file ?? host.Error, host.Time, timeOnly: terminal));
@@ -101,7 +108,6 @@ namespace MessageBus.Cli.Runner
                 // the original issue: one runner per settings folder, and a stop request (mbus runner stop, uninstall) that sticks: a
                 // service manager that starts it again gets exit 0 at once and leaves it stopped. Started by hand, you
                 // mean it to run.
-                var settings = host.ConfigDirectory;
                 if (supervised && Service.RunnerInstance.StopRequested(settings))
                 {
                     await log.WriteLineAsync("Not starting: the runner was stopped with mbus runner stop or uninstall. To start it again: " + (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -365,6 +371,19 @@ namespace MessageBus.Cli.Runner
         }
 
         public string? GetEnvironmentVariable(string name) => context.Host.GetEnvironmentVariable(name);
+
+        IReadOnlyDictionary<string, string>? IRunnerHostContext.ReadRunnerSecrets()
+        {
+            try
+            {
+                return context.Store.ReadRunnerSecrets(unattended: true)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CliException)
+            {
+                return null;
+            }
+        }
 
         ICentralCredentials? IRunnerHostContext.CentralCredentials => new CentralCredentials(context);
 

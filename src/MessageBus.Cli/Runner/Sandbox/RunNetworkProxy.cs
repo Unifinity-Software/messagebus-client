@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using MessageBus.Cli.Configuration;
+
 namespace MessageBus.Cli.Runner.Sandbox;
 
 /// <summary>
@@ -155,7 +157,7 @@ public sealed class RunNetworkProxy : IDisposable
     {
         try
         {
-            Directory.CreateDirectory(settingsDirectory);
+            DurableProfileFile.CreatePrivateDirectory(settingsDirectory);
             var path = Path.Combine(settingsDirectory, FileName);
             File.WriteAllText(path + ".tmp", $"{{\"port\":{port.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}\n");
             File.Move(path + ".tmp", path, overwrite: true);

@@ -56,6 +56,81 @@ public sealed class RunnerActionTests
     }
 
     [Fact]
+    public async Task Command_variables_reach_the_command_process()
+    {
+        var sandbox = new RecordingSandbox();
+        await using var runner = new RunnerHarness(sandbox: _ => sandbox);
+        var command = OperatingSystem.IsWindows() ? "echo %APP_TEST_MODE%" : "printf '%s\\n' \"$APP_TEST_MODE\"";
+        var previous = Environment.GetEnvironmentVariable("APP_TEST_MODE");
+        var delivery = CommandTask(runner, command, variables: new Dictionary<string, string> { ["APP_TEST_MODE"] = "integration" });
+
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var result = (await runner.Service.SettledAsync(delivery.DeliveryId)).Result;
+        Assert.Equal("passed", result.Outcome);
+        Assert.Equal("integration", result.Summary);
+        Assert.Equal(previous, Environment.GetEnvironmentVariable("APP_TEST_MODE"));
+        if (!OperatingSystem.IsWindows())
+            Assert.False(sandbox.LastLaunch!.Environment.ContainsKey("APP_TEST_MODE"));
+    }
+
+    [Theory]
+    [InlineData("path")]
+    [InlineData("MBUS_HOME")]
+    [InlineData("LD_PRELOAD")]
+    [InlineData("BASH_ENV")]
+    [InlineData("HAS=EQUALS")]
+    public async Task A_reserved_or_invalid_variable_is_refused_before_launch(string name)
+    {
+        var sandbox = new RecordingSandbox();
+        await using var runner = new RunnerHarness(sandbox: _ => sandbox);
+        var delivery = CommandTask(runner, "echo unexpected", variables: new Dictionary<string, string> { [name] = "fake-value" });
+
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var result = (await runner.Service.SettledAsync(delivery.DeliveryId)).Result;
+        Assert.Equal("failed", result.Outcome);
+        Assert.Contains("command variable", result.Summary);
+        Assert.False(sandbox.ProcessStarted);
+    }
+
+    [Fact]
+    public async Task A_bound_secret_reaches_only_the_command_and_is_redacted_in_the_result()
+    {
+        var sandbox = new RecordingSandbox();
+        await using var runner = new RunnerHarness(sandbox: _ => sandbox, agentsInstalled: true,
+            runnerSecrets: () => new Dictionary<string, string> { ["APP_TEST_PASSWORD"] = "fake-command-secret" });
+        var command = OperatingSystem.IsWindows()
+            ? "echo got-%ACTION_PASSWORD%"
+            : "printf 'got-%s\\n' \"$ACTION_PASSWORD\"";
+        var delivery = CommandTask(runner, command, secrets: [new() { Name = "APP_TEST_PASSWORD", As = "ACTION_PASSWORD" }]);
+
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var result = (await runner.Service.SettledAsync(delivery.DeliveryId)).Result;
+        Assert.Equal("passed", result.Outcome);
+        Assert.Equal("got-***", result.Summary);
+
+        var agent = runner.Task("dlv_without_secret");
+        Assert.True((await runner.DeliverAsync(agent)).Accepted);
+        await runner.Service.SettledAsync(agent.DeliveryId);
+        Assert.NotNull(sandbox.LastLaunch);
+        Assert.False(sandbox.LastLaunch.Environment.ContainsKey("ACTION_PASSWORD"));
+        Assert.False(sandbox.LastLaunch.Environment.ContainsKey("APP_TEST_PASSWORD"));
+    }
+
+    [Fact]
+    public async Task A_missing_secret_refuses_the_command_before_launch()
+    {
+        var sandbox = new RecordingSandbox();
+        await using var runner = new RunnerHarness(sandbox: _ => sandbox);
+        var delivery = CommandTask(runner, "echo unexpected", secrets: [new() { Name = "APP_TEST_PASSWORD" }]);
+
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var result = (await runner.Service.SettledAsync(delivery.DeliveryId)).Result;
+        Assert.Equal("failed", result.Outcome);
+        Assert.Equal("This runner has no secret APP_TEST_PASSWORD. Add it with mbus runner secret set APP_TEST_PASSWORD.", result.Summary);
+        Assert.False(sandbox.ProcessStarted);
+    }
+
+    [Fact]
     public async Task The_time_limit_stops_the_running_command()
     {
         var sandbox = new RecordingSandbox();
@@ -90,7 +165,8 @@ public sealed class RunnerActionTests
         Assert.False(sandbox.ProcessStarted);
     }
 
-    private static TaskDelivery CommandTask(RunnerHarness runner, string command, string? folder = null, int? timeLimitMinutes = null) =>
+    private static TaskDelivery CommandTask(RunnerHarness runner, string command, string? folder = null, int? timeLimitMinutes = null,
+        IReadOnlyDictionary<string, string>? variables = null, IReadOnlyList<RunnerSecretBinding>? secrets = null) =>
         runner.Task("dlv_command", agent: "missing-agent", environment: new RunEnvironment
         {
             Checkout = CheckoutMode.Empty,
@@ -100,7 +176,10 @@ public sealed class RunnerActionTests
             RunnerAction = new RunnerAction
             {
                 Kind = RunnerActionKinds.RunCommand,
-                RunCommand = new RunCommandParameters { Command = command, Folder = folder, TimeLimitMinutes = timeLimitMinutes },
+                RunCommand = new RunCommandParameters
+                {
+                    Command = command, Folder = folder, TimeLimitMinutes = timeLimitMinutes, Variables = variables, Secrets = secrets,
+                },
             },
         };
 
@@ -108,6 +187,7 @@ public sealed class RunnerActionTests
     {
         public TaskCompletionSource StartedSignal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool ProcessStarted => StartedSignal.Task.IsCompleted;
+        public ProcessLaunch? LastLaunch { get; private set; }
 
         public async Task PrepareAsync(RunWorkspace workspace, TaskDelivery delivery, PermissionProfile profile, CancellationToken cancellationToken)
         {
@@ -115,7 +195,7 @@ public sealed class RunnerActionTests
             await File.WriteAllTextAsync(Path.Combine(check, "marker.txt"), "from the checkout", cancellationToken);
         }
 
-        public ProcessLaunch Wrap(ProcessLaunch launch, RunWorkspace workspace, PermissionProfile profile) => launch;
+        public ProcessLaunch Wrap(ProcessLaunch launch, RunWorkspace workspace, PermissionProfile profile) => LastLaunch = launch;
 
         public void Started(RunWorkspace workspace, int processId) => StartedSignal.TrySetResult();
     }

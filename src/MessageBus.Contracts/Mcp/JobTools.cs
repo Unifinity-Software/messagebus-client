@@ -2,6 +2,26 @@ using System.Text.Json;
 
 namespace MessageBus.Contracts.Mcp;
 
+/// <summary>Arguments for starting a workflow job again from a step.</summary>
+public sealed record RestartJobInput
+{
+    /// <summary>The workflow job id.</summary>
+    public required string JobId { get; init; }
+
+    /// <summary>The step id in the job's workflow.</summary>
+    public required string StepId { get; init; }
+}
+
+/// <summary>Receipt for an accepted workflow job restart.</summary>
+public sealed record RestartJobResult
+{
+    /// <summary>The workflow job id.</summary>
+    public required string JobId { get; init; }
+
+    /// <summary>The step the job starts again from.</summary>
+    public required string StepId { get; init; }
+}
+
 /// <summary>List workflows in the current workspace.</summary>
 public sealed record ListWorkflowsInput;
 
@@ -46,6 +66,9 @@ public sealed record StartJobInput
     /// <summary>Optional context for the job.</summary>
     public string? Instructions { get; init; }
 
+    /// <summary>The repository to work in, selected separately from the work item.</summary>
+    public string? Repository { get; init; }
+
     /// <summary>Optional spending limit in USD.</summary>
     public decimal? LimitUsd { get; init; }
 
@@ -68,6 +91,9 @@ public sealed record StartJobRequest
 
     /// <summary>Optional context for the job.</summary>
     public string? Instructions { get; init; }
+
+    /// <summary>The repository to work in, selected separately from the work item.</summary>
+    public string? Repository { get; init; }
 
     /// <summary>Optional spending limit in USD.</summary>
     public decimal? LimitUsd { get; init; }

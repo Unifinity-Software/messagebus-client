@@ -722,6 +722,15 @@ existing settlement behavior. Old untagged submissions cannot prove identity acr
 delivery: consumers must qualify that history as identity-incomplete rather than inventing an
 attempt or claiming exactly-once observations. No wire lease history is added.
 
+`TaskDelivery.leaseId` is an optional opaque id for one lease. The service can issue a
+fresh id when the same delivery is offered again without advancing its attempt number.
+A runner echoes a supplied id in `RunnerProgress` and `RunnerSettle`. Its local tools
+copy the id from the matching in-memory delivery into forwarded `ProgressInput` and
+`SettleInput`, including reply-only settlement. Local tool arguments, delivery files
+and kept answers never supply or override the lease id. Offers without an id continue
+to produce reports without one. A lease-aware service refuses mismatched reports
+without applying their effects to the current lease.
+
 ## The runner connection
 
 `RunnerStatus.supportsManagedDrain` enables reversible idle-stop drains. When true, the service
@@ -1264,7 +1273,8 @@ If the service does not advertise `workflows`, the inventory omits all
   refusal or CLI error takes precedence. The denied target is omitted.
 - `TaskDelivery.runnerAction` is an optional request to the runner. Its `kind`
   identifies the corresponding parameters object:
-  `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), and optional `timeLimitMinutes` (defaults to 30);
+  `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), optional `timeLimitMinutes` (defaults to 30), and optional `variables` for non-secret environment values passed to that command and its children. Variable names use ASCII letters, digits and underscores, starting with a letter or underscore. The runner refuses reserved names and names that differ only by case. Dispatch a command with `variables` only to a runner that advertises `action:run-command-variables-v1`;
+  `runCommand.secrets` optionally lists bindings with a runner secret `name` and an optional environment variable name `as` (defaults to `name`). Dispatch with secret bindings only to runners with `action:run-command-secrets-v1`. Their inventory reports optional `secretNames`, a list of available names. Values stay on the runner. If any binding cannot be resolved or would overwrite another variable, the runner refuses the command before starting it;
   `open-pull-request` uses `openPullRequest` with `branchFrom`, `base`, and optional `autoMerge`, `docsImpact`, and `howTested`;
   `record-walkthrough` uses `recordWalkthrough` with `url`;
   `roll-back` uses `rollBack` with `deploymentId`.
@@ -1346,7 +1356,8 @@ The factory and rule-book tools use the same helper.
 - `list_workflows {}` reads `GET workflows` and returns `{workflows}`, with
   each workflow's `id`, `name`, `description`, `state`, optional
   `publishedVersion`, and `settings`.
-- `start_job {workItem, workflow, instructions?, limitUsd?, runsOn?}` resolves
+- On servers advertising `workspaceStatusV1`, `status` without thread or project IDs lists recent workspace threads and visible workflow jobs. Optional `factoryId` scopes recent activity. Compact tasks can include `sender` and `projectId`. Optional `waiting` maps thread IDs to a reason and missing requirements.
+- `start_job {workItem, workflow, instructions?, limitUsd?, runsOn?, repository?}` resolves
   `workflow` as a case-insensitive id or name using `GET workflows?workItem=<key>`,
   falling back to `GET workflows` if no match is found, and
   posts the resolved `workflowId` with the other fields to `POST jobs`.
@@ -1354,6 +1365,7 @@ The factory and rule-book tools use the same helper.
   the optional `workItemTitle` and `workItemBody` described below.
   It returns `{jobId, url, state, workflow}` as soon as the job is created.
   The service runs the job after the calling session closes.
+  The optional `repository` is sent only when the service advertises `jobRepositorySelectionV1`.
 - `job_status {jobId}` reads `GET jobs/{id}` and returns `{jobId, url, title?, description?, state,
   spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?}`.
   The tool passes through the service's display title and description when present.
@@ -1363,6 +1375,13 @@ The factory and rule-book tools use the same helper.
   `state`, and optional `outcome`, `agent`, `machineId`, `waitingOn`,
   `threadId`, `error`, and `costUsd`. Both job tools use `<server base URL>/jobs/<job id>` for
   the dashboard link.
+- On servers advertising `signedJobRestartV1`, `mbus job restart <job> --step <step>`
+  and the local `restart_job {jobId, stepId}` tool send a signed
+  `POST /api/w/{workspaceId}/jobs/{jobId}/steps/{stepId}/restart`. The empty
+  `202 Accepted` acknowledges starting again from that step and stopping any
+  running steps. The client reports `{jobId, stepId}` and preserves the message on
+  a `409 Conflict`. The service still checks factory access, job ownership or
+  admin rights, and the execution scope. Older services receive no restart request.
 - `find_job`, `ensure_job`, and `complete_job` use the same arguments,
   results and handlers as `find_project`, `ensure_project`, and
   `complete_project`, respectively. The project names stay available as

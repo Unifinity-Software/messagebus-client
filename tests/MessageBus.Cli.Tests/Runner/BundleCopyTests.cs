@@ -79,22 +79,25 @@ public sealed class BundleCopyTests(BundleCopyTests.Code code) : IClassFixture<B
     }
 
     [Theory]
-    [InlineData(null, false)]
-    [InlineData(null, true)]
-    [InlineData("missing-revision", false)]
-    public async Task Bundle_checkout_without_an_attachment_uses_the_referenced_repository(string? revision, bool missingRemote)
+    [InlineData(null, false, false)]
+    [InlineData(null, true, false)]
+    [InlineData("missing-revision", false, false)]
+    [InlineData(null, true, true)]
+    public async Task Bundle_checkout_without_an_attachment_uses_the_referenced_repository(string? revision, bool missingRemote, bool workItem)
     {
         code.RequireLocalFetch();
         var ct = TestContext.Current.CancellationToken;
         var delivery = Delivery("dlv_no_bundle", "main");
         var remote = missingRemote ? Path.Combine(code.Root, "missing.git") : code.Remote;
-        const string url = "https://git.example.test/team/app.git";
+        var url = workItem ? "https://dev.azure.com/example/team/_git/app" : "https://git.example.test/team/app.git";
         delivery = delivery with
         {
             Envelope = delivery.Envelope with
             {
                 Attachments = [],
-                Refs = [new Ref { Kind = "git.repository", Url = url, Sha = revision }],
+                Refs = workItem
+                    ? [new Ref { Kind = RefKinds.AdoWorkItem, Repo = "example/team/app", Sha = revision }]
+                    : [new Ref { Kind = "git.repository", Url = url, Sha = revision }],
             },
             StepContext = new StepContext { JobId = "job_test", StepId = "code", StepName = "Code", Round = 1, AllowedOutcomes = [], Inputs = [] },
         };
@@ -104,6 +107,13 @@ public sealed class BundleCopyTests(BundleCopyTests.Code code) : IClassFixture<B
 
         var error = await run.CheckOutAsync(delivery, _ => code.Git, bundles: null, ct,
             launch => TestRepositoryRemote.Map(launch, url, remote));
+
+        if (workItem)
+        {
+            Assert.NotNull(error);
+            Assert.Empty(log);
+            return;
+        }
 
         Assert.True(error is null, error);
         if (missingRemote || revision is not null)

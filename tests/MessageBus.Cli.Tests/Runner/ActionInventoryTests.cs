@@ -28,8 +28,8 @@ public sealed class ActionInventoryTests
         Assert.Empty(await ScanAsync());
 
         workflows = true;
-        string[] allActions = ["action:open-pull-request", "action:record-walkthrough", "action:run-command"];
-        string[] withoutBrowser = ["action:open-pull-request", "action:run-command"];
+        string[] allActions = ["action:open-pull-request", "action:record-walkthrough", "action:run-command", "action:run-command-secrets-v1", "action:run-command-variables-v1"];
+        string[] withoutBrowser = ["action:open-pull-request", "action:run-command", "action:run-command-secrets-v1", "action:run-command-variables-v1"];
         Assert.Equal(allActions, await ScanAsync());
         Assert.Equal(allActions, await ScanAsync());
 
@@ -49,6 +49,25 @@ public sealed class ActionInventoryTests
             var inventory = await runner.Service.NextInventoryAsync();
             return [.. inventory.Capabilities.Where(capability => capability.StartsWith("action:", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
         }
+    }
+
+    [Fact]
+    public async Task Inventory_refreshes_when_runner_secret_names_change()
+    {
+        var names = new Dictionary<string, string> { ["API_TEST_KEY"] = "fake-not-reported" };
+        await using var runner = new RunnerHarness(runnerSecrets: () => names);
+        runner.Service.OnRequest = path => path == "/api/server"
+            ? new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"product":"messagebus.ai","capabilities":["workflows"]}"""),
+            }
+            : null;
+
+        await runner.Engine.RescanAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(["API_TEST_KEY"], (await runner.Service.NextInventoryAsync()).SecretNames);
+        names.Clear();
+        await runner.Engine.HeartbeatAsync();
+        Assert.Empty((await runner.Service.NextInventoryAsync()).SecretNames!);
     }
 
     private sealed class TemporaryBrowserCache : IDisposable

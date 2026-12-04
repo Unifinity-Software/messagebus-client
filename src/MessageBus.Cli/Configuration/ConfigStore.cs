@@ -781,25 +781,5 @@ public sealed partial class ConfigStore
         }
     }
 
-    private void EnsureDirectory()
-    {
-        DurableProfileFile.RejectDirectoryAliases(Directory);
-        if (OperatingSystem.IsWindows())
-        {
-            DurableProfileFile.CreatePrivateDirectory(Directory);
-            return;
-        }
-        // A new folder is owner-only; an existing one (MBUS_HOME pointed somewhere) is left as it is,
-        // and the files in it are owner-only either way.
-        var missing = new List<string>();
-        var current = Path.GetFullPath(Directory);
-        while (!System.IO.Directory.Exists(current))
-        {
-            missing.Add(current);
-            current = Path.GetDirectoryName(current) ?? throw new IOException("Cannot locate the profile parent directory.");
-        }
-        System.IO.Directory.CreateDirectory(Directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        // A flushed file in a new home is insufficient if the home's own parent entry can disappear on a crash.
-        foreach (var created in missing) DurableProfileFile.FlushDirectory(Path.GetDirectoryName(created)!);
-    }
+    private void EnsureDirectory() => DurableProfileFile.CreatePrivateDirectory(Directory);
 }

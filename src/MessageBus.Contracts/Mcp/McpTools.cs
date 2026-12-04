@@ -87,6 +87,8 @@ public static class McpToolNames
     public const string StartJob = "start_job";
     /// <summary>Read a job's state and step runs.</summary>
     public const string JobStatus = "job_status";
+    /// <summary>Start a workflow job again from a named step.</summary>
+    public const string RestartJob = "restart_job";
     /// <summary>Find existing hands-on work.</summary>
     public const string FindJob = "find_job";
     /// <summary>Find or create a hands-on job.</summary>
@@ -106,12 +108,12 @@ public static class McpToolNames
         Send, SendMany, Wait, Watch, Inbox, Progress, Settle, Status, Cancel, Retarget, Move,
         EnsureProject, FindProject, CompleteProject, Directory, DescribeRole, Subscribe, FetchAttachment, Retry,
         RequestApproval, WaitApproval, OpenInbox, SendVerified, SendManyVerified, ProposeRole, GetRoleProposal, WaitRoleProposal,
-        ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose, ListFactories,
+        ListWorkflows, StartJob, JobStatus, RestartJob, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose, ListFactories,
     ];
 
     /// <summary>Tools only the local <c>mbus mcp</c> server has (the remote endpoint can't decrypt or touch this machine's files).</summary>
     public static IReadOnlyList<string> LocalOnly { get; } =
-        [FetchAttachment, Retry, ProposeRole, GetRoleProposal, WaitRoleProposal, ListWorkflows, StartJob, JobStatus, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose];
+        [FetchAttachment, Retry, ProposeRole, GetRoleProposal, WaitRoleProposal, ListWorkflows, StartJob, JobStatus, RestartJob, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose];
 
     /// <summary>Tools that require a hosted service implementation and are never exposed by the local server.</summary>
     public static IReadOnlyList<string> ServiceOnly { get; } = [SendVerified, SendManyVerified];
@@ -481,6 +483,9 @@ public sealed record InboxResult
 /// <summary>Input of <c>progress</c>.</summary>
 public sealed record ProgressInput
 {
+    /// <summary>The lease id supplied with this delivery, if any.</summary>
+    public string? LeaseId { get; init; }
+
     /// <summary>The thread being worked on.</summary>
     public required string ThreadId { get; init; }
 
@@ -510,6 +515,9 @@ public sealed record ProgressResult
 /// <summary>Input of <c>settle</c>.</summary>
 public sealed record SettleInput
 {
+    /// <summary>The lease id supplied with this delivery, if any.</summary>
+    public string? LeaseId { get; init; }
+
     /// <summary>The delivered attempt, when the target advertises <c>settleAttemptV1</c>. Injected by the runner's local tools; remote callers use the attempt they received.</summary>
     public int? Attempt { get; init; }
 
@@ -560,7 +568,7 @@ public sealed record SettleOutput
     public string? ReplyMessageId { get; init; }
 }
 
-/// <summary>Input of <c>status</c>. Give thread ids, a project, or neither for the caller's recent threads.</summary>
+/// <summary>Input of <c>status</c>. Give thread ids, a project, or neither for recent workspace activity.</summary>
 public sealed record StatusInput
 {
     /// <summary>Threads to look up.</summary>
@@ -569,13 +577,16 @@ public sealed record StatusInput
     /// <summary>A project to look up (with its threads).</summary>
     public string? ProjectId { get; init; }
 
+    /// <summary>Limit recent activity to a factory the caller can read.</summary>
+    public string? FactoryId { get; init; }
+
     /// <summary>
     /// One short line per thread (<see cref="StatusResult.Tasks"/>) instead of full threads, omitting replies. Default: compact for a
-    /// project or your recent threads, full for threads named in <see cref="ThreadIds"/>.
+    /// project or recent workspace activity, full for threads named in <see cref="ThreadIds"/>.
     /// </summary>
     public bool? Compact { get; init; }
 
-    /// <summary>Most threads to return, newest first (1–200; default 50).</summary>
+    /// <summary>Most results in each list, newest first (1–200; defaults to 20 for recent activity and 50 for a project).</summary>
     public int? Limit { get; init; }
 }
 
@@ -597,8 +608,49 @@ public sealed record StatusResult
     /// <summary>The threads, one short line each, when the result is compact (<see cref="StatusInput.Compact"/>).</summary>
     public IReadOnlyList<ThreadBrief> Tasks { get; set; } = [];
 
-    /// <summary>True when there are more threads than the limit returned.</summary>
+    /// <summary>Recent workflow jobs visible to the caller, when requesting workspace or factory activity.</summary>
+    public IReadOnlyList<StatusJob>? Jobs { get; init; }
+
+    /// <summary>Queue diagnostics for returned threads still waiting for an agent.</summary>
+    public IReadOnlyDictionary<string, StatusQueueWait>? Waiting { get; init; }
+
+    /// <summary>True when there are more results than the limit returned.</summary>
     public bool More { get; init; }
+}
+
+/// <summary>A workflow job in recent workspace or factory activity.</summary>
+public sealed record StatusJob
+{
+    /// <summary>The job id.</summary>
+    public required string JobId { get; init; }
+
+    /// <summary>The job's title.</summary>
+    public required string Title { get; init; }
+
+    /// <summary>The job's state.</summary>
+    public required string State { get; init; }
+
+    /// <summary>The factory containing the job.</summary>
+    public required string FactoryId { get; init; }
+
+    /// <summary>Who started the job.</summary>
+    public SenderIdentity? Sender { get; init; }
+
+    /// <summary>The job's work item key.</summary>
+    public required string WorkItem { get; init; }
+
+    /// <summary>The workflow steps currently active.</summary>
+    public IReadOnlyList<string> ActiveStepIds { get; set; } = [];
+}
+
+/// <summary>Why a thread has yet to be picked up.</summary>
+public sealed record StatusQueueWait
+{
+    /// <summary>The current routing or availability reason.</summary>
+    public required string Reason { get; init; }
+
+    /// <summary>The capabilities or model required when reporting a mismatch.</summary>
+    public IReadOnlyList<string> Missing { get; set; } = [];
 }
 
 /// <summary>One thread in a compact <c>status</c> result: what it is, where it stands and how it ended.</summary>
@@ -612,6 +664,12 @@ public sealed record ThreadBrief
 
     /// <summary>The thread.</summary>
     public required string ThreadId { get; init; }
+
+    /// <summary>Who sent the thread.</summary>
+    public SenderIdentity? Sender { get; init; }
+
+    /// <summary>The associated project or workflow job.</summary>
+    public string? ProjectId { get; init; }
 
     /// <summary>The first message's title.</summary>
     public string? Title { get; init; }

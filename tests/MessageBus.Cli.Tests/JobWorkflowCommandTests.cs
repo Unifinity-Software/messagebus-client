@@ -375,6 +375,29 @@ public sealed class JobWorkflowCommandTests
         machine.Server.Single(HttpMethod.Post, Root + "jobs/job_test/steps/code/retry");
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Accepted, 0)]
+    [InlineData(HttpStatusCode.Conflict, ScriptExitCodes.Conflict)]
+    public async Task Restart_posts_the_selected_step_and_preserves_conflict_details(HttpStatusCode status, int exitCode)
+    {
+        using var machine = Machine();
+        const string route = Root + "jobs/job_test/steps/build/restart";
+        machine.Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(FakeServer.ConfiguredServerInfo with
+            { Capabilities = ["workflows", "signedJobRestartV1"] }));
+        machine.Server.On(HttpMethod.Post, route, _ => status == HttpStatusCode.Accepted
+            ? new HttpResponseMessage(status)
+            : new HttpResponseMessage(status) { Content = new StringContent("""{"error":"The work item is already claimed."}""") });
+
+        var run = await machine.RunAsync("job", "restart", "job_test", "--step", "build", "--json");
+
+        Assert.Equal(exitCode, run.ExitCode);
+        machine.Server.Single(HttpMethod.Post, route);
+        if (status == HttpStatusCode.Accepted)
+            Assert.Equal("build", (string?)JsonNode.Parse(run.Output)?["stepId"]);
+        else
+            Assert.Contains("The work item is already claimed.", run.Error);
+    }
+
     [Fact]
     public async Task Retry_without_a_step_retries_the_current_failed_step()
     {

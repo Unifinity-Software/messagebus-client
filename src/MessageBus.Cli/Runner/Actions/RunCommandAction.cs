@@ -1,10 +1,11 @@
 using System.Text;
+using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Runner;
 
 namespace MessageBus.Cli.Runner.Actions;
 
-internal sealed class RunCommandAction(TimeProvider time) : IRunnerAction
+internal sealed class RunCommandAction(TimeProvider time, Func<IReadOnlyDictionary<string, string>?> readSecrets) : IRunnerAction
 {
     private const int MaxSummaryBytes = 4096;
 
@@ -25,17 +26,50 @@ internal sealed class RunCommandAction(TimeProvider time) : IRunnerAction
         if (folder is null)
             return Failed("The command folder must be a directory inside the checkout without symbolic links or junctions.");
 
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        if (parameters.Variables is { } variables)
+        {
+            foreach (var (name, value) in variables)
+            {
+                if (!RunEnvironmentScrubber.IsCommandVariableName(name) || value is null || value.Contains('\0')
+                    || !environment.TryAdd(name, value))
+                    return Failed("The published workflow contains an invalid, reserved, or duplicate command variable.");
+            }
+        }
+        var redact = new HashSet<string>(StringComparer.Ordinal);
+        if (parameters.Secrets is { Count: > 0 } bindings)
+        {
+            var secrets = readSecrets();
+            foreach (var binding in bindings)
+            {
+                var name = binding?.Name;
+                var target = binding?.As ?? name;
+                if (name is null || target is null || !RunEnvironmentScrubber.IsCommandVariableName(name)
+                    || !RunEnvironmentScrubber.IsCommandVariableName(target) || environment.ContainsKey(target))
+                    return Failed("The published workflow contains an invalid, reserved, or duplicate runner secret binding.");
+                if (secrets is null || !secrets.TryGetValue(name, out var value))
+                    return Failed($"This runner has no secret {name}. Add it with mbus runner secret set {name}.");
+                environment.Add(target, value);
+                if (value.Length >= 4) redact.Add(value);
+            }
+        }
+
         var run = context.RunProcessAsync ?? throw new InvalidOperationException("The action has no sandboxed process runner.");
         var exhibitsFolder = context.Delivery.StepContext is null ? null
             : Directory.CreateDirectory(Path.Combine(context.WorkDirectory, ".mbus", "exhibits")).FullName;
-        var environment = new Dictionary<string, string?>();
         if (exhibitsFolder is not null) environment["MBUS_EXHIBITS_DIR"] = exhibitsFolder;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(minutes), time);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         SettleResult settled;
         try
         {
-            var result = await run(AgentProcess.Shell(parameters.Command, folder, environment), stop.Token).ConfigureAwait(false);
+            var replacements = redact.OrderByDescending(value => value.Length).ToArray();
+            var launch = LaunchCommand(parameters.Command, folder, environment) with
+            {
+                OutputFilter = replacements.Length == 0 ? null : line => Redact(line, replacements),
+                ContainsRunnerSecrets = parameters.Secrets is { Count: > 0 },
+            };
+            var result = await run(launch, stop.Token).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             settled = timeout.IsCancellationRequested ? TimedOut(minutes) : new SettleResult
             {
@@ -63,6 +97,38 @@ internal sealed class RunCommandAction(TimeProvider time) : IRunnerAction
             };
         }
         return settled;
+    }
+
+    private static string Redact(string line, string[] secrets)
+    {
+        foreach (var secret in secrets) line = line.Replace(secret, "***", StringComparison.Ordinal);
+        return line;
+    }
+
+    private static ProcessLaunch LaunchCommand(string command, string folder, Dictionary<string, string?> environment)
+    {
+        if (OperatingSystem.IsWindows() || environment.Count == 0)
+            return AgentProcess.Shell(command, folder, environment);
+
+        // Unix sandbox launchers inherit this process's environment. Pass the workflow values under
+        // inert names until the shell is inside the sandbox, then export them without evaluating the values.
+        var staged = new Dictionary<string, string?>();
+        var script = new StringBuilder();
+        foreach (var (name, value) in environment)
+        {
+            var stagingName = FormattableString.Invariant($"MBUS_RUN_COMMAND_VALUE_{staged.Count}");
+            staged.Add(stagingName, value);
+            script.Append("export ").Append(name).Append("=\"$").Append(stagingName).AppendLine("\"");
+            script.Append("unset ").AppendLine(stagingName);
+        }
+        script.Append("exec /bin/sh -c \"$1\"");
+        return new ProcessLaunch
+        {
+            FileName = "/bin/sh",
+            Arguments = ["-c", script.ToString(), "mbus-run-command", command],
+            WorkingDirectory = folder,
+            Environment = staged,
+        };
     }
 
     private static SettleResult Failed(string summary) => new()

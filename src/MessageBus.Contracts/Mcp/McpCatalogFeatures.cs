@@ -20,4 +20,6 @@ public enum McpCatalogFeatures
     [JsonStringEnumMemberName("rules")] Rules = 16,
     /// <summary>Software factories: <c>list_factories</c>.</summary>
     [JsonStringEnumMemberName("factories")] Factories = 32,
+    /// <summary>Signed control of a workflow job's restart action.</summary>
+    [JsonStringEnumMemberName("signed-job-restart")] SignedJobRestart = 64,
 }

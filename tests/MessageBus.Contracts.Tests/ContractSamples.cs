@@ -55,7 +55,13 @@ internal static class ContractSamples
         JobId = "job_demo", StepId = "review", StepName = "Review", Round = 2,
         AllowedOutcomes = ["approved", "changes-needed"], Inputs = [ReviewInput], KeepExhibitsLocked = true,
     };
-    private static readonly RunCommandParameters CommandAction = new() { Command = "dotnet build", Folder = "src", TimeLimitMinutes = 10 };
+    private static readonly RunnerSecretBinding CommandSecret = new() { Name = "APP_TEST_KEY", As = "TEST_KEY" };
+    private static readonly RunCommandParameters CommandAction = new()
+    {
+        Command = "dotnet build", Folder = "src", TimeLimitMinutes = 10,
+        Variables = new Dictionary<string, string> { ["APP_TEST_MODE"] = "integration" },
+        Secrets = [CommandSecret],
+    };
     private static readonly OpenPullRequestParameters PullRequestAction = new()
     {
         BranchFrom = "code", Base = "main", AutoMerge = true, DocsImpact = "none (internal refactor)", HowTested = "Unit tests passed.",
@@ -195,6 +201,7 @@ internal static class ContractSamples
         MachineId = Mch, HostName = "mac-mini", Os = MachineOs.MacOs, OsVersion = "15.1", Architecture = CpuArchitecture.Arm64, Target = DeploymentTarget.Pc,
         Deployment = Deployment, Location = "Mac mini", CliVersion = "0.1.0", Slots = 2, SlotCeiling = 4, SlotMachineMax = 10, CpuCount = 10, MemoryBytes = 16L << 30,
         RoleKeysReadable = new Dictionary<string, bool> { ["developer"] = true },
+        SecretNames = ["APP_TEST_KEY"],
         Capabilities = ["os:macos", "tool:dotnet"], Agents = [Detected], Isolation = Isolation, LastUpdate = UpdateReportSample, Updates = UpdateAbilitySample, ScannedAt = T,
     };
     public static readonly AcceptsWorkFrom Accepts = new() { Mode = AcceptsWorkFromMode.OwnProjectsAndGroups, GroupIds = ["grp-1"] };
@@ -384,8 +391,17 @@ internal static class ContractSamples
     };
     public static readonly ReceivedMessage Received = new() { Envelope = Envelope, Body = PlainBody, Delivery = Delivery, Links = [Link], Decrypted = true };
 
+    private static readonly StatusJob RecentJob = new()
+    {
+        JobId = Prj, Title = "Fix task", State = "running", FactoryId = "fac_default",
+        Sender = Sender, WorkItem = "gh:owner/repo#42", ActiveStepIds = ["code"],
+    };
+
+    private static readonly StatusQueueWait QueueWait = new() { Reason = "requirements", Missing = ["Model: test-model"] };
+
     public static readonly ThreadBrief Brief = new()
     {
+        Sender = Sender, ProjectId = Prj,
         Verification = Verification, CurrentFrictionKinds = ["build-or-test"],
         ThreadId = Thr, Title = "Add due dates", Type = "task.implement", To = "role:developer", Status = ThreadStatus.Settled,
         ParentThreadId = "thr_01jcz7m2v1g3x4y5z6a7b8c9db", AgentId = Agt, MachineId = Mch, Attempts = 1, UpdatedAt = T,
@@ -521,6 +537,7 @@ internal static class ContractSamples
         ReviewInput,
         ReviewContext,
         CommandAction,
+        CommandSecret,
         PullRequestAction,
         WalkthroughAction,
         RollBackAction,
@@ -528,7 +545,7 @@ internal static class ContractSamples
         new TaskDelivery
         {
             Verification = VerificationDefinition, StepContext = ReviewContext, RunnerAction = Action,
-            DeliveryId = Dlv, Attempt = 1, LeaseExpiresAt = T.AddMinutes(30), AgentId = Agt, Envelope = Envelope, Role = "developer",
+            DeliveryId = Dlv, Attempt = 1, LeaseId = "lease_example", LeaseExpiresAt = T.AddMinutes(30), AgentId = Agt, Envelope = Envelope, Role = "developer",
             Instructions = Instructions, RunEnvironment = RunEnv, HeartbeatSeconds = 60, Links = [Link], ProjectKey = "ado:contoso/web#123", ProjectOwner = Subject, InboxOwner = Subject,
             RequireRunApproval = true, Model = "claude-haiku-4-5", EconomyModel = true, CostCap = CostCap,
         },
@@ -560,9 +577,9 @@ internal static class ContractSamples
         SuspensionSample,
         ResourceSample, ResourceCpu, ResourceMemory, ResourceTree, Resources,
         LeaseSample,
-        new RunnerProgress { DeliveryId = Dlv, Progress = Progress },
+        new RunnerProgress { DeliveryId = Dlv, LeaseId = "lease_example", Progress = Progress },
         new RunnerSettle { Verification = Verification, VerificationAttempt = 2, VerificationDigest = VerificationDefinition.Digest,
-            DeliveryId = Dlv, Attempt = 2, Result = Result, Declined = DeclineReason.MachineNotReady, UnreadableRole = "developer" },
+            DeliveryId = Dlv, Attempt = 2, LeaseId = "lease_example", Result = Result, Declined = DeclineReason.MachineNotReady, UnreadableRole = "developer" },
         new RunnerRepoCredentialRequest { DeliveryId = Dlv, Repository = "https://github.com/acme/api.git", CanPush = true },
         new RunnerRepoCredential { UserName = "x-access-token", Secret = "ghs_x", ExpiresAt = T.AddHours(1) },
         new RunnerTelemetryCredentialRequest { DeliveryId = Dlv },
@@ -596,14 +613,21 @@ internal static class ContractSamples
         new InboxInput { Role = "developer", Max = 2, Peek = true, TimeoutSeconds = 30, InboxId = "inb_01jcz7m2v1g3x4y5z6a7b8c9dm" },
         Received,
         new InboxResult { Messages = [Received] },
-        new ProgressInput { ThreadId = Thr, DeliveryId = Dlv, Message = "Running tests", Percent = 60, Request = CodeRequest },
+        new ProgressInput { ThreadId = Thr, DeliveryId = Dlv, LeaseId = "lease_example", Message = "Running tests", Percent = 60, Request = CodeRequest },
         new ProgressResult { LeaseExpiresAt = T.AddMinutes(30), CancelRequested = true },
-        new SettleInput { ThreadId = Thr, DeliveryId = Dlv, Attempt = 2, Friction = [Friction], Result = Result, Reply = PlainBody, SealedReply = Sealed, ReplyOnly = true, FrictionOnly = true, Attach = [AttachSpec], Attachments = [Attachment] },
+        new SettleInput { ThreadId = Thr, DeliveryId = Dlv, Attempt = 2, LeaseId = "lease_example", Friction = [Friction], Result = Result, Reply = PlainBody, SealedReply = Sealed, ReplyOnly = true, FrictionOnly = true, Attach = [AttachSpec], Attachments = [Attachment] },
         new FetchAttachmentInput { ThreadId = Thr, AttachmentId = Att, DeliveryId = Dlv, Repository = "/src/app", Into = "refs/remotes/mbus/feature", Path = "/tmp/a.patch" },
         new FetchAttachmentResult { AttachmentId = Att, Format = AttachmentFormat.GitBundle, Commit = "0123abcd", Ref = "refs/remotes/mbus/feature", Path = "/tmp/a.patch" },
         new SettleOutput { Status = ThreadStatus.Replied, ReplyMessageId = Msg },
-        new StatusInput { ThreadIds = [Thr], ProjectId = Prj, Compact = true, Limit = 20 },
-        new StatusResult { Threads = [Thread], Replies = [Received], Partial = true, Project = Project, Tasks = [Brief], More = true },
+        new StatusInput { ThreadIds = [Thr], ProjectId = Prj, FactoryId = "fac_default", Compact = true, Limit = 20 },
+        new StatusResult
+        {
+            Threads = [Thread], Replies = [Received], Partial = true, Project = Project, Tasks = [Brief], More = true,
+            Jobs = [RecentJob],
+            Waiting = new Dictionary<string, StatusQueueWait> { [Thr] = QueueWait },
+        },
+        RecentJob,
+        QueueWait,
         Brief,
         new RetargetInput { ThreadId = Thr, To = RoleTo, Reason = "Wrong recipient", DryRun = true,
             ExpectedTaskMessageId = Msg, OperationId = "operation-example", SealedBody = new SealedBody { Body = Body, Encryption = Enc }, Attachments = [Attachment] },
@@ -622,11 +646,11 @@ internal static class ContractSamples
         new ListWorkflowsInput(),
         new ListWorkflowsResult { Workflows = [Workflow] },
         Workflow,
-        new StartJobInput { WorkItem = "gh:owner/repo#42", Workflow = "Feature", Instructions = "Fix the list view.", LimitUsd = 25m, RunsOn = "workspace" },
+        new StartJobInput { WorkItem = "gh:owner/repo#42", Workflow = "Feature", Instructions = "Fix the list view.", Repository = "owner/repo", LimitUsd = 25m, RunsOn = "workspace" },
         new StartJobRequest
         {
             WorkItem = "gh:owner/repo#42", WorkflowId = "wf_feature", Instructions = "Fix the list view.",
-            Name = "Update the task list", Description = "Show due dates for open tasks.",
+            Name = "Update the task list", Description = "Show due dates for open tasks.", Repository = "owner/repo",
             LimitUsd = 25m, RunsOn = "workspace", WorkItemTitle = "Fix the list view", WorkItemBody = "Show due dates.",
         },
         new StartJobResult
@@ -635,6 +659,8 @@ internal static class ContractSamples
             Workflow = MessageBusJson.Deserialize<JsonElement>("""{"id":"wf_feature","name":"Feature","version":3}"""),
         },
         new JobStatusInput { JobId = "job_example" },
+        new RestartJobInput { JobId = "job_example", StepId = "review" },
+        new RestartJobResult { JobId = "job_example", StepId = "review" },
         new RulesSearchInput { Query = "login test", Tags = ["tests"], Kind = "known-issue" },
         new RulesSearchResult { Rules = [RuleExample] },
         RuleExample.Scope!,

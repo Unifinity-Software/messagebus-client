@@ -132,6 +132,12 @@ public static class CapabilityNames
     /// <summary>An owner-enrolled runner passed the executable preflight for the isolated Node npm recipe, version 1.</summary>
     public const string NodeVerificationV1 = "verification:node-npm-ci-v1";
 
+    /// <summary>The runner supports per-command environment variables in Run command actions.</summary>
+    public const string RunCommandVariablesV1 = "action:run-command-variables-v1";
+
+    /// <summary>The runner supports binding secrets to an individual Run command action.</summary>
+    public const string RunCommandSecretsV1 = "action:run-command-secrets-v1";
+
     /// <summary>
     /// The kinds a machine's owner may add from the dashboard (the original issue). The others (<c>os:</c>, <c>agent:</c>, <c>tool:</c>) are
     /// only what <c>mbus</c> finds on the machine, so an added one can never pass for them.
@@ -228,6 +234,9 @@ public sealed record MachineInventory
 {
     /// <summary>Role keys checked by this scan: true when readable, false only for a verified refusal; absent while awaiting a grant.</summary>
     public IReadOnlyDictionary<string, bool>? RoleKeysReadable { get; init; }
+
+    /// <summary>Names of secrets available to Run command. Secret values are never reported.</summary>
+    public IReadOnlyList<string>? SecretNames { get; init; }
 
     /// <summary>The machine (<c>mch_…</c>).</summary>
     public required string MachineId { get; init; }

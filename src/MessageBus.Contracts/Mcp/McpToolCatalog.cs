@@ -93,9 +93,9 @@ public static class McpToolCatalog
             "`attach` sends code back with the reply, like send's. Optional `friction`: [{kind, note}] (one sentence each); kinds: code-mismatch, build-or-test, refused, missing-context, merge-or-rebase, other. Notes are encrypted; kinds are counted. " +
             "A workflow step that asks for values: result.outputs {name: value, or null for a private value written in your reply}. Rules you followed: result.rulesApplied [rule ids]. Never claim success you didn't verify."),
         new(McpToolNames.Status, typeof(StatusInput), typeof(StatusResult), "Look up threads or a project",
-            "Look up threads by id, a project (its threads and totals: tasks, tokens, estimated cost; its state, what needs a person, and when its coordinator last checked in), or neither for your recent threads; use after a conflict or to report to the user. " +
+            "Look up threads by id, a project (its threads and totals: tasks, tokens, estimated cost; its state, what needs a person, and when its coordinator last checked in), or neither for recent workspace threads and jobs on supported servers. Optionally give factoryId to scope recent activity. Waiting threads include routing diagnostics. " +
             "Projects and recent threads come compact: `tasks`, one line per thread (status, agent, machine, summary or latest progress, usage, lastError), newest first, " +
-            "at most `limit` (default 50; `more` if there are more). Named threadIds come in full as `threads` (compact: true for lines); a broadcast lists each agent's result in `copies`. " +
+            "at most `limit` (default 20 for recent activity, 50 for a project; `more` if there are more). Named threadIds come in full as `threads` (compact: true for lines); a broadcast lists each agent's result in `copies`. " +
             "Compact status omits replies and their bodies. Full status of named threads includes up to 200 replies posted so far (more: true if truncated), decrypted locally. " +
             "Named threads report partial: true when other broadcast copies remain pending.",
             ReadOnly: true),
@@ -165,9 +165,11 @@ public static class McpToolCatalog
         new(McpToolNames.ListWorkflows, typeof(ListWorkflowsInput), typeof(ListWorkflowsResult), "List workflows",
             "List the workspace's workflows, their published versions and settings.", ReadOnly: true) { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.StartJob, typeof(StartJobInput), typeof(StartJobResult), "Start a workflow job",
-            "Start a job for workItem (such as gh:owner/repo#42) using a workflow id or name. Optional instructions, limitUsd and runsOn (workspace or owner-runners). Returns the job id and dashboard link immediately.") { Features = McpCatalogFeatures.Workflows },
+            "Start a job for workItem (such as gh:owner/repo#42) using a workflow id or name. Optional repository (name or clone URL), instructions, limitUsd and runsOn (workspace or owner-runners). Returns the job id and dashboard link immediately.") { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.JobStatus, typeof(JobStatusInput), typeof(JobStatusResult), "Read job progress",
             "Read the job's state, spending, active steps, step runs and dashboard link by jobId.", ReadOnly: true) { Features = McpCatalogFeatures.Workflows },
+        new(McpToolNames.RestartJob, typeof(RestartJobInput), typeof(RestartJobResult), "Start a job again from a step",
+            "Start a workflow job again from stepId. This stops its running steps.") { Features = McpCatalogFeatures.SignedJobRestart },
         new(McpToolNames.FindJob, typeof(FindProjectInput), typeof(FindProjectResult), "Find existing work",
             "Read-only lookup by job key or explicitly claimed tracker item (including HTTPS URLs). Returns a visible job or null. Use status for its tasks.", ReadOnly: true) { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.EnsureJob, typeof(EnsureProjectInput), typeof(EnsureProjectResult), "Find or create a hands-on job",
@@ -197,7 +199,8 @@ public static class McpToolCatalog
         [McpToolNames.Inbox, McpToolNames.Progress, McpToolNames.Settle, McpToolNames.FetchAttachment, McpToolNames.RulesSearch, McpToolNames.RulesPropose];
 
     /// <summary>Features the local server lists a tool for only when the service supports them.</summary>
-    private const McpCatalogFeatures LocalGated = McpCatalogFeatures.Workflows | McpCatalogFeatures.Rules | McpCatalogFeatures.Factories;
+    private const McpCatalogFeatures LocalGated = McpCatalogFeatures.Workflows | McpCatalogFeatures.Rules
+        | McpCatalogFeatures.Factories | McpCatalogFeatures.SignedJobRestart;
 
     private static readonly Dictionary<string, McpToolSpec> ByName = Specs.ToDictionary(s => s.Name, StringComparer.Ordinal);
 
@@ -205,7 +208,7 @@ public static class McpToolCatalog
     public static McpToolSpec? Find(string name) => ByName.GetValueOrDefault(name);
 
     /// <summary>Fields the local server fills itself, hidden from the schema it shows agents.</summary>
-    private static readonly HashSet<string> LocalHidden = new(StringComparer.Ordinal) { "sealedBody", "sealedReply", "attachments", "replyOnly", "frictionOnly", "request" };
+    private static readonly HashSet<string> LocalHidden = new(StringComparer.Ordinal) { "sealedBody", "sealedReply", "attachments", "replyOnly", "frictionOnly", "request", "leaseId" };
 
     /// <summary>
     /// The tool list. <paramref name="local"/>: the local server's (all tools, sealed fields hidden); else the remote endpoint's.
@@ -235,7 +238,7 @@ public static class McpToolCatalog
                             ? s.Description.Replace(VerificationSendDescription, "", StringComparison.Ordinal)
                             : Describe(s, local, features),
             InputSchema = Schema(s.Input, local, features),
-            Annotations = new ToolAnnotations { Title = s.Title, ReadOnlyHint = s.ReadOnly, DestructiveHint = s.Name == McpToolNames.Cancel, OpenWorldHint = false },
+            Annotations = new ToolAnnotations { Title = s.Title, ReadOnlyHint = s.ReadOnly, DestructiveHint = s.Name is McpToolNames.Cancel or McpToolNames.RestartJob, OpenWorldHint = false },
         }),
     ];
 

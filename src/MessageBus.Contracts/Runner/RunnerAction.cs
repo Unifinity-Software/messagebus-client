@@ -46,6 +46,22 @@ public sealed record RunCommandParameters
 
     /// <summary>The command time limit in minutes. Defaults to 30.</summary>
     public int? TimeLimitMinutes { get; init; }
+
+    /// <summary>Non-secret environment variables for this command and its children.</summary>
+    public IReadOnlyDictionary<string, string>? Variables { get; init; }
+
+    /// <summary>Names of runner-held secrets to set for this command. Values never cross the wire.</summary>
+    public IReadOnlyList<RunnerSecretBinding>? Secrets { get; init; }
+}
+
+/// <summary>A runner secret and the environment variable that receives it for one command.</summary>
+public sealed record RunnerSecretBinding
+{
+    /// <summary>The runner secret's name.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>The environment variable's name, defaulting to <see cref="Name"/>.</summary>
+    public string? As { get; init; }
 }
 
 /// <summary>Parameters for opening a pull request.</summary>

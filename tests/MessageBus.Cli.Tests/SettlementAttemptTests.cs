@@ -24,10 +24,11 @@ public sealed class SettlementAttemptTests
         runner.Service.OnRequest = path => path == "/api/server"
             ? FakeServer.Json(new MessageBus.Contracts.Http.ServerCapabilitiesResponse { Product = "messagebus.ai", Capabilities = ["settleAttemptV1"] })
             : null;
-        var delivery = runner.Task("dlv_attempt") with { Attempt = 3, RequireRunApproval = true };
+        var delivery = runner.Task("dlv_attempt") with { Attempt = 3, LeaseId = "lease_current", RequireRunApproval = true };
         Assert.True((await runner.DeliverAsync(delivery)).Accepted);
         var settle = await runner.Service.SettledAsync(delivery.DeliveryId);
         Assert.Equal(3, settle.Attempt);
+        Assert.Equal(delivery.LeaseId, settle.LeaseId);
         Assert.Equal(DeclineReason.NotApproved, settle.Declined);
     }
 
@@ -35,25 +36,33 @@ public sealed class SettlementAttemptTests
     [InlineData(true, true, 3)]
     [InlineData(false, true, null)]
     [InlineData(true, false, null)]
-    public async Task Local_settle_uses_only_the_trusted_delivery_attempt_and_gates_it(bool supported, bool trusted, int? expected)
+    public async Task Local_reports_use_only_the_trusted_delivery_identity(bool supported, bool trusted, int? expected)
     {
         using var h = new ApprovalImpactTests.Harness();
         h.Support(supported);
         await using var runner = new RunnerHarness();
-        var delivery = runner.Task("dlv_test") with { Attempt = 3 };
+        var delivery = runner.Task("dlv_test") with { Attempt = 3, LeaseId = "lease_current" };
         var file = Path.Combine(h.Machine.Home, "delivery.json");
-        await File.WriteAllTextAsync(file, MessageBusJson.Serialize(delivery with { Attempt = 999 }), Ct);
+        await File.WriteAllTextAsync(file, MessageBusJson.Serialize(delivery with { Attempt = 999, LeaseId = "lease_from_file" }), Ct);
         await using var tools = new LocalTools(h.Options with
         {
             Delivery = trusted ? delivery : null, DeliveryFile = file,
             Scope = RunToolScope.For(delivery, h.Machine.Home),
         });
+        var progress = await ApprovalImpactTests.CallAsync(tools, McpToolNames.Progress,
+            """{"threadId":"thr_dlv_test","deliveryId":"dlv_test","leaseId":"lease_from_tool","message":"Working"}""");
+        Assert.False(progress.IsError == true, progress.StructuredContent.ToString());
         var result = await ApprovalImpactTests.CallAsync(tools, McpToolNames.Settle,
-            """{"threadId":"thr_dlv_test","deliveryId":"dlv_test","attempt":777,"result":{"status":"succeeded"}}""");
+            """{"threadId":"thr_dlv_test","deliveryId":"dlv_test","leaseId":"lease_from_tool","attempt":777,"result":{"status":"succeeded"}}""");
         Assert.False(result.IsError == true, result.StructuredContent.ToString());
-        var forwarded = Assert.Single(h.Calls);
-        Assert.Equal(expected, (int?)forwarded["attempt"]);
-        Assert.Equal(expected is not null, forwarded.ContainsKey("attempt"));
+        Assert.Collection(h.Calls,
+            sent => Assert.Equal(trusted ? delivery.LeaseId : null, (string?)sent["leaseId"]),
+            sent =>
+            {
+                Assert.Equal(trusted ? delivery.LeaseId : null, (string?)sent["leaseId"]);
+                Assert.Equal(expected, (int?)sent["attempt"]);
+                Assert.Equal(expected is not null, sent.ContainsKey("attempt"));
+            });
     }
 
     [Fact]

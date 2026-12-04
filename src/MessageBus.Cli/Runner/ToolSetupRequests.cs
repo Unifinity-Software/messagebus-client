@@ -4,6 +4,8 @@ using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Runner;
 using MessageBus.Contracts.Machines;
 
+using MessageBus.Cli.Configuration;
+
 namespace MessageBus.Cli.Runner;
 
 /// <summary>The runner's locally opted-in tool setup, shared by the dashboard and terminal.</summary>
@@ -80,7 +82,7 @@ internal sealed class ToolSetupRequests(
             FileStream exclusive;
             try
             {
-                Directory.CreateDirectory(settingsDirectory);
+                DurableProfileFile.CreatePrivateDirectory(settingsDirectory);
                 exclusive = new FileStream(Path.Combine(settingsDirectory, "tool-setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

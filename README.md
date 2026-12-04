@@ -27,6 +27,23 @@ sessions stay open. Existing sessions keep their version; new connections use th
 from an older client, run `mbus connect` once and reconnect the agent's mbus MCP server to adopt this setup.
 Sessions still using the older setup can block that first update; reconnect or close their MCP servers first.
 
+### Secrets for a workflow command
+
+`mbus runner secret set APP_TEST_PASSWORD` prompts without showing the value. For automation, add
+`--stdin` and supply one line. `mbus runner secret list` shows names and dates. Use
+`mbus runner secret remove APP_TEST_PASSWORD` to remove a value, or `mbus doctor` to check the available names.
+Values are protected by Windows DPAPI or the macOS login Keychain when available, or kept in an owner-only
+file. Configure them under the account and profile that run the worker.
+
+Names use letters, digits and underscores and start with a letter or underscore. The runner reserves its
+own variables, including `MBUS_*`, the platform and agent variables it normally passes through, and shell
+startup and dynamic loader variables. A protected container runner reads its secrets from deployment
+variables such as `MBUS_SECRET_APP_TEST_PASSWORD`.
+
+When a workflow binds a secret, the repository's command and its children can read it. Use an account
+dedicated to testing. The runner masks literal values of four or more characters in command output.
+`MBUS_RUNNER_PASS_ENV` still gives its selected values to every ordinary run.
+
 ### Unattended Mac runners
 
 The installed launch agent keeps a supervisor running while it restarts a failed runner after five seconds.

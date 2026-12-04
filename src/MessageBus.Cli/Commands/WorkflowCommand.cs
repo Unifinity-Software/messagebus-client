@@ -8,6 +8,7 @@ using MessageBus.Cli.Hosting;
 using MessageBus.Cli.Scripts;
 using MessageBus.Cli.Server;
 using MessageBus.Contracts.Mcp;
+using MessageBus.Contracts.Messaging;
 using MessageBus.Crypto;
 using MessageBus.Mcp;
 
@@ -272,9 +273,10 @@ internal sealed class WorkflowHttp(CommandContext context, HttpClient http, bool
     internal Task<JsonNode?> GetAsync(string path, CancellationToken ct) => SendAsync(HttpMethod.Get, path, null, ct);
 
     internal async Task<HttpResponseMessage> RequestAsync(HttpMethod method, string path, JsonNode? body, CancellationToken ct,
-        string notFoundMessage = Disabled, bool machineWrite = false, bool fileCheck = false)
+        string notFoundMessage = Disabled, bool machineWrite = false, bool fileCheck = false,
+        string capability = WorkflowCapabilities.Workflows, string unsupported = Disabled)
     {
-        if (!await TargetCapabilities.SupportsWorkflowsAsync(http, ct)) throw new CliException(Disabled);
+        if (!await TargetCapabilities.SupportsAsync(http, capability, ct)) throw new CliException(unsupported);
         using var request = new HttpRequestMessage(method, Route(path));
         if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
         var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);

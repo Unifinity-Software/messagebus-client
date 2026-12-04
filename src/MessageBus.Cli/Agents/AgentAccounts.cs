@@ -141,7 +141,7 @@ internal sealed partial class AgentAccountStore(string configDirectory, string h
 
     private void Save(List<AgentAccount> all)
     {
-        Directory.CreateDirectory(configDirectory);
+        Configuration.DurableProfileFile.CreatePrivateDirectory(configDirectory);
         var json = JsonSerializer.SerializeToUtf8Bytes(all, AccountJsonContext.Default.ListAgentAccount);
         if (write is not null) write(FilePath, json);
         else File.WriteAllBytes(FilePath, json);
