@@ -24,13 +24,14 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>mbus</ToolCommandName>
     <PackageId>MessageBus.Ai.Cli</PackageId>
+    <Title>MessageBus CLI (mbus)</Title>
     <RollForward>Major</RollForward>
     <Authors>Unifinity Software</Authors>
     <Company>Unifinity Software</Company>
     <Product>messagebus.ai</Product>
     <Description>The mbus command for messagebus.ai: connect coding agents on different machines, run tasks on this one, and give agents the messagebus.ai MCP tools.</Description>
     <PackageProjectUrl>https://messagebus.ai</PackageProjectUrl>
-    <PackageTags>messagebus.ai;mbus;mcp;coding-agents;cli</PackageTags>
+    <PackageTags>$(PackageTags);cli</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
