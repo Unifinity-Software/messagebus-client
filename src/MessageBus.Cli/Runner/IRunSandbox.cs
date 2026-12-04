@@ -87,7 +87,7 @@ public sealed class NoSandbox : IRunSandbox
     {
         Summary = "Off: runs inherit this machine's environment and git settings.",
         Credentials = "Whatever this machine's own git settings and credentials allow.",
-        Limitations = ["Push: a role that can't push is stopped only by the agent's own command rules.", Sandbox.RunIsolation.NetworkLimit],
+        Limitations = ["Push: a role that can't push, and a push to the default branch, are stopped only by the agent's own command rules.", Sandbox.RunIsolation.NetworkLimit],
         Level = "off",
         Network = "open",
     };
