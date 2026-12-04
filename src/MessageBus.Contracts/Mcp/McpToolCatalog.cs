@@ -208,7 +208,7 @@ public static class McpToolCatalog
     public static McpToolSpec? Find(string name) => ByName.GetValueOrDefault(name);
 
     /// <summary>Fields the local server fills itself, hidden from the schema it shows agents.</summary>
-    private static readonly HashSet<string> LocalHidden = new(StringComparer.Ordinal) { "sealedBody", "sealedReply", "attachments", "replyOnly", "frictionOnly", "request" };
+    private static readonly HashSet<string> LocalHidden = new(StringComparer.Ordinal) { "sealedBody", "sealedReply", "attachments", "replyOnly", "frictionOnly", "request", "leaseId" };
 
     /// <summary>
     /// The tool list. <paramref name="local"/>: the local server's (all tools, sealed fields hidden); else the remote endpoint's.

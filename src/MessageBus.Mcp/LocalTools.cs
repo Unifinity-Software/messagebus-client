@@ -1258,7 +1258,9 @@ internal sealed partial class LocalTools : IAsyncDisposable
 
     private async Task<ProgressResult> ProgressAsync(ProgressInput input, CancellationToken ct) =>
         await ForwardAsync<ProgressInput, ProgressResult>(McpToolNames.Progress,
-            IsRunnerTask(input.ThreadId, input.DeliveryId) ? input with { DeliveryId = RunnerDeliveryId(Delivery!) } : input, ct);
+            IsRunnerTask(input.ThreadId, input.DeliveryId)
+                ? input with { DeliveryId = RunnerDeliveryId(Delivery!), LeaseId = TrustedDelivery(input.ThreadId, input.DeliveryId)?.LeaseId }
+                : input with { LeaseId = null }, ct);
 
     private async Task<SettleOutput> SettleAsync(SettleInput input, IDictionary<string, JsonElement>? arguments, CancellationToken ct)
     {
@@ -1313,7 +1315,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
 
     private async Task<SettleOutput> SettleCoreAsync(SettleInput input, bool runnerTask, CancellationToken ct)
     {
-        input = ClearExhibitResultMarkers(input) with { Attempt = TrustedAttempt(input) };
+        input = ClearExhibitResultMarkers(input) with { Attempt = TrustedAttempt(input), LeaseId = null };
         if (IsRunnerTask(input.ThreadId, input.DeliveryId) && _o.ExhibitRefs?.Invoke() is { Count: > 0 } exhibits)
         {
             var refs = input.Result.Refs ?? [];
@@ -1461,15 +1463,18 @@ internal sealed partial class LocalTools : IAsyncDisposable
     private async Task<SettleOutput> ForwardSettleAsync(SettleInput input, CancellationToken ct)
     {
         // Only the runner-owned delivery is trusted. Never use an agent's arguments, delivery file or kept answer for identity.
-        var attempt = TrustedAttempt(input);
+        var delivery = TrustedDelivery(input.ThreadId, input.DeliveryId);
+        var attempt = delivery?.Attempt;
         if (attempt is not null && !await TargetCapabilities.SupportsAsync(_o.Http, "settleAttemptV1", ct)) attempt = null;
-        return await ForwardAsync<SettleInput, SettleOutput>(McpToolNames.Settle, input with { Attempt = attempt }, ct);
+        return await ForwardAsync<SettleInput, SettleOutput>(McpToolNames.Settle, input with { Attempt = attempt, LeaseId = delivery?.LeaseId }, ct);
     }
 
-    private int? TrustedAttempt(SettleInput input) =>
-        _o.Delivery is { } delivery && RunnerThreadId(delivery) == input.ThreadId
-        && (input.DeliveryId is null || RunnerDeliveryId(delivery) == input.DeliveryId)
-            ? delivery.Attempt : null;
+    private int? TrustedAttempt(SettleInput input) => TrustedDelivery(input.ThreadId, input.DeliveryId)?.Attempt;
+
+    private TaskDelivery? TrustedDelivery(string threadId, string? deliveryId) =>
+        _o.Delivery is { } delivery && RunnerThreadId(delivery) == threadId
+        && (deliveryId is null || RunnerDeliveryId(delivery) == deliveryId)
+            ? delivery : null;
 
     /// <summary>
     /// A runner task's answer (sealed, its code packaged): the runner settles after the agent exits, with this result, so the

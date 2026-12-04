@@ -410,6 +410,9 @@ public sealed record TaskDelivery
     /// <summary>Which attempt (1 for the first).</summary>
     public required int Attempt { get; init; }
 
+    /// <summary>An opaque id for this lease, when supplied by the service. Echo it unchanged in progress and settle.</summary>
+    public string? LeaseId { get; init; }
+
     /// <summary>The lease ends then unless heartbeats extend it.</summary>
     public required DateTimeOffset LeaseExpiresAt { get; init; }
 
@@ -725,6 +728,9 @@ public sealed record RunnerProgress
     /// <summary>The delivery.</summary>
     public required string DeliveryId { get; init; }
 
+    /// <summary>The lease id supplied with this delivery, if any.</summary>
+    public string? LeaseId { get; init; }
+
     /// <summary>The report.</summary>
     public required ProgressUpdate Progress { get; init; }
 }
@@ -732,6 +738,9 @@ public sealed record RunnerProgress
 /// <summary>How a delivery ended (<see cref="ServiceRoutes.Settle"/>).</summary>
 public sealed record RunnerSettle
 {
+    /// <summary>The lease id supplied with this delivery, if any.</summary>
+    public string? LeaseId { get; init; }
+
     /// <summary>The authenticated runner's verification outcome for this delivery attempt, when reported.</summary>
     public VerificationResult? Verification { get; init; }
 
