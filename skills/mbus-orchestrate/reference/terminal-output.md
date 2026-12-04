@@ -35,11 +35,12 @@ waiting for a reply, unless the user asked to approve the plan first.
 
 ## While it runs
 
-One line when something changes the picture, with the clock time and the count done:
+One line when something changes the picture, with the clock time, the count done, and how many
+tasks run on how many machines and how many are queued (from `status {projectId, compact: true}`):
 
 ```
-10:34 · API and front end done and merged (2 of 6). 1 running, 3 queued.
-10:51 · Code review found 1 blocking issue; sent the fix back to the same agent.
+10:34 · API and front end done, pull requests #41 and #42 open with auto-merge (2 of 10). 6 running on 3 machines, 2 queued.
+10:51 · CI failed on #42; sent the fix back to its author. 5 running on 3 machines, 1 queued.
 ```
 
 When you need the user, say so on its own line, starting with what they must do, then where and
@@ -55,7 +56,7 @@ When the user asks for status, print the checklist, one line per planned task:
 ```
 10:20 · 2 of 6 done
   [x] T1 Design review of the plan        design-reviewer     codex@mac-mini        done 3 min
-  [x] T2 API and API tests                backend-developer   codex@pc              done 14 min · merged
+  [x] T2 API and API tests                backend-developer   codex@pc              done 14 min · #41 merged
   [>] T3 Front end and front-end tests    frontend-developer  claude-code@mac-mini  running 9 min
   [!] T4 Build and test                   developer           claude-code@mac-mini  needs you: no .NET SDK on the Mac
   [ ] T5 Code review                      code-reviewer                              waiting for T4
@@ -70,7 +71,8 @@ States: `[ ]` not sent or queued, `[>]` running, `[x]` done, `[!]` failed or nee
 
 ```
 Add due dates to to-dos: all work is done. The result is on branch add-due-dates in <repo>;
-review it and merge it yourself (agents don't merge).
+review it and merge it yourself (agents don't merge). When tasks shipped their own pull requests,
+list each one with its state instead (`#41 merged`, `#42 queued`, `#43 waiting for review`).
 
   Task                             Role                Agent / machine          Time    Tokens   Est. cost
   1 Design review                  design-reviewer     claude-code@mac-mini     3 min   12.1k    $0.09

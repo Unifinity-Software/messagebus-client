@@ -10,7 +10,10 @@ The tool names below assume the `workflows` capability. With it off, use `find_p
 `ensure_project` and `complete_project` for `find_job`, `ensure_job` and `complete_job`.
 
 Setup assumed: the repository was made with `samples/todo-app/init-repo.ps1`, so it is at
-`$env:TEMP\messagebus-todo-app` (Windows) on `main` at tag `start`, clean.
+`$env:TEMP\messagebus-todo-app` (Windows) on `main` at tag `start`, clean. It has no GitHub remote,
+so no role can push to it: every brief says "return a git bundle", and the branches come together
+in `add-due-dates`. With a GitHub repository and roles that can push, T2, T3 and T6 would each say
+"push and open a pull request" and ship on their own, with CI as their check.
 
 ## 0. Read the work item and the repository
 
