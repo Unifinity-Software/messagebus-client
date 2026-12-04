@@ -121,6 +121,20 @@ internal static class DoctorCommand
         var said = new StringWriter();
         var updater = Update.RunnerUpdateSetup.TryCreate(host, settings, said);
         rows.Add(RunnerFacts.Updates(updater is not null, said.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), server.Releases));
+        if (!Security.RunContext.IsInsideRun(host.GetEnvironmentVariable))
+        {
+            try
+            {
+                var names = (DeploymentTargets.Details(host.GetEnvironmentVariable) is null
+                    ? context.Store.ReadRunnerSecrets(unattended: true).Keys
+                    : RunnerSecretValues.FromDeployment().Keys).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+                rows.Add(new("Runner secrets", names.Length == 0 ? "0" : $"{names.Length} ({string.Join(", ", names)})"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CliException)
+            {
+                rows.Add(new("Runner secrets", "Store unavailable"));
+            }
+        }
         return rows;
     }
 

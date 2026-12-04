@@ -97,6 +97,8 @@ internal sealed class AciUserspaceSandbox
 
     internal ProcessLaunch Wrap(ProcessLaunch launch, string run, string sockets, string work, bool canEditFiles)
     {
+        if (launch.ContainsRunnerSecrets)
+            throw new IOException("This run cannot pass runner secrets through a launch plan.");
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         if (Problem is { } problem) throw new IOException(problem);
         var state = _runs.GetOrAdd(run, _ => new Run());

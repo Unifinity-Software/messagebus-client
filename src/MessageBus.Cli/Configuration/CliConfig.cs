@@ -116,4 +116,5 @@ public sealed record RunnerEnrollmentBinding
 [JsonSerializable(typeof(SignIn.CliRefreshBody))]
 [JsonSerializable(typeof(SignIn.CliRefreshResponse))]
 [JsonSerializable(typeof(Dictionary<string, string>))] // the runner service's agent sign-ins (the original issue)
+[JsonSerializable(typeof(Dictionary<string, StoredRunnerSecret>))]
 internal sealed partial class CliJsonContext : JsonSerializerContext;

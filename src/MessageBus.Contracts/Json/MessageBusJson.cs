@@ -168,6 +168,7 @@ public static class MessageBusJson
 [JsonSerializable(typeof(ExhibitRef))]
 [JsonSerializable(typeof(RunnerAction))]
 [JsonSerializable(typeof(RunCommandParameters))]
+[JsonSerializable(typeof(RunnerSecretBinding))]
 [JsonSerializable(typeof(OpenPullRequestParameters))]
 [JsonSerializable(typeof(RecordWalkthroughParameters))]
 [JsonSerializable(typeof(RollBackParameters))]

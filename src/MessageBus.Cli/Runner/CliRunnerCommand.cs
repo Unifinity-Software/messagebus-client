@@ -86,6 +86,7 @@ namespace MessageBus.Cli.Runner
                 Description = "Write the runner's output to this file, starting a new one when it reaches 10 MB and keeping the last three (mbus runner install sets it).",
             };
             var command = new Command("runner", "Keep this machine available for work: start an agent for each task it receives.") { slots, workDir, logFile, keepAwake, codexSandbox, agentTools };
+            command.Subcommands.Add(RunnerSecretCommand.Create(host));
             command.SetAction(async (parse, ct) =>
             {
                 // the original issue: as a service, the runner keeps its own log (rotated by size) instead of an ever-growing redirect.
@@ -370,6 +371,19 @@ namespace MessageBus.Cli.Runner
         }
 
         public string? GetEnvironmentVariable(string name) => context.Host.GetEnvironmentVariable(name);
+
+        IReadOnlyDictionary<string, string>? IRunnerHostContext.ReadRunnerSecrets()
+        {
+            try
+            {
+                return context.Store.ReadRunnerSecrets(unattended: true)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CliException)
+            {
+                return null;
+            }
+        }
 
         ICentralCredentials? IRunnerHostContext.CentralCredentials => new CentralCredentials(context);
 
