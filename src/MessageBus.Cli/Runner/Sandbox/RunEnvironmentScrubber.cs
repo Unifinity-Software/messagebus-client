@@ -39,6 +39,23 @@ public static class RunEnvironmentScrubber
     ];
 
     private static readonly string[] Prefixes = ["LC_", "DOTNET_", "ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_", "OPENCODE_", "COPILOT_", "GEMINI_", "AGY_"];
+    private static readonly string[] CommandReservedPrefixes = ["MBUS_", "LD_", "DYLD_"];
+    private static readonly HashSet<string> ShellStartupVariables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS",
+    };
+
+    internal static bool IsCommandVariableName(string name)
+    {
+        if (name.Length == 0 || !(char.IsAsciiLetter(name[0]) || name[0] == '_')
+            || name.Any(character => !(char.IsAsciiLetterOrDigit(character) || character == '_')))
+            return false;
+
+        return !Names.Contains(name, StringComparer.OrdinalIgnoreCase)
+            && !Prefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            && !CommandReservedPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            && !ShellStartupVariables.Contains(name);
+    }
 
     /// <summary>Whether a run inherits <paramref name="name"/> from the runner.</summary>
     /// <param name="name">The variable.</param>

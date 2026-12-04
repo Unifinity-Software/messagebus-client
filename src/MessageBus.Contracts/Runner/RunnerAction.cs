@@ -46,6 +46,9 @@ public sealed record RunCommandParameters
 
     /// <summary>The command time limit in minutes. Defaults to 30.</summary>
     public int? TimeLimitMinutes { get; init; }
+
+    /// <summary>Non-secret environment variables for this command and its children.</summary>
+    public IReadOnlyDictionary<string, string>? Variables { get; init; }
 }
 
 /// <summary>Parameters for opening a pull request.</summary>

@@ -55,7 +55,11 @@ internal static class ContractSamples
         JobId = "job_demo", StepId = "review", StepName = "Review", Round = 2,
         AllowedOutcomes = ["approved", "changes-needed"], Inputs = [ReviewInput], KeepExhibitsLocked = true,
     };
-    private static readonly RunCommandParameters CommandAction = new() { Command = "dotnet build", Folder = "src", TimeLimitMinutes = 10 };
+    private static readonly RunCommandParameters CommandAction = new()
+    {
+        Command = "dotnet build", Folder = "src", TimeLimitMinutes = 10,
+        Variables = new Dictionary<string, string> { ["APP_TEST_MODE"] = "integration" },
+    };
     private static readonly OpenPullRequestParameters PullRequestAction = new()
     {
         BranchFrom = "code", Base = "main", AutoMerge = true, DocsImpact = "none (internal refactor)", HowTested = "Unit tests passed.",
