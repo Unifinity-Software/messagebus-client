@@ -716,6 +716,15 @@ existing settlement behavior. Old untagged submissions cannot prove identity acr
 delivery: consumers must qualify that history as identity-incomplete rather than inventing an
 attempt or claiming exactly-once observations. No wire lease history is added.
 
+`TaskDelivery.leaseId` is an optional opaque id for one lease. The service can issue a
+fresh id when the same delivery is offered again without advancing its attempt number.
+A runner echoes a supplied id in `RunnerProgress` and `RunnerSettle`. Its local tools
+copy the id from the matching in-memory delivery into forwarded `ProgressInput` and
+`SettleInput`, including reply-only settlement. Local tool arguments, delivery files
+and kept answers never supply or override the lease id. Offers without an id continue
+to produce reports without one. A lease-aware service refuses mismatched reports
+without applying their effects to the current lease.
+
 ## The runner connection
 
 `RunnerStatus.supportsManagedDrain` enables reversible idle-stop drains. When true, the service

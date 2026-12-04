@@ -483,6 +483,9 @@ public sealed record InboxResult
 /// <summary>Input of <c>progress</c>.</summary>
 public sealed record ProgressInput
 {
+    /// <summary>The lease id supplied with this delivery, if any.</summary>
+    public string? LeaseId { get; init; }
+
     /// <summary>The thread being worked on.</summary>
     public required string ThreadId { get; init; }
 
@@ -512,6 +515,9 @@ public sealed record ProgressResult
 /// <summary>Input of <c>settle</c>.</summary>
 public sealed record SettleInput
 {
+    /// <summary>The lease id supplied with this delivery, if any.</summary>
+    public string? LeaseId { get; init; }
+
     /// <summary>The delivered attempt, when the target advertises <c>settleAttemptV1</c>. Injected by the runner's local tools; remote callers use the attempt they received.</summary>
     public int? Attempt { get; init; }
 

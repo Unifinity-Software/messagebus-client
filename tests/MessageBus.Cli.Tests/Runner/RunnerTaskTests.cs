@@ -777,8 +777,10 @@ public sealed class RunnerTaskTests
                 return Task.FromResult(true);
             },
         });
-        Assert.True((await h.DeliverAsync(h.Task("dlv_cancel", directives: d => d["mode"] = "hang"))).Accepted);
-        await h.Service.AgentProgressAsync("dlv_cancel");
+        var task = h.Task("dlv_cancel", directives: d => d["mode"] = "hang") with { LeaseId = "lease_current" };
+        Assert.True((await h.DeliverAsync(task)).Accepted);
+        var progress = await h.Service.AgentProgressAsync("dlv_cancel");
+        Assert.Equal(task.LeaseId, progress.LeaseId);
         var pids = File.ReadAllText(Path.Combine(h.WorkTreeOf("dlv_cancel"), "pids.txt")).Split(' ').Select(int.Parse).ToArray();
 
         var clock = Stopwatch.StartNew();

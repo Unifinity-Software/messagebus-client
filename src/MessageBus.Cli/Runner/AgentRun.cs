@@ -1314,6 +1314,7 @@ internal sealed class AgentRun
         var progress = new RunnerProgress
         {
             DeliveryId = DeliveryId,
+            LeaseId = Delivery.LeaseId,
             Progress = new ProgressUpdate { Message = message, At = _s.Time.GetUtcNow(), Request = request },
         };
         lock (_parserGate)
@@ -1365,7 +1366,8 @@ internal sealed class AgentRun
         }
         var settle = new RunnerSettle
         {
-            DeliveryId = DeliveryId, Attempt = Delivery.Attempt, Result = result, Declined = _declined, UnreadableRole = _unreadableRole,
+            DeliveryId = DeliveryId, Attempt = Delivery.Attempt, LeaseId = Delivery.LeaseId,
+            Result = result, Declined = _declined, UnreadableRole = _unreadableRole,
             Verification = _verification,
             VerificationAttempt = Delivery.Verification is null ? null : Delivery.Attempt,
             VerificationDigest = Delivery.Verification?.Digest,
