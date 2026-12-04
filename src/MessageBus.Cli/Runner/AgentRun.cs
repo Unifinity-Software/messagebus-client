@@ -406,6 +406,7 @@ internal sealed class AgentRun
                         ServerUrl = _s.Host.ServerUrl,
                         PullRequestNotes = workspace.PreparedInputs?.PullRequestNotes ?? new Dictionary<string, string>(),
                         BranchReport = workspace.PreparedInputs?.BranchReport,
+                        RepositoryBranches = workspace.PreparedInputs?.RepositoryBranches ?? [],
                         Log = _s.Log,
                         Exhibits = Delivery.StepContext is null ? null : _s.Tools?.CreateExhibits(workspace, Delivery),
                         RunProcessAsync = async (launch, ct) =>
@@ -610,8 +611,16 @@ internal sealed class AgentRun
             }
 
             commits?.InspectAfterExit();
-            if (commits is not null && await commits.MustKeepAsync().ConfigureAwait(false))
+            var primaryNeedsReturn = commits is not null && await commits.MustKeepAsync().ConfigureAwait(false);
+            var secondaryNeedsReturn = commits is not null && await commits.HasOtherRepositoryCommitsAsync().ConfigureAwait(false);
+            var secondary = secondaryNeedsReturn && result.Status == SettleStatus.Succeeded && Delivery.StepContext is not null
+                ? await commits!.SecondaryBranchesAsync().ConfigureAwait(false) : null;
+            if (commits is not null && (primaryNeedsReturn || secondary is { Count: > 0 }))
             {
+                workspace!.ReturnPrimaryBranch = primaryNeedsReturn;
+                workspace.SecondaryReturnBranches = secondary ?? [];
+                if (!primaryNeedsReturn && Delivery.StepContext?.Inputs.LastOrDefault(input => input.What == "branch") is { } earlier)
+                    workspace.InheritedPrimaryBranch = workspace.PreparedInputs?.InputBranches.GetValueOrDefault(earlier.FromStep);
                 var returned = false;
                 if (result.Status == SettleStatus.Succeeded)
                 {
@@ -620,24 +629,29 @@ internal sealed class AgentRun
                     {
                         if (_s.ReturnCommits is not { } send)
                             returnError = "Commit return is unavailable.";
+                        else if (!primaryNeedsReturn)
+                            returned = await send(workspace, Delivery, "", null, _s.Stopping).ConfigureAwait(false);
                         else if (await commits.BranchAsync().ConfigureAwait(false) is not { } branch)
                             returnError = "The runner couldn't identify a local branch to return.";
                         else if (await commits.HasOtherNewAsync(branch).ConfigureAwait(false))
                             returnError = "The runner couldn't confirm that the current branch contains all new commits.";
                         else
-                            returned = await send(workspace!, Delivery, branch,
-                                commits.BaseCommit, _s.Stopping).ConfigureAwait(false);
+                            returned = await send(workspace, Delivery, branch, commits.BaseCommit, _s.Stopping).ConfigureAwait(false);
                         if (returned && workspace!.FullBundleFriction is { } note
                             && result.FrictionKinds.Count < 12 && !result.FrictionKinds.Contains(note.Kind))
                             result = result with { FrictionKinds = [.. result.FrictionKinds, note.Kind] };
-                        if (returned) await _s.Log.WriteLineAsync($"{DeliveryId}: returned the task branch's commits as a git bundle before cleanup.").ConfigureAwait(false);
+                        if (returned)
+                        {
+                            var what = workspace.ReturnedSecondaryBranches ? "the workflow branches" : "the task branch";
+                            await _s.Log.WriteLineAsync($"{DeliveryId}: returned {what} before cleanup.").ConfigureAwait(false);
+                        }
                     }
                     catch (Exception ex)
                     {
                         returnError = ex.Message;
                         await _s.Log.WriteLineAsync($"{DeliveryId}: couldn't return commits: {ex.Message}").ConfigureAwait(false);
                     }
-                    if (!returned && Delivery.StepContext is not null)
+                    if (!returned && primaryNeedsReturn && Delivery.StepContext is not null)
                         result = result with
                         {
                             Status = SettleStatus.Failed,
@@ -645,9 +659,9 @@ internal sealed class AgentRun
                             Error = "Couldn't return commits: " + (returnError ?? "The runner couldn't confirm delivery of the code bundle."),
                         };
                 }
-                if (!returned) keptBecause ??= "commits may not have been returned";
+                if (!returned && primaryNeedsReturn) keptBecause ??= "commits may not have been returned";
             }
-            if (commits is not null && await commits.HasOtherRepositoryCommitsAsync().ConfigureAwait(false))
+            if (secondaryNeedsReturn && workspace?.ReturnedSecondaryBranches != true)
                 keptBecause ??= "another checkout may have commits that were not returned";
             if (RunningAgentKind is { } kind)
                 Telemetry.RunnerTelemetry.Finish(span, Delivery, kind, result, _s.Time.GetElapsedTime(started));

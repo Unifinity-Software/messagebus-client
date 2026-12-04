@@ -1212,6 +1212,17 @@ This normalization changes no wire fields and requires no server feature negotia
 ## Workflow task contracts
 
 The service advertises `workflows` in the `GET /api/server` capabilities array.
+
+A service that can consume code from multiple workflow repositories advertises `workflowRepositoryBranchesV1`.
+A runner can then return one git-bundle attachment per changed HTTPS repository in a workflow reply.
+The sealed body carries `data.repositoryBranches` with a `repository` URL, `attachmentId`, `branch` and
+`commit` for each bundle. The URL comes from the delivery, and the runner verifies the attached branch
+and commit against the checkout. A runner that can open pull requests from these results advertises
+`action:open-pull-request-repositories-v1` in its inventory. A consumer matches the repository against the repositories authorized
+for its delivery, and matches the named commit against the bundle header before importing the branch.
+Against a service without the capability, the runner returns the primary repository as before and keeps
+secondary checkouts with unreturned commits for recovery.
+
 Clients check the configured service for this token before sending workflow fields.
 The service only dispatches workflow payloads when this feature is enabled.
 On each inventory scan, the runner refreshes its `action:<name>` capabilities

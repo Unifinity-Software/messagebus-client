@@ -138,6 +138,9 @@ public static class CapabilityNames
     /// <summary>The runner supports binding secrets to an individual Run command action.</summary>
     public const string RunCommandSecretsV1 = "action:run-command-secrets-v1";
 
+    /// <summary>The runner can open separate pull requests from a workflow's repository branch bundles.</summary>
+    public const string OpenPullRequestRepositoriesV1 = "action:open-pull-request-repositories-v1";
+
     /// <summary>
     /// The kinds a machine's owner may add from the dashboard (the original issue). The others (<c>os:</c>, <c>agent:</c>, <c>tool:</c>) are
     /// only what <c>mbus</c> finds on the machine, so an added one can never pass for them.

@@ -61,6 +61,29 @@ internal sealed class OpenPullRequestAction(
 
     public async Task<SettleResult> RunAsync(RunnerActionContext context, CancellationToken cancellationToken)
     {
+        if (context.RepositoryBranches.Count == 0)
+            return await RunOneAsync(context, null, cancellationToken).ConfigureAwait(false);
+
+        if (context.RepositoryBranches.Any(branch => !context.Delivery.Envelope.Refs.Contains(branch.Repository)
+            || SecondaryReturnBranch.RepositoryUri(RunWorkspace.RepositoryUrl(branch.Repository)) != branch.Address))
+            return Failed("The repository branch wasn't authorized for this step.");
+
+        var references = new List<Ref>();
+        foreach (var branch in context.RepositoryBranches)
+        {
+            var target = context with { WorkDirectory = branch.Checkout, InputsWorkTree = context.InputsWorkTree ?? context.WorkDirectory };
+            var result = await RunOneAsync(target, branch, cancellationToken).ConfigureAwait(false);
+            references.AddRange(result.Refs);
+            if (result.Status != SettleStatus.Succeeded) return result with { Refs = references };
+        }
+
+        return new SettleResult { Status = SettleStatus.Succeeded, Outcome = "opened", Refs = references,
+            Summary = references.Count == 1 ? "The pull request is ready." : $"{references.Count} pull requests are ready." };
+    }
+
+    private async Task<SettleResult> RunOneAsync(RunnerActionContext context, PreparedPullRequestBranch? prepared,
+        CancellationToken cancellationToken)
+    {
         var delivery = context.Delivery;
         if (delivery.RunnerAction?.OpenPullRequest is not { } parameters || string.IsNullOrWhiteSpace(parameters.Base))
             return Failed("Missing pull request parameters.");
@@ -70,7 +93,9 @@ internal sealed class OpenPullRequestAction(
         if (!inputSteps.Contains(parameters.BranchFrom, StringComparer.Ordinal) || !inputSteps.All(IsStepDirectory))
             return Failed("Missing or invalid branch input.");
 
-        var (repositoryRef, repository) = delivery.Envelope.Refs
+        if (prepared?.Repository.Path is { Length: > 0 } defaultBranch)
+            parameters = parameters with { Base = defaultBranch };
+        var (repositoryRef, repository) = prepared is not null ? (prepared.Repository, prepared.Address) : delivery.Envelope.Refs
             .Select(r => (Ref: r, Uri: Uri.TryCreate(RunWorkspace.RepositoryUrl(r), UriKind.Absolute, out var uri)
                 && uri.Scheme == Uri.UriSchemeHttps ? uri : null))
             .FirstOrDefault(pair => pair.Uri is not null);
@@ -97,7 +122,7 @@ internal sealed class OpenPullRequestAction(
         var operation = "Read workflow inputs";
         try
         {
-            var branch = context.InputBranches.GetValueOrDefault(parameters.BranchFrom)
+            var branch = prepared?.Branch ?? context.InputBranches.GetValueOrDefault(parameters.BranchFrom)
                 ?? await ReadInputAsync(context, parameters.BranchFrom, "branch.txt", cancellationToken).ConfigureAwait(false);
             branch = branch?.Trim();
             if (string.IsNullOrWhiteSpace(branch))
@@ -111,7 +136,7 @@ internal sealed class OpenPullRequestAction(
                 return Failed("Invalid source or destination branch.");
 
             var repositoryName = github ? parts[0] + "/" + parts[1] : string.Join("/", parts[0], parts[1], parts[3]);
-            var description = await DescriptionAsync(context, inputSteps, branch, repositoryName, github,
+            var description = await DescriptionAsync(context, parameters, inputSteps, branch, repositoryName, github,
                 github ? repository.Host : null, cancellationToken)
                 .ConfigureAwait(false);
             operation = "Request repository credential";
@@ -572,10 +597,9 @@ internal sealed class OpenPullRequestAction(
         return json.RootElement.Clone();
     }
 
-    private static async Task<string> DescriptionAsync(RunnerActionContext context, string[] steps, string branch,
-        string repositoryName, bool github, string? gitHubHost, CancellationToken ct)
+    private static async Task<string> DescriptionAsync(RunnerActionContext context, OpenPullRequestParameters parameters,
+        string[] steps, string branch, string repositoryName, bool github, string? gitHubHost, CancellationToken ct)
     {
-        var parameters = context.Delivery.RunnerAction!.OpenPullRequest!;
         var howTested = parameters.HowTested ?? context.BranchReport?.HowTested;
         var reportedDocsImpact = parameters.DocsImpact ?? context.BranchReport?.DocsImpact;
         if (SecretScanner.Scan(howTested).Count > 0 || SecretScanner.Scan(reportedDocsImpact).Count > 0)
@@ -736,7 +760,7 @@ internal sealed class OpenPullRequestAction(
         && step.IndexOfAny(['/', '\\', ':']) < 0 && step.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 
     private static Task<string?> ReadInputAsync(RunnerActionContext context, string step, string name, CancellationToken ct) =>
-        ReadLocalTextAsync(context.WorkDirectory, [".mbus", "inputs", step], name, ct, MessageLimits.MaxBodyBytes);
+        ReadLocalTextAsync(context.InputsWorkTree ?? context.WorkDirectory, [".mbus", "inputs", step], name, ct, MessageLimits.MaxBodyBytes);
 
     private static async Task<string?> ReadLocalTextAsync(string root, string[] directories, string name, CancellationToken ct,
         int maxCharacters = 65536)
