@@ -866,7 +866,7 @@ A zero metric represents a measured zero.
 | `runner` | `cpuPercent` (of effective CPU capacity), `residentBytes`, `processCount`, `reason` (short code for partial or unavailable data). Covers the runner tree with owned task trees excluded. |
 | `tasks` | Same fields as `runner`. Covers the union of the owned task trees, with each process counted once. |
 
-`limitSource` is `host`, `cgroup-v1`, `cgroup-v2`, or `job-object` when known. Telemetry
+`limitSource` is `host`, `cgroup-v1`, `cgroup-v2`, or `job-object` when known. Linux reports host-scoped counters for a resource whose container limit cannot be resolved. The sample stays partial and its reason identifies the failed cgroup check. Telemetry
 contains only aggregate process usage. It carries no per-run identifiers, PIDs, commands or paths.
 Reason codes carry no free-form diagnostics.
 

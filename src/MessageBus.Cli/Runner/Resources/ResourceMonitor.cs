@@ -11,6 +11,8 @@ internal sealed class ResourceMonitor : IDisposable
     private readonly CancellationToken _stopping;
     private readonly ITimer _timer;
     private RunnerResourceSample? _latest;
+    private readonly TextWriter? _log;
+    private string? _lastCgroupReason;
     private readonly object _gate = new();
     private Task _collection;
     private long _lastCollectionStarted;
@@ -19,11 +21,12 @@ internal sealed class ResourceMonitor : IDisposable
     private bool _disposed;
 
     public ResourceMonitor(ISystemResourceSampler? sampler, TimeProvider time,
-        Func<(int[] Roots, bool HasUnknownRoots)> snapshot, CancellationToken stopping)
+        Func<(int[] Roots, bool HasUnknownRoots)> snapshot, CancellationToken stopping, TextWriter? log = null)
     {
         _sampler = sampler;
         _time = time;
         _snapshot = snapshot;
+        _log = log;
         _stopping = stopping;
         _lastCollectionStarted = time.GetTimestamp();
         _collection = Task.Run(CollectAsync);
@@ -94,6 +97,10 @@ internal sealed class ResourceMonitor : IDisposable
 
         // Native reads may finish after shutdown.
         if (_stopping.IsCancellationRequested) return;
+        var cgroupReason = result.Reason?.StartsWith("cgroup-", StringComparison.Ordinal) == true ? result.Reason : null;
+        if (cgroupReason is not null && cgroupReason != _lastCgroupReason)
+            _log?.WriteLine($"Linux resource sample: {cgroupReason}. Check /proc/self/cgroup, cgroup mounts in /proc/self/mountinfo, and controller file readability as the runner user.");
+        _lastCgroupReason = cgroupReason;
         if (unknownRoots && result.Status is ResourceSampleStatus.Ok or ResourceSampleStatus.Partial)
         {
             // The launcher is visible, but the protected task tree may be outside the runner's view.

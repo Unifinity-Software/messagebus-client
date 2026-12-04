@@ -391,6 +391,15 @@ send { "to": "agent:agt_…", "type": "task.fix", "parentThreadId": "thr_<origin
        "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<work item branch>" } ] }
 ```
 
+After each code fix, send the revised commit for independent review before integration.
+
+```json
+send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
+       "excludeAuthors": true, "title": "Review revised commit <sha>",
+       "body": "Review <sha>, including the fix. Report the reviewed SHA and remaining findings.",
+       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<revised branch>" } ] }
+```
+
 ## Finishing
 
 ```json

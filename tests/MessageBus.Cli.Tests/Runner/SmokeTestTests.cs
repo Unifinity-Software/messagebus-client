@@ -53,6 +53,17 @@ public sealed class SmokeTestTests : IDisposable
         Assert.Contains("completed an authenticated model request", success.Steps.First().Detail);
     }
 
+    [Fact]
+    public async Task Copilot_smoke_names_the_unavailable_default_and_how_to_change_it()
+    {
+        var copilot = new SmokeAgent(AgentKind.Copilot, new CopilotAdapter(copilotHome: _root), RunnerHarness.FakeAgentPath);
+        var result = await Smoke("fake-agent: mode=copilot-model-unavailable").RunAsync(copilot, TestContext.Current.CancellationToken);
+        Assert.False(result.Passed);
+        var detail = Assert.Single(result.Steps).Detail;
+        Assert.Contains("example-unavailable", detail);
+        Assert.Contains("/model", detail);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

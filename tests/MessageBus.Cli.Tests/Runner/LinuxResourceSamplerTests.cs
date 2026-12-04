@@ -222,17 +222,37 @@ public sealed class LinuxResourceSamplerTests
     [Theory]
     [InlineData("0::/unmounted/job\n", "31 25 0:28 /other /cg rw - cgroup2 cgroup rw\n")]
     [InlineData("0::/pool/team/job\n", "malformed mountinfo\n")]
-    public async Task Unresolved_cgroup_does_not_claim_host_capacity(string membership, string mount)
+    public async Task Unresolved_cgroup_reports_host_scoped_observations(string membership, string mount)
     {
         var fixture = new ProcFixture();
         fixture.Files["/proc/self/cgroup"] = membership;
         fixture.Files["/proc/self/mountinfo"] = mount;
+        await fixture.Sample();
+        fixture.Clock.Advance(TimeSpan.FromSeconds(1));
+        fixture.HostCpu("150 20 30 550 10 5 5 0 80 10");
         var sample = await fixture.Sample();
         Assert.Equal(ResourceSampleStatus.Partial, sample.Status);
         Assert.Equal(8, sample.Cpu!.HostLogicalCpus);
-        Assert.Null(sample.Cpu.EffectiveCpus);
-        Assert.Null(sample.Memory!.TotalBytes);
-        Assert.Null(sample.Memory.AvailableBytes);
+        Assert.Equal("cgroup-mount-unresolved", sample.Reason);
+        Assert.Equal(ResourceLimitSource.Host, sample.Cpu.LimitSource);
+        Assert.Equal(50, sample.Cpu.UtilizationPercent);
+        Assert.Equal(ResourceLimitSource.Host, sample.Memory!.LimitSource);
+        Assert.Equal(8388608L * 1024, sample.Memory.AvailableBytes);
+    }
+
+    [Theory]
+    [InlineData("/proc/self/cgroup", "cgroup-membership-unreadable")]
+    [InlineData("/proc/self/mountinfo", "cgroup-mountinfo-unreadable")]
+    public async Task Unreadable_cgroup_metadata_reports_the_failed_check(string path, string reason)
+    {
+        var fixture = new ProcFixture();
+        fixture.V2();
+        fixture.Denied.Add(path);
+        var sample = await fixture.Sample();
+        Assert.Equal(ResourceSampleStatus.Partial, sample.Status);
+        Assert.Equal(reason, sample.Reason);
+        Assert.Equal(ResourceLimitSource.Host, sample.Cpu!.LimitSource);
+        Assert.Equal(ResourceLimitSource.Host, sample.Memory!.LimitSource);
     }
 
     [Fact]
@@ -256,12 +276,13 @@ public sealed class LinuxResourceSamplerTests
         fixture.V2();
         fixture.Files["/sys/fs/cgroup/team/job/cpu.max"] = "not-a-quota\n";
         var malformed = await fixture.Sample();
-        Assert.Null(malformed.Cpu!.EffectiveCpus);
+        Assert.Equal(ResourceLimitSource.Host, malformed.Cpu!.LimitSource);
         Assert.Equal(ResourceSampleStatus.Partial, malformed.Status);
         fixture.Files["/sys/fs/cgroup/team/job/cpu.max"] = "150000 100000\n";
         fixture.Denied.Add("/sys/fs/cgroup/team/job/memory.max");
         var denied = await fixture.Sample();
-        Assert.Null(denied.Memory!.TotalBytes);
+        Assert.Equal(ResourceLimitSource.Host, denied.Memory!.LimitSource);
+        Assert.Equal(1.5, denied.Cpu!.EffectiveCpus);
         fixture.Denied.Clear();
         fixture.Files["/sys/fs/cgroup/team/job/memory.max"] = "2147483648\n";
         fixture.Denied.Add("/sys/fs/cgroup/team/job/memory.current");

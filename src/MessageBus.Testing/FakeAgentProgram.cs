@@ -56,6 +56,9 @@ public static class FakeAgentProgram
         var codex = args.Length > 0 && args[0] == "exec";
         var streamJson = args.Contains("stream-json");
         var prompt = Console.In.ReadToEnd();
+        if (args.Contains("--no-ask-user") && args[1].StartsWith("Read the task in the file ", StringComparison.Ordinal)
+            && args[1].EndsWith(" and do it.", StringComparison.Ordinal))
+            prompt = File.ReadAllText(args[1]["Read the task in the file ".Length..^" and do it.".Length]);
         var directives = prompt.Split('\n')
             .Select(l => l.Trim())
             .Where(l => l.StartsWith("fake-agent:", StringComparison.Ordinal))
@@ -122,6 +125,11 @@ public static class FakeAgentProgram
         if (directives.TryGetValue("write", out var writePath) && Attempt(() => File.WriteAllText(writePath, "from the agent")) is { } writeError)
         {
             return Fail($"Couldn't write {writePath}: {writeError}");
+        }
+        if (mode == "copilot-model-unavailable")
+        {
+            Console.Error.WriteLine("Execution failed: Model \"example-unavailable\" is not available.");
+            return 1;
         }
         if (mode == "signed-out")
         {
