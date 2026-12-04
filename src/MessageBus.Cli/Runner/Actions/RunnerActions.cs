@@ -8,11 +8,13 @@ internal sealed record RunnerActionContext
     public required TaskDelivery Delivery { get; init; }
     public required string RunDirectory { get; init; }
     public required string WorkDirectory { get; init; }
-    public string InputsDirectory => Path.Combine(WorkDirectory, ".mbus", "inputs");
+    public string InputsDirectory => Path.Combine(InputsWorkTree ?? WorkDirectory, ".mbus", "inputs");
+    internal string? InputsWorkTree { get; init; }
     public IReadOnlyDictionary<string, string> InputBranches { get; init; } = new Dictionary<string, string>();
     public Uri? ServerUrl { get; init; }
     internal IReadOnlyDictionary<string, string> PullRequestNotes { get; init; } = new Dictionary<string, string>();
     internal PullRequestReport? BranchReport { get; init; }
+    internal IReadOnlyList<PreparedPullRequestBranch> RepositoryBranches { get; init; } = [];
     public required TextWriter Log { get; init; }
     internal Exhibits? Exhibits { get; init; }
 

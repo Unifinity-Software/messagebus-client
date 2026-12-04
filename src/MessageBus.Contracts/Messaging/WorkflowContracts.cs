@@ -17,6 +17,9 @@ public static class WorkflowCapabilities
 
     /// <summary>The server-info capability for runner result markers on exhibit uploads and settlement refs.</summary>
     public const string RunnerResultExhibits = "runnerResultExhibitsV1";
+
+    /// <summary>The service supports workflow branch replies containing bundles for multiple repositories.</summary>
+    public const string RepositoryBranches = "workflowRepositoryBranchesV1";
 }
 
 /// <summary>Service-provided context for a task dispatched by a workflow step.</summary>

@@ -1,5 +1,12 @@
 namespace MessageBus.Cli.Runner;
 
+internal sealed record SecondaryReturnBranch(string Checkout, string Repository, string Branch, string Commit)
+{
+    internal static Uri? RepositoryUri(string? address) =>
+        RunnerGit.RepositoryUri(address) is { Scheme: "https", UserInfo.Length: 0, Query.Length: 0, Fragment.Length: 0, IsDefaultPort: true } uri
+            ? uri : null;
+}
+
 /// <summary>
 /// Commits reachable before the agent starts. A successful settle alone is not proof that code was
 /// returned: the local settle record intentionally omits uploaded attachments. Keep new commits
@@ -24,7 +31,7 @@ internal sealed class RunCommits
     // agent's gitdir, alternates, or links into another repository on this machine.
     internal static bool IsLocalRepository(RunWorkspace workspace) => IsLocalRepository(workspace, workspace.WorkTree);
 
-    private static bool IsLocalRepository(RunWorkspace workspace, string checkout)
+    internal static bool IsLocalRepository(RunWorkspace workspace, string checkout)
     {
         var git = Path.Combine(checkout, ".git");
         if (!Directory.Exists(git) || new DirectoryInfo(workspace.Root).LinkTarget is not null
@@ -48,7 +55,7 @@ internal sealed class RunCommits
 
     internal static string[] GitArguments(RunWorkspace workspace, params string[] args) => GitArguments(workspace.WorkTree, args);
 
-    private static string[] GitArguments(string checkout, params string[] args) =>
+    internal static string[] GitArguments(string checkout, params string[] args) =>
         RunnerGit.Arguments(["--git-dir=" + Path.Combine(checkout, ".git"), "--work-tree=" + checkout,
             "-c", "protocol.allow=never", "-c", "core.sshCommand=", .. args]);
 
@@ -66,7 +73,7 @@ internal sealed class RunCommits
     // Read only this config, without includes. Fail closed on malformed or unsupported configs.
     internal static Task<bool> HasSafeConfigAsync(string git, RunWorkspace workspace) => HasSafeConfigAsync(git, workspace, workspace.WorkTree);
 
-    private static async Task<bool> HasSafeConfigAsync(string git, RunWorkspace workspace, string checkout)
+    internal static async Task<bool> HasSafeConfigAsync(string git, RunWorkspace workspace, string checkout)
     {
         var start = new System.Diagnostics.ProcessStartInfo(git)
         {
@@ -120,12 +127,39 @@ internal sealed class RunCommits
         return false;
     }
 
+    internal async Task<IReadOnlyList<SecondaryReturnBranch>?> SecondaryBranchesAsync()
+    {
+        var branches = new List<SecondaryReturnBranch>();
+        foreach (var checkout in _workspace.OtherRepositories.Where(other => other.Error is null))
+        {
+            var before = _otherBefore.GetValueOrDefault(checkout.Folder);
+            var after = await ReadCheckoutAsync(checkout.Folder).ConfigureAwait(false);
+            if (before is null || after is null) return null;
+            if (!after.Except(before).Any()) continue;
+            if (SecondaryReturnBranch.RepositoryUri(checkout.Remote) is not { } repo
+                || await RevisionOfAsync(checkout.Folder, "symbolic-ref", "--quiet", "--short", "HEAD").ConfigureAwait(false) is not { Length: > 0 } branch
+                || await RevisionOfAsync(checkout.Folder, "rev-parse", "--verify", "HEAD").ConfigureAwait(false) is not { Length: > 0 } commit
+                || await ReadCheckoutAsync(checkout.Folder, branch).ConfigureAwait(false) is not { } elsewhere
+                || elsewhere.Except(before).Any()) return null;
+            branches.Add(new(checkout.Folder, repo.AbsoluteUri, branch, commit));
+        }
+        return branches;
+    }
+
     public Task<string?> BranchAsync() => RevisionAsync("symbolic-ref", "--quiet", "--short", "HEAD");
 
-    private async Task<string?> RevisionAsync(params string[] args)
+    private Task<string?> RevisionAsync(params string[] args) =>
+        !HasRepository || !LocalRepository ? Task.FromResult<string?>(null) : RevisionOfAsync(_workspace.WorkTree, args);
+
+    private async Task<string?> RevisionOfAsync(string checkout, params string[] args)
     {
-        if (_git is null || !HasRepository || !LocalRepository || !await HasSafeConfigAsync(_git, _workspace).ConfigureAwait(false)) return null;
-        using var process = AgentProcess.Start(new ProcessLaunch { FileName = _git, WorkingDirectory = _workspace.WorkTree, Arguments = GitArguments(_workspace, args), Environment = GitEnvironment(_workspace) }, tailLines: 2);
+        if (_git is null || !IsLocalRepository(_workspace, checkout)
+            || !await HasSafeConfigAsync(_git, _workspace, checkout).ConfigureAwait(false)) return null;
+        using var process = AgentProcess.Start(new ProcessLaunch
+        {
+            FileName = _git, WorkingDirectory = checkout,
+            Arguments = GitArguments(checkout, args), Environment = GitEnvironment(_workspace),
+        }, tailLines: 2);
         return await process.WaitForExitAsync().ConfigureAwait(false) == 0 ? process.Tail().FirstOrDefault()?.Trim() : null;
     }
 

@@ -20,6 +20,7 @@ namespace MessageBus.Cli.Runner;
 internal static class RunCodeReturn
 {
     private static readonly HttpClient Links = MessageBus.Attachments.Client.AttachmentTransfers.CreateHttpClient();
+    private sealed record ReturnedBranch(string Repository, string AttachmentId, string Branch, string Commit);
 
     public static Func<RunWorkspace, TaskDelivery, string, string?, CancellationToken, Task<bool>>? Create(CommandContext context)
     {
@@ -38,9 +39,20 @@ internal static class RunCodeReturn
         TaskDelivery delivery, string branch, string? baseCommit, CancellationToken ct, Func<MessageTarget?, CancellationToken, Task<PublicKeyInfo>> recipient,
         Func<Func<IKeyRing, Task<bool>>, CancellationToken, Task<bool>>? withKeys = null)
     {
-        if (!(run.LocalRepositoryAfterExit ?? RunCommits.IsLocalRepository(run))) throw new InvalidOperationException("The run's repository links to files outside its own checkout; keeping it for recovery.");
+        var secondary = delivery.StepContext is not null && run.SecondaryReturnBranches.Count > 0
+            && await TargetCapabilities.SupportsAsync(http, WorkflowCapabilities.RepositoryBranches, ct).ConfigureAwait(false)
+            ? run.SecondaryReturnBranches : [];
+        if (!run.ReturnPrimaryBranch && secondary.Count == 0) return false;
+        if (!run.ReturnPrimaryBranch && run.InheritedPrimaryBranch is { } inherited) branch = inherited;
+        var returnPrimary = run.ReturnPrimaryBranch || secondary.Count > 0 && run.InheritedPrimaryBranch is not null;
+        if (returnPrimary && !(run.LocalRepositoryAfterExit ?? RunCommits.IsLocalRepository(run)))
+            throw new InvalidOperationException("The run's repository links to files outside its own checkout; keeping it for recovery.");
         using var gitSettings = Git.PrepareWith(start =>
         {
+            var checkout = Path.GetFullPath(start.WorkingDirectory);
+            var primary = Path.GetFullPath(run.WorkTree).Equals(checkout, StringComparison.Ordinal);
+            if (!primary && !secondary.Any(candidate => Path.GetFullPath(candidate.Checkout).Equals(checkout, StringComparison.Ordinal)))
+                throw new InvalidOperationException("The repository isn't one of the runner's working copies.");
             var args = start.ArgumentList.ToArray();
             start.ArgumentList.Clear();
             if (run.VerifiedReturnRevision is not null)
@@ -54,12 +66,14 @@ internal static class RunCodeReturn
             if (delivery.StepContext is not null || run.VerifiedReturnRevision is not null)
                 start.Environment["GIT_NO_REPLACE_OBJECTS"] = "1";
             MessageBus.Cli.Agents.CodexAuthentication.RemoveKeys(start.Environment);
-            if (!RunCommits.IsLocalRepository(run) || !RunCommits.HasSafeConfigAsync(start.FileName, run).GetAwaiter().GetResult())
+            if (!RunCommits.IsLocalRepository(run, checkout)
+                || !RunCommits.HasSafeConfigAsync(start.FileName, run, checkout).GetAwaiter().GetResult())
                 throw new InvalidOperationException("The run repository is unsafe; keeping it for recovery.");
-            foreach (var arg in RunCommits.GitArguments(run).Concat(args)) start.ArgumentList.Add(arg);
+            foreach (var arg in RunCommits.GitArguments(checkout, args)) start.ArgumentList.Add(arg);
         });
         var task = delivery.Envelope;
-        var head = await Git.CommitIdAsync(run.WorkTree, "refs/heads/" + branch, ct).ConfigureAwait(false);
+        var head = returnPrimary
+            ? await Git.CommitIdAsync(run.WorkTree, "refs/heads/" + branch, ct).ConfigureAwait(false) : null;
         var temp = Directory.CreateDirectory(Path.Combine(run.Root, "tmp")).FullName;
         var attachments = new AttachmentClient(http, links, workspace, temp);
         var exclusions = run.FullBundleFriction is null && delivery.StepContext is not null ? run.WorkflowReturnExclusions : null;
@@ -67,7 +81,7 @@ internal static class RunCodeReturn
         {
             if (head != expected) return false;
         }
-        else
+        else if (head is not null && secondary.Count == 0)
         {
             // The settle file excludes attachments. Read the service's accepted replies instead.
             using var response = await http.GetAsync($"api/w/{Uri.EscapeDataString(workspace)}/threads/{Uri.EscapeDataString(task.ThreadId)}/messages", ct).ConfigureAwait(false);
@@ -110,13 +124,44 @@ internal static class RunCodeReturn
         // Use the local settle path, including rotation, trust, and grants to current holders.
         // A person with no ReplyTo reads the workspace key, just as in LocalTools.SettleAsync.
         var key = await recipient(task.ReplyTo as RoleTarget, ct).ConfigureAwait(false);
-        var returnBase = run.FullBundleFriction is null && delivery.StepContext is null ? baseCommit : null;
-        var (attachmentRef, bundle) = await attachments.SendGitBundleAsync(run.WorkTree, target, key, branch, returnBase,
-            task.ThreadId, expectedHead: null, usePublishedBaseFallback: false, exclusions, ct).ConfigureAwait(false);
-        if (run.VerifiedReturnRevision is { } verified && bundle.HeadCommit != verified) return false;
+        var returned = new List<AttachmentRef>();
+        var references = new List<Ref>();
+        var repositoryBranches = new List<ReturnedBranch>();
+        if (head is not null)
+        {
+            var returnBase = run.FullBundleFriction is null && delivery.StepContext is null ? baseCommit : null;
+            var (attachment, bundle) = await attachments.SendGitBundleAsync(run.WorkTree, target, key, branch, returnBase,
+                task.ThreadId, expectedHead: secondary.Count > 0 ? head : null, usePublishedBaseFallback: false, exclusions, ct)
+                .ConfigureAwait(false);
+            if (run.VerifiedReturnRevision is { } verified && bundle.HeadCommit != verified) return false;
+            returned.Add(attachment);
+            references.Add(new Ref { Kind = "git.commit", Sha = head });
+            if (secondary.Count > 0)
+            {
+                var source = RunnerGit.RepositoryRef(task.Refs);
+                if (source is null || SecondaryReturnBranch.RepositoryUri(RunWorkspace.RepositoryUrl(source)) is not { } repo)
+                    return false;
+                repositoryBranches.Add(new(repo.AbsoluteUri, attachment.Id, bundle.Branch, bundle.HeadCommit));
+            }
+        }
+
+        foreach (var other in secondary)
+        {
+            var (attachment, bundle) = await attachments.SendGitBundleAsync(other.Checkout, target, key, other.Branch, null,
+                task.ThreadId, expectedHead: other.Commit, usePublishedBaseFallback: false, ct).ConfigureAwait(false);
+            returned.Add(attachment);
+            repositoryBranches.Add(new(other.Repository, attachment.Id, bundle.Branch, bundle.HeadCommit));
+        }
         var body = new MessageBody
         {
             Friction = run.FullBundleFriction is { } note ? [note] : [],
+            Data = repositoryBranches.Count == 0 ? null : JsonSerializer.SerializeToElement(new
+            {
+                repositoryBranches = repositoryBranches.Select(item => new
+                {
+                    repository = item.Repository, attachmentId = item.AttachmentId, branch = item.Branch, commit = item.Commit,
+                }).ToArray(),
+            }),
             Summary = run.VerifiedReturnRevision is null
                 ? "The runner returned the task's commits before cleaning up its worktree."
                 : "The runner returned the exact commit used for required verification.",
@@ -138,10 +183,10 @@ internal static class RunCodeReturn
             {
                 Status = SettleStatus.Succeeded, Summary = body.Summary,
                 FrictionKinds = [.. body.Friction.Select(note => note.Kind)],
-                Refs = [new Ref { Kind = "git.commit", Sha = head }],
+                Refs = references,
             },
             SealedReply = sealedBody.ToSealedBody(),
-            Attachments = [attachmentRef],
+            Attachments = returned,
         };
         var json = JsonSerializer.SerializeToElement(input, MessageBusJson.Options);
         var result = await client.CallToolAsync(new CallToolRequestParams
@@ -150,6 +195,7 @@ internal static class RunCodeReturn
             Arguments = json.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal),
         }, ct).ConfigureAwait(false);
         McpToolCatalog.ReadResult<SettleOutput>(result);
+        run.ReturnedSecondaryBranches = secondary.Count > 0;
         return true;
     }
 

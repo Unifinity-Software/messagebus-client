@@ -21,6 +21,73 @@ public sealed class StepInputsTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Repository_branch_result_checks_the_bundle_commit_and_imports_into_the_right_checkout(bool matching)
+    {
+        var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
+        Assert.SkipWhen(git is null, "git isn't installed.");
+        await WindowsRunCapabilities.RequireGitShellAsync();
+        using var inputs = new InputServer();
+        await using var runner = new RunnerHarness(bundles: inputs.Source);
+        using var workspace = RunWorkspace.Create(runner.WorkRoot, "dlv_code", 1);
+        const string main = "https://github.com/example/app.git", docs = "https://github.com/example/docs.git";
+        var appSource = await SeedAsync("app");
+        var docsSource = await SeedAsync("docs");
+        string[] commit = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m"];
+        var task = runner.Task("dlv_code", environment: new RunEnvironment { Checkout = CheckoutMode.Clone });
+        var delivery = task with
+        {
+            Envelope = task.Envelope with { Refs = [new Ref { Kind = "git.repository", Url = main },
+                new Ref { Kind = RefKinds.Repository, Repo = "example/docs", Url = docs }] },
+            StepContext = Context(new Input("code", "branch")),
+            RunnerAction = new RunnerAction
+            {
+                Kind = RunnerActionKinds.OpenPullRequest,
+                OpenPullRequest = new() { Base = "main", BranchFrom = "code" },
+            },
+        };
+        Assert.Null(await workspace.CheckOutAsync(delivery, _ => git, inputs.Source, Ct, launch =>
+            TestRepositoryRemote.Map(TestRepositoryRemote.Map(launch, main, appSource), docs, docsSource)));
+        var head = await Git.CommitIdAsync(workspace.WorkTree, "HEAD", Ct);
+        var other = Assert.Single(workspace.OtherRepositories);
+        await Git.RunAsync(docsSource, ["switch", "-c", "topic/docs"], Ct);
+        await Git.RunAsync(docsSource, [.. commit, "Update docs"], Ct);
+        var bundle = await GitBundles.CreateAsync(docsSource, Path.Combine(runner.Scratch, "docs.bundle"), baseCommit: "", ct: Ct);
+        var attachment = await inputs.AttachmentAsync("att_docs", "docs.bundle", await File.ReadAllBytesAsync(bundle.Path, Ct),
+            AttachmentFormat.GitBundle, bundle.Branch);
+        inputs.Reply(delivery, "code", "Docs changes", "", [attachment], data: JsonSerializer.SerializeToElement(new
+        {
+            repositoryBranches = new[] { new { repository = docs, attachmentId = attachment.Id, branch = bundle.Branch,
+                commit = matching ? bundle.HeadCommit : new string('0', bundle.HeadCommit.Length) } },
+        }));
+
+        if (!matching)
+        {
+            var error = await Assert.ThrowsAsync<UnreadableStepInputException>(() =>
+                StepInputs.PrepareAsync(delivery, workspace, inputs.Source, _ => git, launch => launch, Ct));
+            Assert.Contains("doesn't contain the reported branch and commit", error.InnerException!.Message);
+            return;
+        }
+
+        var prepared = await StepInputs.PrepareAsync(delivery, workspace, inputs.Source, _ => git, launch => launch, Ct);
+        var branch = Assert.Single(prepared.RepositoryBranches);
+        Assert.Equal((docs, other.Folder, bundle.Branch), (branch.Address.AbsoluteUri, branch.Checkout, branch.Branch));
+        Assert.Equal(bundle.HeadCommit, await Git.CommitIdAsync(other.Folder, "HEAD", Ct));
+        Assert.Equal(head, await Git.CommitIdAsync(workspace.WorkTree, "HEAD", Ct));
+
+        async Task<string> SeedAsync(string name)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(runner.Scratch, name)).FullName;
+            await Git.RunAsync(folder, ["init", "--quiet", "--initial-branch=main"], Ct);
+            await Git.RunAsync(folder, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "Initial " + name], Ct);
+            return folder;
+        }
+    }
+
+    [Theory]
     [InlineData("claude-code", true, false)]
     [InlineData("codex", true, false)]
     [InlineData("codex", false, false)]

@@ -144,9 +144,53 @@ public sealed class RunCodeReturnTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Secondary_only_return_names_its_repository_and_the_exact_uploaded_commit(bool inherited)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Assert.SkipWhen(CommandLocator.Find("git", Environment.GetEnvironmentVariable, []) is null, "git isn't installed.");
+        await using var h = new RunnerHarness();
+        using var run = RunWorkspace.Create(h.WorkRoot, "dlv_code", 1);
+        Directory.CreateDirectory(run.WorkTree);
+        var checkout = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(run.WorkTree)!, "docs")).FullName;
+        await Git.RunAsync(checkout, ["init", "--quiet", "--initial-branch=docs-update"], ct);
+        await Git.RunAsync(checkout, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "Docs change"], ct);
+        var commit = await Git.CommitIdAsync(checkout, "HEAD", ct);
+        const string repository = "https://git.example.test/team/docs.git";
+        var branch = new SecondaryReturnBranch(checkout, repository, "docs-update", commit);
+        const string primary = "https://git.example.test/team/source.git";
+        if (inherited)
+        {
+            await Git.RunAsync(run.WorkTree, ["init", "--quiet", "--initial-branch=code-update"], ct);
+            await Git.RunAsync(run.WorkTree, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "Inherited code"], ct);
+            run.InheritedPrimaryBranch = "code-update";
+        }
+        var task = h.Task("dlv_code");
+        task = task with
+        {
+            Envelope = task.Envelope with
+            {
+                Refs = [new Ref { Kind = "git.repo", Repo = "team/source", Url = primary },
+                    new Ref { Kind = RefKinds.Repository, Repo = "team/docs", Url = repository }],
+            },
+            StepContext = new StepContext
+            {
+                JobId = "job_example", StepId = "docs", StepName = "Docs", Round = 1, AllowedOutcomes = [], Inputs = [],
+            },
+        };
+        run.SecondaryReturnBranches = [branch];
+        run.ReturnPrimaryBranch = false;
+        await AssertReturnAsync(h, run, task, "", null, expectedSecondary: branch);
+        Assert.True(run.ReturnedSecondaryBranches);
+    }
+
     internal static async Task<string?> AssertReturnAsync(RunnerHarness h, RunWorkspace run,
         MessageBus.Contracts.Runner.TaskDelivery task, string branch, string? baseCommit,
-        bool roleReply = false, bool rotationNeeded = false, bool supportsAttempt = true, bool staleAttempt = false, string? agentBundle = null)
+        bool roleReply = false, bool rotationNeeded = false, bool supportsAttempt = true, bool staleAttempt = false, string? agentBundle = null, SecondaryReturnBranch? expectedSecondary = null)
     {
         using var pair = KeyPair.GenerateP256();
         var key = new PublicKeyInfo
@@ -163,9 +207,10 @@ public sealed class RunCodeReturnTests
         {
             Assert.Equal("Test", r.Header("Authorization"));
             Assert.Contains("no-cache", r.Header("Cache-Control"));
-            return Json(advertisedAttempt
-                ? """{"product":"messagebus.ai","capabilities":["settleAttemptV1"]}"""
-                : """{"product":"messagebus.ai"}""");
+            var capabilities = new List<string>();
+            if (advertisedAttempt) capabilities.Add("settleAttemptV1");
+            if (expectedSecondary is not null) capabilities.Add("workflowRepositoryBranchesV1");
+            return Json(JsonSerializer.Serialize(new { product = "messagebus.ai", capabilities }));
         });
         using var ring = new KeyRing().Add(key.KeyId, KeyPair.FromPkcs8(pair.ExportPkcs8()));
         Task<bool> WithKeysAsync(Func<IKeyRing, Task<bool>> open, CancellationToken _) => open(ring);
@@ -194,9 +239,11 @@ public sealed class RunCodeReturnTests
             }, bytes);
         }
         server.On(HttpMethod.Get, "/api/w/ws_test/keys", _ => FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([key]));
+        var uploadLinks = 0;
         server.On(HttpMethod.Post, "/api/w/ws_test/attachments/upload-link", _ => FakeServer.Json(new UploadLink
         {
-            AttachmentId = "att_return", Url = FakeServer.Url + "/upload", MaxBytes = long.MaxValue, ExpiresAt = h.Time.GetUtcNow().AddHours(1),
+            AttachmentId = ++uploadLinks == 1 ? "att_return" : "att_secondary", Url = FakeServer.Url + "/upload",
+            MaxBytes = long.MaxValue, ExpiresAt = h.Time.GetUtcNow().AddHours(1),
         }));
         server.On(HttpMethod.Get, "/api/caller", _ => Json("""{"subjectId":"person_test","permissions":[]}"""));
         server.On(HttpMethod.Get, "/api/w/ws_test/keys/rotation", _ => FakeServer.Json<IReadOnlyList<KeyRotationState>>([new() { Scope = key.Scope, Owner = key.Owner, Key = key, RotationNeeded = rotationNeeded }]));
@@ -276,22 +323,43 @@ public sealed class RunCodeReturnTests
         }
 
         Assert.True(await RunCodeReturn.ReturnAsync(http, server.Links, "ws_test", run, task, branch, baseCommit, TestContext.Current.CancellationToken, keys.RecipientAsync, WithKeysAsync));
-        Assert.Equal(2, server.Requests.Count(r => r.Uri.AbsolutePath == "/api/server"));
+        Assert.Equal(expectedSecondary is null ? 2 : 3, server.Requests.Count(r => r.Uri.AbsolutePath == "/api/server"));
         Assert.NotNull(uploaded);
         Assert.NotNull(sent);
         Assert.True(sent.ReplyOnly);
         Assert.Equal(task.DeliveryId, sent.DeliveryId);
-        Assert.Equal(branch, Assert.Single(sent.Attachments).Branch);
+        var attachment = expectedSecondary is null ? Assert.Single(sent.Attachments) : sent.Attachments.Last();
+        Assert.Equal(expectedSecondary?.Branch ?? branch, attachment.Branch);
         Assert.Equal(key.KeyId, sent.SealedReply?.Encryption.KeyId);
-        Assert.Equal(key.KeyId, Assert.Single(sent.Attachments).Encryption?.KeyId);
+        Assert.All(sent.Attachments, item => Assert.Equal(key.KeyId, item.Encryption?.KeyId));
         Assert.True(Directory.Exists(run.WorkTree));
-
-        var attachment = Assert.Single(sent.Attachments);
         using var cipher = new MemoryStream(uploaded);
         using var plaintext = new MemoryStream();
         await MessageCrypto.OpenAsync(cipher, plaintext, attachment.Encryption!, ring, TestContext.Current.CancellationToken);
         var bundle = Path.Combine(run.Root, "returned.bundle");
         File.WriteAllBytes(bundle, plaintext.ToArray());
+
+        if (expectedSecondary is { } side)
+        {
+            var data = BodyCrypto.Open(sent.SealedReply!, ring).Data!.Value;
+            var branches = data.GetProperty("repositoryBranches").EnumerateArray().ToArray();
+            Assert.Equal(run.InheritedPrimaryBranch is null ? 1 : 2, branches.Length);
+            Assert.Equal(branches.Length, sent.Attachments.Count);
+            var reported = branches[^1];
+            Assert.Equal(side.Repository, reported.GetProperty("repository").GetString());
+            Assert.Equal(attachment.Id, reported.GetProperty("attachmentId").GetString());
+            Assert.Equal(side.Branch, reported.GetProperty("branch").GetString());
+            Assert.Equal(side.Commit, reported.GetProperty("commit").GetString());
+            Assert.Equal(side.Commit, GitBundles.ReadHeader(bundle).Refs["refs/heads/" + side.Branch]);
+            if (run.InheritedPrimaryBranch is { } inherited)
+            {
+                Assert.Equal(inherited, branches[0].GetProperty("branch").GetString());
+                Assert.Equal(sent.Attachments[0].Id, branches[0].GetProperty("attachmentId").GetString());
+                Assert.Equal(await Git.CommitIdAsync(run.WorkTree, "HEAD"), branches[0].GetProperty("commit").GetString());
+            }
+            else Assert.Empty(sent.Result.Refs);
+            return bundle;
+        }
 
         if (run.FullBundleFriction is { } note)
         {

@@ -593,8 +593,10 @@ public sealed class RunnerEngine : IAsyncDisposable
         var workflows = await _service.SupportsWorkflowsAsync(cancellationToken).ConfigureAwait(false);
         var actionCapabilities = workflows
             ? _actions.AvailableKinds().Select(kind => CapabilityNames.Format(actionPrefix, kind))
-                .Append(CapabilityNames.RunCommandVariablesV1).Append(CapabilityNames.RunCommandSecretsV1)
+                .Append(CapabilityNames.RunCommandVariablesV1).Append(CapabilityNames.RunCommandSecretsV1).ToList()
             : [];
+        if (actionCapabilities.Contains(CapabilityNames.Format(actionPrefix, RunnerActionKinds.OpenPullRequest)))
+            actionCapabilities.Add(CapabilityNames.OpenPullRequestRepositoriesV1);
         inventory = inventory with
         {
             Capabilities = [.. inventory.Capabilities.Where(capability =>

@@ -78,6 +78,10 @@ public sealed partial class RunWorkspace : IDisposable
     internal bool SandboxCleanupIncomplete { get; set; }
 
     internal PreparedStepInputs? PreparedInputs { get; set; }
+    internal IReadOnlyList<SecondaryReturnBranch> SecondaryReturnBranches { get; set; } = [];
+    internal bool ReturnPrimaryBranch { get; set; } = true;
+    internal string? InheritedPrimaryBranch { get; set; }
+    internal bool ReturnedSecondaryBranches { get; set; }
 
     private const string WorkingCopyDescription = "this machine's working copy";
 
@@ -109,6 +113,16 @@ public sealed partial class RunWorkspace : IDisposable
             ?? await ApplyBundleAsync(git, file, repository, branch, reference, wrap, ct, stepInput: header).ConfigureAwait(false)
             ?? await GitAsync(git, ["-C", WorkTree, "checkout", "--quiet", "-B", branch, reference], wrap, ct).ConfigureAwait(false);
         return error is null || repositoryError is null ? error : repositoryError + " " + error;
+    }
+
+    internal async Task<string?> ImportSecondaryStepBranchAsync(string git, string checkout, string file, string branch,
+        Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken ct)
+    {
+        var head = "refs/heads/" + branch;
+        var target = "refs/remotes/mbus-input/" + Guid.NewGuid().ToString("N");
+        return await GitAsync(git, ["-C", checkout, "check-ref-format", head], wrap, ct).ConfigureAwait(false)
+            ?? await GitAsync(git, ["-C", checkout, "fetch", "--quiet", "--", file, head + ":" + target], wrap, ct).ConfigureAwait(false)
+            ?? await GitAsync(git, ["-C", checkout, "checkout", "--quiet", "-B", branch, target], wrap, ct).ConfigureAwait(false);
     }
 
     internal async Task CaptureWorkflowReturnExclusionsAsync(string? git, TaskDelivery delivery,
@@ -405,7 +419,10 @@ public sealed partial class RunWorkspace : IDisposable
     /// <param name="Repository">How the task names it (<c>owner/repo</c>, <c>org/project/repo</c> or its address).</param>
     /// <param name="Folder">Its folder, beside <see cref="WorkTree"/>.</param>
     /// <param name="Error">Why it couldn't be checked out; then the folder doesn't exist.</param>
-    public sealed record OtherRepository(string Repository, string Folder, string? Error);
+    public sealed record OtherRepository(string Repository, string Folder, string? Error)
+    {
+        internal string? Remote { get; init; }
+    }
 
     /// <summary>The task's other repositories, after <see cref="CheckOutAsync"/>.</summary>
     public IReadOnlyList<OtherRepository> OtherRepositories { get; private set; } = [];
@@ -439,7 +456,7 @@ public sealed partial class RunWorkspace : IDisposable
                 TryDelete(folder);
                 GitLog?.Invoke($"Couldn't check out {name}: {error}");
             }
-            checkedOut.Add(new(name, folder, error));
+            checkedOut.Add(new(name, folder, error) { Remote = url });
         }
         OtherRepositories = checkedOut;
     }

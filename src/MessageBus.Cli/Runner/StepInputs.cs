@@ -11,7 +11,10 @@ using MessageBus.Mcp;
 namespace MessageBus.Cli.Runner;
 
 internal sealed record PreparedStepInputs(IReadOnlyList<string> Files, IReadOnlyDictionary<string, string> InputBranches,
-    PullRequestReport? BranchReport, IReadOnlyDictionary<string, string> PullRequestNotes);
+    PullRequestReport? BranchReport, IReadOnlyDictionary<string, string> PullRequestNotes)
+{
+    internal IReadOnlyList<PreparedPullRequestBranch> RepositoryBranches { get; init; } = [];
+}
 
 internal sealed class UnreadableStepInputException(string step, Exception inner)
     : IOException($"Could not read the result from step '{step}': {inner.Message}" + KeyRecoveryHint(inner), inner)
@@ -34,6 +37,8 @@ internal static class StepInputs
     {
         var files = new List<string>();
         var branches = new Dictionary<string, string>(StringComparer.Ordinal);
+        IReadOnlyList<PreparedPullRequestBranch> pullRequestBranches = [];
+        var pullRequestSource = delivery.RunnerAction?.OpenPullRequest?.BranchFrom;
         var prepared = new List<(StepInput Input, MessageBus.Contracts.Mcp.ReceivedMessage Result)>();
         foreach (var input in delivery.StepContext?.Inputs ?? [])
         {
@@ -57,6 +62,18 @@ internal static class StepInputs
                 // Import code before writing inputs: a checkout must never replace a prepared input folder.
                 if (input.What == "branch")
                 {
+                    var git = locate("git") ?? throw new IOException("git is not installed.");
+                    var isPullRequestSource = pullRequestSource == input.FromStep;
+                    var repositoryBranches = await RepositoryBranchInputs.PrepareAsync(delivery, workspace, result, source!, git,
+                        wrap, isPullRequestSource, ct).ConfigureAwait(false);
+                    if (repositoryBranches is not null)
+                    {
+                        if (isPullRequestSource) pullRequestBranches = repositoryBranches;
+                        if (repositoryBranches.FirstOrDefault(branch => branch.Checkout == workspace.WorkTree) is { } primary)
+                            branches[input.FromStep] = primary.Branch;
+                        if (previous.Input is null) prepared.Add((input, result));
+                        continue;
+                    }
                     var bundle = result.Envelope.Attachments.FirstOrDefault(a => a.Format == AttachmentFormat.GitBundle)
                         ?? throw new IOException("The result has no code bundle.");
                     var path = await source!.FetchStepAttachmentAsync(bundle, Path.Combine(workspace.Root, "input-" + Guid.NewGuid().ToString("N") + ".bundle"), ct)
@@ -64,7 +81,6 @@ internal static class StepInputs
                     var header = GitBundles.ReadHeader(path);
                     var branch = bundle.Branch ?? header.Refs.Keys.Single(r => r.StartsWith("refs/heads/", StringComparison.Ordinal))["refs/heads/".Length..];
                     if (!header.Refs.ContainsKey("refs/heads/" + branch)) throw new IOException("The bundle does not contain its named branch.");
-                    var git = locate("git") ?? throw new IOException("git is not installed.");
                     if (await workspace.ImportStepBranchAsync(git, delivery, path, header, branch, wrap, ct).ConfigureAwait(false) is { } error)
                         throw new IOException(error);
                     branches[input.FromStep] = branch;
@@ -86,8 +102,7 @@ internal static class StepInputs
             try
             {
                 var body = result.Body!;
-                if (branches.ContainsKey(input.FromStep)
-                    && delivery.RunnerAction?.OpenPullRequest?.BranchFrom == input.FromStep)
+                if ((branches.ContainsKey(input.FromStep) || pullRequestBranches.Count > 0) && pullRequestSource == input.FromStep)
                     branchReport = PullRequestReport.Read(body);
                 if (delivery.RunnerAction?.OpenPullRequest is not null
                     && body.Data is { ValueKind: JsonValueKind.Object } data
@@ -129,7 +144,7 @@ internal static class StepInputs
                 throw new UnreadableStepInputException(input.FromStep, ex);
             }
         }
-        return new PreparedStepInputs(files, branches, branchReport, pullRequestNotes);
+        return new PreparedStepInputs(files, branches, branchReport, pullRequestNotes) { RepositoryBranches = pullRequestBranches };
     }
 
     private static void SafeName(string name)

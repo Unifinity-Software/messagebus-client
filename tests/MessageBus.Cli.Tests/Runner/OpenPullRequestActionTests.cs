@@ -716,6 +716,79 @@ public sealed class OpenPullRequestActionTests
         Assert.DoesNotContain(secret, JsonSerializer.Serialize(result));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Prepared_repositories_get_separate_pull_requests_and_only_authorized_git_credentials(bool allowed)
+    {
+        await using var harness = new RunnerHarness();
+        using var directory = new ScratchDirectory();
+        using var log = new StringWriter();
+        var context = CreateContext(harness, directory.Path, log, autoMerge: false);
+        var primary = Assert.Single(context.Delivery.Envelope.Refs);
+        var docs = new Ref { Kind = RefKinds.Repository, Repo = "example/docs", Url = "https://github.com/example/docs.git", Path = "guide" };
+        var remote = Path.Combine(directory.Path, "remote.git");
+        await PreparePushAsync(context, remote);
+        var otherCheckout = Directory.CreateDirectory(Path.Combine(directory.Path, "docs")).FullName;
+        await PreparePushAsync(context with { WorkDirectory = otherCheckout }, Path.Combine(directory.Path, "unused.git"));
+        await GitAsync(otherCheckout, "branch", "-m", "topic/reviewed", "topic/docs");
+        var sharedInputs = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(sharedInputs, "summary.txt"), "Shared workflow summary.", TestContext.Current.CancellationToken);
+        context = context with
+        {
+            Delivery = context.Delivery with { Envelope = context.Delivery.Envelope with { Refs = allowed ? [primary, docs] : [primary] } },
+            RepositoryBranches =
+            [
+                new(primary, new Uri("https://github.com/example/repo.git"), context.WorkDirectory, "topic/reviewed"),
+                new(docs, new Uri(docs.Url!), otherCheckout, "topic/docs"),
+            ],
+        };
+        var api = new MultiGitHub();
+        using var http = new HttpClient(api);
+        var credentials = new Credentials();
+        var result = await new OpenPullRequestAction(credentials, http, remote).RunAsync(context, TestContext.Current.CancellationToken);
+        if (!allowed)
+        {
+            Assert.Equal(SettleStatus.Failed, result.Status);
+            Assert.Empty(credentials.Requests);
+            Assert.Empty(api.PullRequests);
+            Assert.Empty(await GitAsync(remote, "for-each-ref", "--format=%(refname)"));
+            return;
+        }
+
+        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.Equal(["example/repo", "example/docs"], result.Refs.Select(reference => reference.Repo));
+        Assert.Equal(["/example/repo.git", "/example/docs.git"], credentials.Requests.Select(request => request.Repository.AbsolutePath));
+        Assert.Equal([("topic/reviewed", "main"), ("topic/docs", "guide")], api.PullRequests.Select(request => (request.Head, request.Base)));
+        Assert.All(api.PullRequests, request => Assert.Contains("Shared workflow summary.", request.Description));
+        Assert.Equal(await GitAsync(otherCheckout, "rev-parse", "refs/heads/topic/docs"),
+            await GitAsync(remote, "rev-parse", "refs/heads/topic/docs"));
+    }
+
+    private sealed class MultiGitHub : HttpMessageHandler
+    {
+        public List<(string Head, string Base, string Description)> PullRequests { get; } = [];
+
+        private static HttpResponseMessage Response(HttpStatusCode status, string body) =>
+            new(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Method == HttpMethod.Get) return Response(HttpStatusCode.OK, "[]");
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.StartsWith("/repos/example/", request.RequestUri!.AbsolutePath);
+            Assert.Equal(Token, request.Headers.Authorization?.Parameter);
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var body = json.RootElement;
+            PullRequests.Add((body.GetProperty("head").GetString()!, body.GetProperty("base").GetString()!, body.GetProperty("body").GetString()!));
+            var repository = request.RequestUri.AbsolutePath.Trim('/').Split('/')[2];
+            return Response(HttpStatusCode.Created, JsonSerializer.Serialize(new
+            {
+                number = 42, html_url = $"https://github.com/example/{repository}/pull/42",
+            }));
+        }
+    }
+
     private static async Task PreparePushAsync(RunnerActionContext context, string remote,
         string commitBody = "Support due dates in the editor.")
     {
@@ -794,10 +867,12 @@ public sealed class OpenPullRequestActionTests
     {
         public string Description => "Test credentials";
         public RepoCredentialRequest? Request { get; private set; }
+        public List<RepoCredentialRequest> Requests { get; } = [];
 
         public Task<RepoCredential?> IssueAsync(RepoCredentialRequest request, CancellationToken cancellationToken)
         {
             Request = request;
+            Requests.Add(request);
             return Task.FromResult<RepoCredential?>(new RepoCredential
             {
                 UserName = "x-access-token", Secret = secret, ExpiresAt = DateTimeOffset.MaxValue,
