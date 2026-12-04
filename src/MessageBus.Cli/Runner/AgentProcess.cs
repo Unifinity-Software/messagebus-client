@@ -36,6 +36,7 @@ public sealed record ProcessLaunch
     // Captured before an OS wrapper replaces its host environment. Never serialized
     // into launch plans, arguments or helper environment variables.
     internal Func<string, string>? OutputFilter { get; init; }
+    internal bool ContainsRunnerSecrets { get; init; }
 }
 
 /// <summary>

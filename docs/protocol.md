@@ -1268,6 +1268,7 @@ If the service does not advertise `workflows`, the inventory omits all
 - `TaskDelivery.runnerAction` is an optional request to the runner. Its `kind`
   identifies the corresponding parameters object:
   `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), optional `timeLimitMinutes` (defaults to 30), and optional `variables` for non-secret environment values passed to that command and its children. Variable names use ASCII letters, digits and underscores, starting with a letter or underscore. The runner refuses reserved names and names that differ only by case. Dispatch a command with `variables` only to a runner that advertises `action:run-command-variables-v1`;
+  `runCommand.secrets` optionally lists bindings with a runner secret `name` and an optional environment variable name `as` (defaults to `name`). Dispatch with secret bindings only to runners with `action:run-command-secrets-v1`. Their inventory reports optional `secretNames`, a list of available names. Values stay on the runner. If any binding cannot be resolved or would overwrite another variable, the runner refuses the command before starting it;
   `open-pull-request` uses `openPullRequest` with `branchFrom`, `base`, and optional `autoMerge`, `docsImpact`, and `howTested`;
   `record-walkthrough` uses `recordWalkthrough` with `url`;
   `roll-back` uses `rollBack` with `deploymentId`.

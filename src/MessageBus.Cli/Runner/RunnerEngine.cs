@@ -172,7 +172,7 @@ public sealed class RunnerEngine : IAsyncDisposable
         _time = time;
         _log = TextWriter.Synchronized(log);
         _ext = extensions ?? new RunnerExtensions();
-        _actions = new([new RunCommandAction(time), new RecordWalkthroughAction(host.LocateCommand, host.GetEnvironmentVariable, host.HomeDirectory), new OpenPullRequestAction(_ext.RepoCredentials ?? new Sandbox.NoRepoCredentials(), time: time)]);
+        _actions = new([new RunCommandAction(time, ReadRunnerSecrets), new RecordWalkthroughAction(host.LocateCommand, host.GetEnvironmentVariable, host.HomeDirectory), new OpenPullRequestAction(_ext.RepoCredentials ?? new Sandbox.NoRepoCredentials(), time: time)]);
         _service = _ext.Readiness?.Watch(service) ?? service;
         _acceptance = new WorkAcceptance(host.Policy);
         _services = new RunServices(options, host, _service, time, _log, _ext.Sandbox, _ext.Bundles, _stopping.Token, _ext.Tools, _ext.RunApprovals, _ext.SendKeptAnswer, _ext.ReturnCommits, _ext.Verification);
@@ -590,14 +590,16 @@ public sealed class RunnerEngine : IAsyncDisposable
             inventory = inventory with { Agents = [.. found.Where(a => a.Account is null)], Capabilities = [.. inventory.Capabilities.Where(capability => !unavailable.Contains(capability))] };
         }
         const string actionPrefix = "action";
-        var actionCapabilities = await _service.SupportsWorkflowsAsync(cancellationToken).ConfigureAwait(false)
+        var workflows = await _service.SupportsWorkflowsAsync(cancellationToken).ConfigureAwait(false);
+        var actionCapabilities = workflows
             ? _actions.AvailableKinds().Select(kind => CapabilityNames.Format(actionPrefix, kind))
-                .Append(CapabilityNames.RunCommandVariablesV1)
+                .Append(CapabilityNames.RunCommandVariablesV1).Append(CapabilityNames.RunCommandSecretsV1)
             : [];
         inventory = inventory with
         {
             Capabilities = [.. inventory.Capabilities.Where(capability =>
                 !capability.StartsWith(actionPrefix + ":", StringComparison.OrdinalIgnoreCase)), .. actionCapabilities],
+            SecretNames = workflows ? RunnerSecretNames() : null,
         };
         // the original issue: with the stored agent sign-ins, as the agents see them.
         inventory = _ext.Readiness?.Scanned(inventory, new MessageBus.Cli.Agents.SignInEnvironment(_host.GetEnvironmentVariable, _host.AgentEnvironment()).Get) ?? inventory;
@@ -626,11 +628,51 @@ public sealed class RunnerEngine : IAsyncDisposable
         IReadOnlyList<AgentInfo> agents;
         try { agents = await _service.InventoryAsync(inventory, cancellationToken).ConfigureAwait(false); }
         catch (MessageBus.Cli.Server.WorkspaceSuspendedException) { _suspensionRecoveryNeeded = true; throw; }
+        Volatile.Write(ref _reportedSecretNames, inventory.SecretNames);
         RegistryAgents = agents;
         // Deliveries name the registry's agent id (agt_…); the service's answer says which kind each is.
         _registryAgentIds = agents.Where(a => a.MachineId == inventory.MachineId || string.IsNullOrEmpty(inventory.MachineId))
             .GroupBy(a => a.AgentId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (g.First().Kind, g.First().Account), StringComparer.Ordinal);
+    }
+
+    private IReadOnlyList<string>? _reportedSecretNames;
+    private int _refreshingRunnerSecretInventory;
+
+    private IReadOnlyDictionary<string, string>? ReadRunnerSecrets()
+    {
+        try
+        {
+            return _ext.Sandbox.UsesPrivateHome ? RunnerSecretValues.FromDeployment() : _host.ReadRunnerSecrets();
+        }
+        catch (CliException)
+        {
+            return null;
+        }
+    }
+
+    private IReadOnlyList<string> RunnerSecretNames() =>
+        [.. (ReadRunnerSecrets()?.Keys ?? []).Order(StringComparer.OrdinalIgnoreCase)];
+
+    private void RefreshRunnerSecretInventory()
+    {
+        if (Volatile.Read(ref _reportedSecretNames) is not { } reported || _stopping.IsCancellationRequested
+            || Interlocked.Exchange(ref _refreshingRunnerSecretInventory, 1) == 1)
+            return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!reported.SequenceEqual(RunnerSecretNames(), StringComparer.OrdinalIgnoreCase))
+                    await RescanAsync(readAgentKeys: false, _stopping.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or System.Text.Json.JsonException)
+            {
+                if (!_stopping.IsCancellationRequested)
+                    await _log.WriteLineAsync("Could not report runner secret names. The runner will retry.").ConfigureAwait(false);
+            }
+            finally { Volatile.Write(ref _refreshingRunnerSecretInventory, 0); }
+        });
     }
 
     /// <summary>The last scan this runner sent (the original issue: its start-up summary); null before the first.</summary>
@@ -1150,6 +1192,7 @@ public sealed class RunnerEngine : IAsyncDisposable
                     else run.Stop(StopReason.LeaseLost, "The service no longer holds this task for this machine.");
                 }
             }
+            if (ack.Suspension is null) RefreshRunnerSecretInventory();
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {

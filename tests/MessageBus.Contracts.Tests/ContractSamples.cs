@@ -55,10 +55,12 @@ internal static class ContractSamples
         JobId = "job_demo", StepId = "review", StepName = "Review", Round = 2,
         AllowedOutcomes = ["approved", "changes-needed"], Inputs = [ReviewInput], KeepExhibitsLocked = true,
     };
+    private static readonly RunnerSecretBinding CommandSecret = new() { Name = "APP_TEST_KEY", As = "TEST_KEY" };
     private static readonly RunCommandParameters CommandAction = new()
     {
         Command = "dotnet build", Folder = "src", TimeLimitMinutes = 10,
         Variables = new Dictionary<string, string> { ["APP_TEST_MODE"] = "integration" },
+        Secrets = [CommandSecret],
     };
     private static readonly OpenPullRequestParameters PullRequestAction = new()
     {
@@ -199,6 +201,7 @@ internal static class ContractSamples
         MachineId = Mch, HostName = "mac-mini", Os = MachineOs.MacOs, OsVersion = "15.1", Architecture = CpuArchitecture.Arm64, Target = DeploymentTarget.Pc,
         Deployment = Deployment, Location = "Mac mini", CliVersion = "0.1.0", Slots = 2, SlotCeiling = 4, SlotMachineMax = 10, CpuCount = 10, MemoryBytes = 16L << 30,
         RoleKeysReadable = new Dictionary<string, bool> { ["developer"] = true },
+        SecretNames = ["APP_TEST_KEY"],
         Capabilities = ["os:macos", "tool:dotnet"], Agents = [Detected], Isolation = Isolation, LastUpdate = UpdateReportSample, Updates = UpdateAbilitySample, ScannedAt = T,
     };
     public static readonly AcceptsWorkFrom Accepts = new() { Mode = AcceptsWorkFromMode.OwnProjectsAndGroups, GroupIds = ["grp-1"] };
@@ -534,6 +537,7 @@ internal static class ContractSamples
         ReviewInput,
         ReviewContext,
         CommandAction,
+        CommandSecret,
         PullRequestAction,
         WalkthroughAction,
         RollBackAction,
