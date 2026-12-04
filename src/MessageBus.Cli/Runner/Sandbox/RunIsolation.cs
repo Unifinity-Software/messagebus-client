@@ -309,10 +309,12 @@ public sealed class RunIsolation : IRunSandbox
         + "(WebFetch, WebSearch) and whether Codex's own sandbox lets the commands Codex runs use the network; other commands "
         + "an agent runs, such as curl or a package install, can reach any host.";
 
-    /// <summary>What stops a run from pushing when its role can't push (the original issue).</summary>
+    /// <summary>What stops a run from pushing when its role can't push (the original issue), and what a run that can push may push.</summary>
     internal const string PushLimit =
         "Push: when a role can't push, each run's git settings send every push to an address git refuses and a hook refuses it, "
-        + "pushes over SSH are refused before they reach this machine's SSH keys, and the run's repository credential is read-only.";
+        + "pushes over SSH are refused before they reach this machine's SSH keys, and the run's repository credential is read-only. "
+        + "When a role can push, a hook refuses pushes to the repository's default branch (and to main and master), deleting "
+        + "branches and pushing tags; protect the default branch on the repository too.";
 
     /// <summary>What runs on this machine get.</summary>
     public IsolationLevel Level { get; }
@@ -380,7 +382,7 @@ public sealed class RunIsolation : IRunSandbox
         if (options.Requested == IsolationLevel.Off)
         {
             log.WriteLine("Run isolation: off. Runs inherit this machine's environment and git settings.");
-            log.WriteLine($"  Push: a role that can't push is stopped only by the agent's own command rules. {NetworkLimit}");
+            log.WriteLine($"  Push: a role that can't push, and a push to the default branch, are stopped only by the agent's own command rules. {NetworkLimit}");
             if (options.KeyStore == "file") log.WriteLine("Warning: " + MachineKeyLimit(false, "file"));
             return new NoSandbox(log);
         }

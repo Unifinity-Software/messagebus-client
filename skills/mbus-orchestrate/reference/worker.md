@@ -70,9 +70,13 @@ steps own publication and merge. The service follows the outcome to the next ste
      git push --dry-run https://github.com/<owner>/<repo>.git HEAD:refs/heads/<branch>
      ```
 
-     `transport 'this-role-cannot-push' not allowed` or a pre-push hook refusal means the role
-     can't push; `could not read Username`, `Authentication failed` or a 403 means no write
-     credential for this repository; a missing `git` means there is no git here.
+     `transport 'this-role-cannot-push' not allowed` or a pre-push hook saying the role's
+     permission profile doesn't allow pushing means the role can't push; `could not read Username`,
+     `Authentication failed` or a 403 means no write credential for this repository; a missing `git`
+     means there is no git here. Even when the role can push, the runner refuses a push to the
+     repository's default branch (and to `main` and `master`), deleting a branch and pushing a tag:
+     `This run can't push to the default branch <name>; push a task branch.` means push to your
+     task branch instead.
      With access: look for an open pull request from `<branch>` first (reuse it), push the branch
      (never the default branch) and open a pull request against the base the brief names, titled
      from the brief, its body saying what changed and how you checked it. `gh` has no sign-in in a run, so

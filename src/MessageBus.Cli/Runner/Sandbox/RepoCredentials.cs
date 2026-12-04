@@ -83,6 +83,12 @@ public sealed class NoRepoCredentials : IRepoCredentialSource
 /// <see cref="SshWrapperFileName"/>: git runs it for every SSH connection (<c>GIT_SSH_COMMAND</c>, which beats
 /// any <c>core.sshCommand</c> or <c>-c</c> setting), and it refuses to start git's push program
 /// (<c>git-receive-pack</c>) while fetches go through as before. Only clearing that variable gets past it.
+/// When the role can push, the run's pre-push hook still refuses a push to the repository's default branch, any
+/// deletion and any ref that isn't a branch (tags included): runs push task branches, and publication and merging are
+/// a person's or a later step's. The hooks folder is set in the environment (<c>GIT_CONFIG_COUNT</c>), so a
+/// repository's own <c>core.hooksPath</c> can't displace it; the repository's own hooks still run after the run's.
+/// That stops a mistaken push, not a deliberate one: <c>--no-verify</c>, <c>-c core.hooksPath=…</c> or the token
+/// used outside git get past it, so the repository's branch protection is what guarantees the default branch.
 /// </remarks>
 internal static class RunGitConfig
 {
@@ -153,30 +159,28 @@ internal static class RunGitConfig
             config.Append("\thelper = ").Append(ConfigValue("!sh " + ShellQuote(ShellPath(helper)))).Append('\n')
                 .Append("\tuseHttpPath = true\n");
         }
+        // Every run gets the run's own hooks folder: its pre-push hook decides what the run may push, and each other hook
+        // passes on to the repository's own (husky, Git LFS...). The folder is set in the environment as well, which beats
+        // a repository's own core.hooksPath (husky sets one on npm install); git before 2.31 reads only the settings file.
+        var hooks = ShellPath(Directory.CreateDirectory(Path.Combine(runRoot, HooksDirectoryName)).FullName);
+        // Without the owner's settings, only the repository's own can name a hooks folder: a forwarder can tell quickly.
+        var quick = ownerGitConfig is null;
+        WriteHook(hooks, "pre-push", PrePushScript(canPush, hooks, quick));
+        foreach (var name in ForwardedHooks)
+        {
+            WriteHook(hooks, name, "#!/bin/sh\n" + ForwardToRepositoryHook(hooks, input: null, quick));
+        }
         if (!canPush)
         {
-            var hooks = Directory.CreateDirectory(Path.Combine(runRoot, HooksDirectoryName)).FullName;
-            var prePush = Path.Combine(hooks, "pre-push");
-            File.WriteAllText(prePush, """
-                #!/bin/sh
-                # mbus: this role can't push.
-                echo "mbus: this role's permission profile doesn't allow pushing. Hand the work back with the mbus tools instead." >&2
-                exit 1
-
-                """.ReplaceLineEndings("\n"));
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(prePush, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
             // An empty pushInsteadOf matches every push URL (a remote's or one typed out; https, ssh
             // or a local folder), and git refuses the transport it is rewritten to.
             config.Append("[url \"").Append(NoPushScheme).Append("://push-is-turned-off/\"]\n")
                 .Append("\tpushInsteadOf = \"\"\n")
                 .Append("[protocol \"").Append(NoPushScheme).Append("\"]\n")
-                .Append("\tallow = never\n")
-                .Append("[core]\n")
-                .Append("\thooksPath = ").Append(ConfigValue(ShellPath(hooks))).Append('\n');
+                .Append("\tallow = never\n");
         }
+        config.Append("[core]\n")
+            .Append("\thooksPath = ").Append(ConfigValue(hooks)).Append('\n');
         var configFile = Path.Combine(runRoot, ConfigFileName);
         File.WriteAllText(configFile, config.ToString());
         var variables = new Dictionary<string, string?>
@@ -185,6 +189,10 @@ internal static class RunGitConfig
             ["GIT_CONFIG_NOSYSTEM"] = ownerGitConfig is null ? "1" : null,
             ["GIT_TERMINAL_PROMPT"] = "0",
             ["GCM_INTERACTIVE"] = "never",
+            // Settings from the environment beat every settings file; only `git -c` on a command line beats them.
+            ["GIT_CONFIG_COUNT"] = "1",
+            ["GIT_CONFIG_KEY_0"] = "core.hooksPath",
+            ["GIT_CONFIG_VALUE_0"] = hooks,
         };
         if (!canPush || sshProxy is not null)
         {
@@ -229,6 +237,121 @@ internal static class RunGitConfig
             ? "exec ssh \"$@\"\n"
             : $"# mbus: through this run's network proxy.\nexec ssh -o {ShellQuote($"ProxyCommand=/usr/bin/nc -X connect -x {proxy} %h %p")} \"$@\"\n");
         return script.ToString();
+    }
+
+    /// <summary>
+    /// The hooks the run's hooks folder passes on to the repository's own. Not the ones git runs for every ref or index
+    /// update (<c>reference-transaction</c>, <c>post-index-change</c>): a forwarder there would slow every command.
+    /// </summary>
+    private static readonly string[] ForwardedHooks =
+    [
+        "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+        "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "post-rewrite",
+    ];
+
+    /// <summary>The message a push to the default branch gets.</summary>
+    private const string DefaultBranchRefusal = "This run can't push to the default branch";
+
+    private static void WriteHook(string hooks, string name, string script)
+    {
+        var file = Path.Combine(hooks, name);
+        File.WriteAllText(file, script.ReplaceLineEndings("\n"));
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// The run's pre-push hook. A role that can't push: every push is refused. One that can: it may push branches, never
+    /// the repository's default branch (what the remote says its HEAD is, what the clone recorded, and <c>main</c> and
+    /// <c>master</c> whatever they say, so an unknown default still can't be pushed), and never delete a branch or tag.
+    /// git gives the hook one line per ref it is about to update: <c>&lt;local ref&gt; &lt;local object&gt; &lt;remote
+    /// ref&gt; &lt;remote object&gt;</c>, the local object all zeros for a deletion.
+    /// </summary>
+    private static string PrePushScript(bool canPush, string hooks, bool quick)
+    {
+        if (!canPush)
+        {
+            return """
+                #!/bin/sh
+                # mbus: this role can't push.
+                echo "mbus: this role's permission profile doesn't allow pushing. Hand the work back with the mbus tools instead." >&2
+                exit 1
+
+                """;
+        }
+        return $$"""
+            #!/bin/sh
+            # mbus: what this run may push: branches, but not the repository's default branch, and no deletions.
+            input=$(cat)
+            defaults=' main master '
+            for name in \
+              "$(git ls-remote --symref "$2" HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p')" \
+              "$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" \
+              "$(git symbolic-ref --quiet "refs/remotes/$1/HEAD" 2>/dev/null)"; do
+              name=${name#refs/remotes/*/}
+              [ -z "$name" ] || defaults="$defaults$name "
+            done
+            refused=$(printf '%s\n' "$input" | while read -r local_ref local_oid remote_ref remote_oid; do
+              [ -n "$remote_ref" ] || continue
+              case "$local_oid" in
+                *[!0]*) ;;
+                *) echo "mbus: This run can't delete $remote_ref."; continue ;;
+              esac
+              branch=${remote_ref#refs/heads/}
+              if [ "$branch" = "$remote_ref" ]; then
+                echo "mbus: This run can push branches only, not $remote_ref."
+                continue
+              fi
+              case "$defaults" in
+                *" $branch "*) echo "mbus: {{DefaultBranchRefusal}} $branch; push a task branch." ;;
+              esac
+            done)
+            if [ -n "$refused" ]; then
+              printf '%s\n' "$refused" >&2
+              exit 1
+            fi
+            {{ForwardToRepositoryHook(hooks, input: "$input", quick)}}
+            """;
+    }
+
+    /// <summary>
+    /// Runs the repository's own hook of the same name, if it has one: from the hooks folder its own settings name, else its
+    /// <c>.git/hooks</c>. <paramref name="input"/> is what to give it on standard input when the run's hook has read it
+    /// already. With <paramref name="quick"/>, a repository whose settings name no hooks folder and that has no such hook
+    /// is told apart without starting git (each git a hook starts costs a commit about 0.2 s on Windows).
+    /// </summary>
+    private static string ForwardToRepositoryHook(string hooks, string? input, bool quick)
+    {
+        var runnable = OperatingSystem.IsWindows() ? "-f" : "-x";
+        var run = input is null
+            ? "exec \"$dir/$hook\" \"$@\"\n"
+            : $"{{ [ -z \"{input}\" ] || printf '%s\\n' \"{input}\"; }} | \"$dir/$hook\" \"$@\"\n";
+        var shortcut = !quick ? "" : """
+            if [ -z "$GIT_DIR" ] && [ -d .git ] && [ -f .git/config ] && [ ! -e ".git/hooks/$hook" ]; then
+              own=
+              while IFS= read -r line; do
+                case "$line" in *[hH][oO][oO][kK][sS][pP][aA][tT][hH]*|*\[[iI][nN][cC][lL][uU][dD][eE]*) own=1; break ;; esac
+              done < .git/config
+              [ -n "$own" ] || exit 0
+            fi
+
+            """;
+        return $$"""
+            # mbus: the run's hooks folder stands in for the repository's, so this passes the hook on to the repository's own.
+            hook=${0##*/}
+            [ "$MBUS_FORWARDED_HOOK" != "$hook" ] || exit 0
+            {{shortcut}}dir=$(GIT_CONFIG_COUNT=0 git rev-parse --git-path hooks 2>/dev/null) || exit 0
+            if [ "$dir" = {{ShellQuote(hooks)}} ]; then
+              dir=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+              dir=$dir/hooks
+            fi
+            [ {{runnable}} "$dir/$hook" ] || exit 0
+            # A repository's hooks folder set to the run's own would otherwise come back here.
+            export MBUS_FORWARDED_HOOK="$hook"
+            {{run}}
+            """;
     }
 
     /// <summary>Withdraws the run's credential: its helper finds no file and answers nothing.</summary>

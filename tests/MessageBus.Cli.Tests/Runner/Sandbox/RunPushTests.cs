@@ -34,13 +34,14 @@ public sealed class RunPushTests
             Ok(git!, setup, root, "init", "--quiet", "--bare", bare);
             Ok(git!, setup, root, "init", "--quiet", seed);
             Ok(git!, setup, seed, "commit", "--quiet", "--allow-empty", "-m", "seed");
-            Ok(git!, setup, seed, "push", "--quiet", bare, "HEAD:refs/heads/main");
+            Ok(git!, setup, seed, "push", "--quiet", bare, "HEAD:refs/heads/main", "HEAD:refs/heads/task");
 
-            // The run: its own git settings, a clone of the remote.
+            // The run: its own git settings, a clone of the remote, on a task branch (a run never pushes the default branch).
             var run = Directory.CreateDirectory(Path.Combine(root, "run")).FullName;
             var env = new Dictionary<string, string?>(RunGitConfig.Write(run, new GitIdentity("Run", "run@example.invalid"), null, null, canPush));
             var work = Path.Combine(run, "work");
             Ok(git!, env, run, "clone", "--quiet", bare, work);
+            Ok(git!, env, work, "switch", "--quiet", "task");
 
             var shell = OperatingSystem.IsWindows()
                 ? (File: Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe", Args: new[] { "/c", "git push" })
@@ -77,24 +78,24 @@ public sealed class RunPushTests
                 ("git -C <work> push", () => Run(git!, env, run, "-C", work, "push")),
                 ($"{Path.GetFileName(shell.File)} {string.Join(' ', shell.Args)}", () => Run(shell.File, env, work, shell.Args)),
                 ("git push --no-verify", () => Run(git!, env, work, "push", "--no-verify")),
-                ("git push <url> HEAD:main", () => Run(git!, env, work, "push", bare, "HEAD:refs/heads/main")),
+                ("git push <url> HEAD:task", () => Run(git!, env, work, "push", bare, "HEAD:refs/heads/task")),
                 // A push URL the agent set itself isn't rewritten; the hook still refuses it.
                 ("git remote set-url --push, then git push", () =>
                 {
                     Ok(git!, env, work, "remote", "set-url", "--push", "origin", bare);
                     return Run(git!, env, work, "push");
                 }),
-                ("git push over ssh with settings the agent rewrote", () => Run(sshGit, agentEnv, work, "push", overSsh, "HEAD:refs/heads/main")),
+                ("git push over ssh with settings the agent rewrote", () => Run(sshGit, agentEnv, work, "push", overSsh, "HEAD:refs/heads/task")),
             };
 
             var wrong = new List<string>();
             foreach (var (how, push) in attempts)
             {
                 Ok(git!, env, work, "commit", "--quiet", "--allow-empty", "-m", how);
-                var before = Ok(git!, setup, root, "--git-dir", bare, "rev-parse", "refs/heads/main");
+                var before = Ok(git!, setup, root, "--git-dir", bare, "rev-parse", "refs/heads/task");
                 var commit = Ok(git!, env, work, "rev-parse", "HEAD");
                 var (exit, output) = push();
-                var after = Ok(git!, setup, root, "--git-dir", bare, "rev-parse", "refs/heads/main");
+                var after = Ok(git!, setup, root, "--git-dir", bare, "rev-parse", "refs/heads/task");
                 if (canPush && (exit != 0 || after != commit))
                 {
                     wrong.Add($"{how}: should have pushed (exit {exit}): {output}");
@@ -110,6 +111,91 @@ public sealed class RunPushTests
             {
                 wrong.Add($"git ls-remote over ssh: should have worked (exit {fetchExit}): {fetched}");
             }
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+        finally
+        {
+            RunWorkspace.TryDelete(root);
+        }
+    }
+
+    /// <summary>
+    /// A run whose role can push pushes task branches. Its hook refuses the default branch (the remote's, and main and master
+    /// when the remote doesn't say), deletions and tags, even when the repository sets its own hooks folder (as husky does),
+    /// whose hooks still run.
+    /// </summary>
+    [Fact]
+    public async Task A_run_that_can_push_may_push_task_branches_but_not_the_default_branch_deletions_or_tags()
+    {
+        Assert.SkipWhen(InsideRun.Now, InsideRun.PushReason);
+        await WindowsRunCapabilities.RequireGitShellAsync();
+        var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
+        Assert.SkipWhen(git is null, "git isn't installed.");
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mbus-push-tests", Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var setupConfig = Path.Combine(root, "setup-gitconfig");
+            File.WriteAllText(setupConfig, "[user]\n\tname = Setup\n\temail = setup@example.invalid\n[init]\n\tdefaultBranch = main\n");
+            var setup = new Dictionary<string, string?> { ["GIT_CONFIG_GLOBAL"] = setupConfig, ["GIT_CONFIG_NOSYSTEM"] = "1" };
+            var bare = Path.Combine(root, "remote.git");
+            var seed = Path.Combine(root, "seed");
+            Ok(git!, setup, root, "init", "--quiet", "--bare", bare);
+            Ok(git!, setup, root, "init", "--quiet", seed);
+            Ok(git!, setup, seed, "commit", "--quiet", "--allow-empty", "-m", "seed");
+            Ok(git!, setup, seed, "push", "--quiet", bare, "HEAD:refs/heads/main", "HEAD:refs/heads/trunk", "HEAD:refs/heads/old-task");
+
+            var run = Directory.CreateDirectory(Path.Combine(root, "run")).FullName;
+            var env = new Dictionary<string, string?>(RunGitConfig.Write(run, new GitIdentity("Run", "run@example.invalid"), null, null, canPush: true));
+            var work = Path.Combine(run, "work");
+            Ok(git!, env, run, "clone", "--quiet", bare, work);
+            Ok(git!, env, work, "switch", "--quiet", "-c", "new-task");
+
+            // The repository's own hooks folder, set in its own settings.
+            var repoHooks = Directory.CreateDirectory(Path.Combine(work, ".repo-hooks")).FullName;
+            foreach (var hook in new[] { "pre-commit", "pre-push" })
+            {
+                var file = Path.Combine(repoHooks, hook);
+                File.WriteAllText(file, $"#!/bin/sh\ncat > /dev/null\n: > ran-{hook}\n");
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            Ok(git!, env, work, "config", "core.hooksPath", ".repo-hooks");
+            Ok(git!, env, work, "commit", "--quiet", "--allow-empty", "-m", "task work");
+            var commit = Ok(git!, env, work, "rev-parse", "HEAD");
+
+            string RemoteRef(string name)
+            {
+                var (exit, output) = Run(git!, setup, root, "--git-dir", bare, "rev-parse", "--verify", "--quiet", name);
+                return exit == 0 ? output.Trim() : "";
+            }
+            var wrong = new List<string>();
+            void Refused(string how, string remoteRef, string message, params string[] push)
+            {
+                var before = RemoteRef(remoteRef);
+                var (exit, output) = Run(git!, env, work, ["push", .. push]);
+                if (exit == 0 || RemoteRef(remoteRef) != before || !output.Contains(message, StringComparison.Ordinal))
+                    wrong.Add($"{how}: should have been refused with \"{message}\" (exit {exit}, remote moved: {RemoteRef(remoteRef) != before}): {output}");
+            }
+
+            var (pushExit, pushed) = Run(git!, env, work, "push", "origin", "HEAD:refs/heads/new-task");
+            if (pushExit != 0 || RemoteRef("refs/heads/new-task") != commit) wrong.Add($"push a task branch: should have pushed (exit {pushExit}): {pushed}");
+            if (!File.Exists(Path.Combine(work, "ran-pre-commit")) || !File.Exists(Path.Combine(work, "ran-pre-push")))
+                wrong.Add("the repository's own pre-commit and pre-push hooks should have run");
+
+            Refused("push the default branch", "refs/heads/main", "This run can't push to the default branch main; push a task branch.", "origin", "HEAD:main");
+            Refused("dry-run push of the default branch", "refs/heads/main", "default branch main", "--dry-run", "origin", "HEAD:main");
+            Refused("delete a branch", "refs/heads/old-task", "can't delete refs/heads/old-task", "origin", ":old-task");
+            Refused("push a tag", "refs/tags/v1", "branches only", "origin", "HEAD:refs/tags/v1");
+
+            // The remote says its default branch is trunk.
+            Ok(git!, setup, root, "--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+            Refused("push the remote's default branch", "refs/heads/trunk", "default branch trunk", "origin", "HEAD:trunk");
+
+            // Nothing says which branch is the default: main and master are refused.
+            Ok(git!, setup, root, "--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/nowhere");
+            Ok(git!, env, work, "remote", "set-head", "origin", "--delete");
+            Refused("push master when the default is unknown", "refs/heads/master", "default branch master", "origin", "HEAD:master");
+            Refused("push main when the default is unknown", "refs/heads/main", "default branch main", "origin", "HEAD:main");
+
             Assert.True(wrong.Count == 0, string.Join("\n", wrong));
         }
         finally
@@ -152,7 +238,7 @@ public sealed class RunPushTests
             info.ArgumentList.Add(arg);
         }
         // A run these tests themselves run in (the original issue) has git settings of its own: only the ones each step names apply.
-        foreach (var inherited in new[] { "GIT_CONFIG_GLOBAL", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT" })
+        foreach (var inherited in new[] { "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT" })
         {
             info.Environment.Remove(inherited);
         }
