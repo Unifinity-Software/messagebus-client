@@ -1267,7 +1267,7 @@ If the service does not advertise `workflows`, the inventory omits all
   refusal or CLI error takes precedence. The denied target is omitted.
 - `TaskDelivery.runnerAction` is an optional request to the runner. Its `kind`
   identifies the corresponding parameters object:
-  `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), and optional `timeLimitMinutes` (defaults to 30);
+  `run-command` uses `runCommand` with `command`, optional checkout-relative `folder` (defaults to the root), optional `timeLimitMinutes` (defaults to 30), and optional `variables` for non-secret environment values passed to that command and its children. Variable names use ASCII letters, digits and underscores, starting with a letter or underscore. The runner refuses reserved names and names that differ only by case. Dispatch a command with `variables` only to a runner that advertises `action:run-command-variables-v1`;
   `open-pull-request` uses `openPullRequest` with `branchFrom`, `base`, and optional `autoMerge`, `docsImpact`, and `howTested`;
   `record-walkthrough` uses `recordWalkthrough` with `url`;
   `roll-back` uses `rollBack` with `deploymentId`.

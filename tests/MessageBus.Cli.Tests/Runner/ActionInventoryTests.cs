@@ -28,8 +28,8 @@ public sealed class ActionInventoryTests
         Assert.Empty(await ScanAsync());
 
         workflows = true;
-        string[] allActions = ["action:open-pull-request", "action:record-walkthrough", "action:run-command"];
-        string[] withoutBrowser = ["action:open-pull-request", "action:run-command"];
+        string[] allActions = ["action:open-pull-request", "action:record-walkthrough", "action:run-command", "action:run-command-variables-v1"];
+        string[] withoutBrowser = ["action:open-pull-request", "action:run-command", "action:run-command-variables-v1"];
         Assert.Equal(allActions, await ScanAsync());
         Assert.Equal(allActions, await ScanAsync());
 

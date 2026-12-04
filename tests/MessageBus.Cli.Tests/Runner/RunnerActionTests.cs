@@ -56,6 +56,40 @@ public sealed class RunnerActionTests
     }
 
     [Fact]
+    public async Task Command_variables_reach_the_command_process()
+    {
+        await using var runner = new RunnerHarness(sandbox: _ => new RecordingSandbox());
+        var command = OperatingSystem.IsWindows() ? "echo %APP_TEST_MODE%" : "printf '%s\\n' \"$APP_TEST_MODE\"";
+        var previous = Environment.GetEnvironmentVariable("APP_TEST_MODE");
+        var delivery = CommandTask(runner, command, variables: new Dictionary<string, string> { ["APP_TEST_MODE"] = "integration" });
+
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var result = (await runner.Service.SettledAsync(delivery.DeliveryId)).Result;
+        Assert.Equal("passed", result.Outcome);
+        Assert.Equal("integration", result.Summary);
+        Assert.Equal(previous, Environment.GetEnvironmentVariable("APP_TEST_MODE"));
+    }
+
+    [Theory]
+    [InlineData("path")]
+    [InlineData("MBUS_HOME")]
+    [InlineData("LD_PRELOAD")]
+    [InlineData("BASH_ENV")]
+    [InlineData("HAS=EQUALS")]
+    public async Task A_reserved_or_invalid_variable_is_refused_before_launch(string name)
+    {
+        var sandbox = new RecordingSandbox();
+        await using var runner = new RunnerHarness(sandbox: _ => sandbox);
+        var delivery = CommandTask(runner, "echo unexpected", variables: new Dictionary<string, string> { [name] = "fake-value" });
+
+        Assert.True((await runner.DeliverAsync(delivery)).Accepted);
+        var result = (await runner.Service.SettledAsync(delivery.DeliveryId)).Result;
+        Assert.Equal("failed", result.Outcome);
+        Assert.Contains("command variable", result.Summary);
+        Assert.False(sandbox.ProcessStarted);
+    }
+
+    [Fact]
     public async Task The_time_limit_stops_the_running_command()
     {
         var sandbox = new RecordingSandbox();
@@ -90,7 +124,8 @@ public sealed class RunnerActionTests
         Assert.False(sandbox.ProcessStarted);
     }
 
-    private static TaskDelivery CommandTask(RunnerHarness runner, string command, string? folder = null, int? timeLimitMinutes = null) =>
+    private static TaskDelivery CommandTask(RunnerHarness runner, string command, string? folder = null, int? timeLimitMinutes = null,
+        IReadOnlyDictionary<string, string>? variables = null) =>
         runner.Task("dlv_command", agent: "missing-agent", environment: new RunEnvironment
         {
             Checkout = CheckoutMode.Empty,
@@ -100,7 +135,7 @@ public sealed class RunnerActionTests
             RunnerAction = new RunnerAction
             {
                 Kind = RunnerActionKinds.RunCommand,
-                RunCommand = new RunCommandParameters { Command = command, Folder = folder, TimeLimitMinutes = timeLimitMinutes },
+                RunCommand = new RunCommandParameters { Command = command, Folder = folder, TimeLimitMinutes = timeLimitMinutes, Variables = variables },
             },
         };
 

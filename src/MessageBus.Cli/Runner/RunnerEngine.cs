@@ -592,6 +592,7 @@ public sealed class RunnerEngine : IAsyncDisposable
         const string actionPrefix = "action";
         var actionCapabilities = await _service.SupportsWorkflowsAsync(cancellationToken).ConfigureAwait(false)
             ? _actions.AvailableKinds().Select(kind => CapabilityNames.Format(actionPrefix, kind))
+                .Append(CapabilityNames.RunCommandVariablesV1)
             : [];
         inventory = inventory with
         {

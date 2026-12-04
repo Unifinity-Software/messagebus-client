@@ -1,4 +1,5 @@
 using System.Text;
+using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Runner;
 
@@ -25,10 +26,20 @@ internal sealed class RunCommandAction(TimeProvider time) : IRunnerAction
         if (folder is null)
             return Failed("The command folder must be a directory inside the checkout without symbolic links or junctions.");
 
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        if (parameters.Variables is { } variables)
+        {
+            foreach (var (name, value) in variables)
+            {
+                if (!RunEnvironmentScrubber.IsCommandVariableName(name) || value is null || value.Contains('\0')
+                    || !environment.TryAdd(name, value))
+                    return Failed("The published workflow contains an invalid, reserved, or duplicate command variable.");
+            }
+        }
+
         var run = context.RunProcessAsync ?? throw new InvalidOperationException("The action has no sandboxed process runner.");
         var exhibitsFolder = context.Delivery.StepContext is null ? null
             : Directory.CreateDirectory(Path.Combine(context.WorkDirectory, ".mbus", "exhibits")).FullName;
-        var environment = new Dictionary<string, string?>();
         if (exhibitsFolder is not null) environment["MBUS_EXHIBITS_DIR"] = exhibitsFolder;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(minutes), time);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
