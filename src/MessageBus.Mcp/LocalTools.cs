@@ -129,6 +129,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 McpToolNames.ListWorkflows => Ok(await ListWorkflowsAsync(ct)),
                 McpToolNames.StartJob => Ok(await StartJobAsync(Read<StartJobInput>(arguments), ct)),
                 McpToolNames.JobStatus => Ok(await JobStatusAsync(Read<JobStatusInput>(arguments), ct)),
+                McpToolNames.RestartJob => Ok(await RestartJobAsync(Read<RestartJobInput>(arguments), ct)),
                 McpToolNames.RulesSearch => Ok(await RulesSearchAsync(Read<RulesSearchInput>(arguments), ct)),
                 McpToolNames.RulesPropose => Ok(await RulesProposeAsync(Read<RulesProposeInput>(arguments), ct)),
                 McpToolNames.ListFactories => Ok(await ListFactoriesAsync(ct)),

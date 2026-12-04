@@ -46,6 +46,44 @@ public sealed class JobToolsTests
     }
 
     [Theory]
+    [InlineData(false, HttpStatusCode.Accepted)]
+    [InlineData(true, HttpStatusCode.Accepted)]
+    [InlineData(true, HttpStatusCode.Conflict)]
+    public async Task Restart_negotiates_support_and_reports_the_step_or_conflict(bool supported, HttpStatusCode status)
+    {
+        using var machine = new TestMachine();
+        const string route = "/api/w/ws_test/jobs/job_test/steps/build/restart";
+        machine.Server.On(HttpMethod.Get, "/api/server", _ => Json(supported
+            ? """{"product":"messagebus.ai","capabilities":["workflows","signedJobRestartV1"]}"""
+            : """{"product":"messagebus.ai","capabilities":["workflows"]}"""));
+        machine.Server.On(HttpMethod.Post, route, _ => status == HttpStatusCode.Accepted
+            ? new HttpResponseMessage(status)
+            : Json("""{"error":"The work item is already claimed."}""", status));
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+
+        var listed = await tools.ListToolsAsync(null, Ct);
+        Assert.Equal(supported, listed.Any(tool => tool.Name == McpToolNames.RestartJob));
+        var call = await Call(tools, McpToolNames.RestartJob, """{"jobId":"job_test","stepId":"build"}""");
+        if (!supported)
+        {
+            Assert.Equal(McpErrorCodes.Unsupported, Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<RestartJobResult>(call)).Error.Code);
+            Assert.DoesNotContain(machine.Server.Requests, request => request.Method == HttpMethod.Post);
+            return;
+        }
+
+        machine.Server.Single(HttpMethod.Post, route);
+        if (status == HttpStatusCode.Accepted)
+            Assert.Equal(new RestartJobResult { JobId = "job_test", StepId = "build" }, McpToolCatalog.ReadResult<RestartJobResult>(call));
+        else
+        {
+            var error = Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<RestartJobResult>(call)).Error;
+            Assert.Equal(McpErrorCodes.Conflict, error.Code);
+            Assert.Equal("The work item is already claimed.", error.Message);
+        }
+    }
+
+    [Theory]
     [InlineData(true, "preferred")]
     [InlineData(false, "preferred")]
     [InlineData(true, "fallback")]

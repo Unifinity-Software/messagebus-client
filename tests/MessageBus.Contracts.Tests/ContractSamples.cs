@@ -651,6 +651,8 @@ internal static class ContractSamples
             Workflow = MessageBusJson.Deserialize<JsonElement>("""{"id":"wf_feature","name":"Feature","version":3}"""),
         },
         new JobStatusInput { JobId = "job_example" },
+        new RestartJobInput { JobId = "job_example", StepId = "review" },
+        new RestartJobResult { JobId = "job_example", StepId = "review" },
         new RulesSearchInput { Query = "login test", Tags = ["tests"], Kind = "known-issue" },
         new RulesSearchResult { Rules = [RuleExample] },
         RuleExample.Scope!,
