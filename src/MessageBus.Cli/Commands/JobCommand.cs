@@ -24,6 +24,7 @@ internal static class JobCommand
         command.Subcommands.Add(Show(host, options));
         command.Subcommands.Add(Change(host, options, false));
         command.Subcommands.Add(Change(host, options, true));
+        command.Subcommands.Add(Restart(host, options));
         command.Subcommands.Add(Open(host, options));
         return command;
     }
@@ -182,6 +183,32 @@ internal static class JobCommand
                 : jobRoute + "/stop";
             var result = await api.SendAsync(HttpMethod.Post, route, null, ct);
             api.Write(result, () => host.Out.WriteLine(retry ? "Step retry requested." : "Job stop requested."));
+            return 0;
+        }, ct));
+        return command;
+    }
+
+    private static Command Restart(CliHost host, CommonOptions options)
+    {
+        var id = new Argument<string>("id") { Description = "The workflow job id." };
+        var step = new Option<string>("--step") { Required = true, Description = "The step to start again from." };
+        var json = ScriptRunner.JsonOption();
+        var command = new Command("restart", "Start a workflow job again from a step and stop its running steps.") { id, step, json };
+        command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
+        {
+            var jobId = parse.GetValue(id)!;
+            var stepId = parse.GetValue(step)!;
+            if (string.IsNullOrWhiteSpace(jobId) || jobId is "." or "..")
+                throw new CliException("Give the job id.", ScriptExitCodes.InvalidInput);
+            if (string.IsNullOrWhiteSpace(stepId) || stepId is "." or "..")
+                throw new CliException("Give the step id.", ScriptExitCodes.InvalidInput);
+
+            using var response = await api.RequestAsync(HttpMethod.Post,
+                $"jobs/{WorkflowHttp.Escape(jobId)}/steps/{WorkflowHttp.Escape(stepId)}/restart", null, ct,
+                notFoundMessage: "No job or step matches those ids.",
+                capability: WorkflowCapabilities.SignedJobRestart, unsupported: "This server does not support job restart from the CLI yet.");
+            api.Write(new JsonObject { ["jobId"] = jobId, ["stepId"] = stepId },
+                () => host.Out.WriteLine("Job restart requested."));
             return 0;
         }, ct));
         return command;

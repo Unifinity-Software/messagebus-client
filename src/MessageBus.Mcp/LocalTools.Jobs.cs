@@ -17,6 +17,10 @@ internal sealed partial class LocalTools
         ? Task.FromResult(false)
         : TargetCapabilities.SupportsWorkflowsAsync(_o.Http, ct);
 
+    private Task<bool> JobRestartSupportedAsync(CancellationToken ct) => _o.Http.BaseAddress is null
+        ? Task.FromResult(false)
+        : TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.SignedJobRestart, ct);
+
     private string WorkflowRoute(string path) => $"api/w/{Uri.EscapeDataString(_ws)}/{path}";
 
     private async Task<ListWorkflowsResult> ListWorkflowsAsync(CancellationToken ct, string? workItem = null)
@@ -81,6 +85,22 @@ internal sealed partial class LocalTools
         };
     }
 
+    private async Task<RestartJobResult> RestartJobAsync(RestartJobInput input, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(input.JobId) || input.JobId is "." or "..")
+            throw McpToolException.Invalid("jobId", "Give the job id.");
+        if (string.IsNullOrWhiteSpace(input.StepId) || input.StepId is "." or "..")
+            throw McpToolException.Invalid("stepId", "Give the step id.");
+        if (!await JobRestartSupportedAsync(ct))
+            throw new McpToolException(new McpError { Code = McpErrorCodes.Unsupported, Message = "This server does not support job restart from MCP yet." });
+
+        using var request = new HttpRequestMessage(HttpMethod.Post,
+            WorkflowRoute($"jobs/{Uri.EscapeDataString(input.JobId)}/steps/{Uri.EscapeDataString(input.StepId)}/restart"));
+        using var response = await _o.Http.SendAsync(request, ct);
+        await EnsureWorkflowSuccessAsync(response, request.Method, "No job or step matches those ids.", "job restart", ct);
+        return new() { JobId = input.JobId, StepId = input.StepId };
+    }
+
     /// <summary>The service's refusal text and optional field, with a fallback for short plain-text bodies.</summary>
     private static async Task<(string? Message, string? Field)> ServiceErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
@@ -113,6 +133,14 @@ internal sealed partial class LocalTools
         string unavailable = WorkflowsUnavailable, string endpoint = "workflow")
     {
         using var response = await _o.Http.SendAsync(request, ct);
+        await EnsureWorkflowSuccessAsync(response, request.Method, unavailable, endpoint, ct);
+        return await response.Content.ReadFromJsonAsync(type, ct)
+            ?? throw new McpToolException(new McpError { Code = McpErrorCodes.Internal, Message = $"The {endpoint} endpoint returned an empty result." });
+    }
+
+    private static async Task EnsureWorkflowSuccessAsync(HttpResponseMessage response, HttpMethod method, string unavailable,
+        string endpoint, CancellationToken ct)
+    {
         if (response.StatusCode == HttpStatusCode.NotFound)
             throw McpToolException.NotFound(unavailable);
         if (!response.IsSuccessStatusCode)
@@ -132,11 +160,9 @@ internal sealed partial class LocalTools
                 Message = message ?? $"The {endpoint} endpoint returned HTTP {(int)response.StatusCode}.",
                 Field = field,
                 Retryable = response.StatusCode == HttpStatusCode.TooManyRequests
-                    || request.Method == HttpMethod.Get && (int)response.StatusCode >= 500,
+                    || method == HttpMethod.Get && (int)response.StatusCode >= 500,
             });
         }
-        return await response.Content.ReadFromJsonAsync(type, ct)
-            ?? throw new McpToolException(new McpError { Code = McpErrorCodes.Internal, Message = $"The {endpoint} endpoint returned an empty result." });
     }
 }
 

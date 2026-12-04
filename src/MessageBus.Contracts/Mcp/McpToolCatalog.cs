@@ -168,6 +168,8 @@ public static class McpToolCatalog
             "Start a job for workItem (such as gh:owner/repo#42) using a workflow id or name. Optional repository (name or clone URL), instructions, limitUsd and runsOn (workspace or owner-runners). Returns the job id and dashboard link immediately.") { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.JobStatus, typeof(JobStatusInput), typeof(JobStatusResult), "Read job progress",
             "Read the job's state, spending, active steps, step runs and dashboard link by jobId.", ReadOnly: true) { Features = McpCatalogFeatures.Workflows },
+        new(McpToolNames.RestartJob, typeof(RestartJobInput), typeof(RestartJobResult), "Start a job again from a step",
+            "Start a workflow job again from stepId. This stops its running steps.") { Features = McpCatalogFeatures.SignedJobRestart },
         new(McpToolNames.FindJob, typeof(FindProjectInput), typeof(FindProjectResult), "Find existing work",
             "Read-only lookup by job key or explicitly claimed tracker item (including HTTPS URLs). Returns a visible job or null. Use status for its tasks.", ReadOnly: true) { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.EnsureJob, typeof(EnsureProjectInput), typeof(EnsureProjectResult), "Find or create a hands-on job",
@@ -197,7 +199,8 @@ public static class McpToolCatalog
         [McpToolNames.Inbox, McpToolNames.Progress, McpToolNames.Settle, McpToolNames.FetchAttachment, McpToolNames.RulesSearch, McpToolNames.RulesPropose];
 
     /// <summary>Features the local server lists a tool for only when the service supports them.</summary>
-    private const McpCatalogFeatures LocalGated = McpCatalogFeatures.Workflows | McpCatalogFeatures.Rules | McpCatalogFeatures.Factories;
+    private const McpCatalogFeatures LocalGated = McpCatalogFeatures.Workflows | McpCatalogFeatures.Rules
+        | McpCatalogFeatures.Factories | McpCatalogFeatures.SignedJobRestart;
 
     private static readonly Dictionary<string, McpToolSpec> ByName = Specs.ToDictionary(s => s.Name, StringComparer.Ordinal);
 
@@ -235,7 +238,7 @@ public static class McpToolCatalog
                             ? s.Description.Replace(VerificationSendDescription, "", StringComparison.Ordinal)
                             : Describe(s, local, features),
             InputSchema = Schema(s.Input, local, features),
-            Annotations = new ToolAnnotations { Title = s.Title, ReadOnlyHint = s.ReadOnly, DestructiveHint = s.Name == McpToolNames.Cancel, OpenWorldHint = false },
+            Annotations = new ToolAnnotations { Title = s.Title, ReadOnlyHint = s.ReadOnly, DestructiveHint = s.Name is McpToolNames.Cancel or McpToolNames.RestartJob, OpenWorldHint = false },
         }),
     ];
 

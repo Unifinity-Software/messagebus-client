@@ -1359,6 +1359,13 @@ The factory and rule-book tools use the same helper.
   `state`, and optional `outcome`, `agent`, `machineId`, `waitingOn`,
   `threadId`, `error`, and `costUsd`. Both job tools use `<server base URL>/jobs/<job id>` for
   the dashboard link.
+- On servers advertising `signedJobRestartV1`, `mbus job restart <job> --step <step>`
+  and the local `restart_job {jobId, stepId}` tool send a signed
+  `POST /api/w/{workspaceId}/jobs/{jobId}/steps/{stepId}/restart`. The empty
+  `202 Accepted` acknowledges starting again from that step and stopping any
+  running steps. The client reports `{jobId, stepId}` and preserves the message on
+  a `409 Conflict`. The service still checks factory access, job ownership or
+  admin rights, and the execution scope. Older services receive no restart request.
 - `find_job`, `ensure_job`, and `complete_job` use the same arguments,
   results and handlers as `find_project`, `ensure_project`, and
   `complete_project`, respectively. The project names stay available as
