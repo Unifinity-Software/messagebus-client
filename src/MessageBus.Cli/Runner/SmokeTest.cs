@@ -167,6 +167,12 @@ internal sealed class SmokeTest(SmokeTestOptions options)
 
             if (steps.Count == 0)
             {
+                if (agent.Kind == AgentKind.Copilot && exit == 1 &&
+                    CopilotModelDiagnostic.Explain(outcome.ErrorText ?? outcome.FinalText ?? LastLine(tail)) is { } modelProblem)
+                {
+                    steps.Add(new SmokeStep("model", false, modelProblem));
+                    return Finish();
+                }
                 if (agent.Kind == AgentKind.Codex)
                 {
                     var diagnostic = (exit != 0 || outcome.ReportedError ? CodexAuthentication.Refusal(outcome, tail) : null)

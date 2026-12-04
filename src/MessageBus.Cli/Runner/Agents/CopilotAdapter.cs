@@ -6,6 +6,20 @@ using MessageBus.Contracts.Roles;
 
 namespace MessageBus.Cli.Runner.Agents;
 
+internal static partial class CopilotModelDiagnostic
+{
+    [System.Text.RegularExpressions.GeneratedRegex("""^(?:The agent(?: stopped unexpectedly and)? exited with code 1\. (?:Its last message: )?)?(?:Execution failed: )?Model "(?<model>[A-Za-z0-9._/-]{1,128})" is not available\.$""")]
+    private static partial System.Text.RegularExpressions.Regex Unavailable();
+
+    internal static string? Explain(string? message)
+    {
+        if (message is null) return null;
+        var match = Unavailable().Match(message.Trim());
+        if (!match.Success) return null;
+        return $"Model \"{match.Groups["model"].Value}\" is not available. Choose an available model with Copilot /model or correct COPILOT_MODEL, then run mbus doctor --smoke --agent copilot and mbus connect --rescan.";
+    }
+}
+
 /// <summary>
 /// GitHub Copilot CLI, headless (the original issue; flags checked against Copilot CLI 1.0.112's command reference):
 /// <c>copilot -p "…" --output-format json --no-ask-user</c> with the profile as <c>--allow-tool</c> and

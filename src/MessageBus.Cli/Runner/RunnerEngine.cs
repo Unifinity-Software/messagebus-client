@@ -178,7 +178,7 @@ public sealed class RunnerEngine : IAsyncDisposable
         _services = new RunServices(options, host, _service, time, _log, _ext.Sandbox, _ext.Bundles, _stopping.Token, _ext.Tools, _ext.RunApprovals, _ext.SendKeptAnswer, _ext.ReturnCommits, _ext.Verification);
         Directory.CreateDirectory(options.WorkRoot);
         _resources = new ResourceMonitor(_ext.ResourceSampler, time,
-            ResourceRoots, _stopping.Token);
+            ResourceRoots, _stopping.Token, _log);
         // Start idle lease heartbeats even when no deliveries arrive.
         _heartbeat = _time.CreateTimer(_ => HeartbeatTick(), null, Timeout.InfiniteTimeSpan, options.DefaultHeartbeat);
         lock (_gate) ScheduleHeartbeat(HeartbeatInterval());

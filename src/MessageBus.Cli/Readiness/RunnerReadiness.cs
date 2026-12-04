@@ -36,7 +36,7 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private Func<CancellationToken, Task>? _rescan;
     private DateTimeOffset? _lastRescan;
-    private readonly ConcurrentDictionary<string, AgentKind> _deliveries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (AgentKind Kind, bool UsesDefault)> _deliveries = new(StringComparer.Ordinal);
     private readonly Dictionary<(AgentKind Kind, string? Account), string> _scanned = [];
     private readonly Dictionary<AgentKind, string> _marked = [];
     private MachineInventory? _inventory;
@@ -100,7 +100,7 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
                 return Tagged(reason);
             }
         }
-        _deliveries[delivery.DeliveryId] = kind;
+        _deliveries[delivery.DeliveryId] = (kind, string.IsNullOrWhiteSpace(delivery.Model));
         return null;
     }
 
@@ -146,7 +146,7 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
     /// Whether a run's failure is the machine's, not the task's: git is macOS's placeholder or missing,
     /// or the agent can't use its sign-in (it answered without using the model). Null when it is the task's.
     /// </summary>
-    internal static (bool WholeMachine, string Reason)? Classify(AgentKind kind, SettleResult result)
+    internal static (bool WholeMachine, string Reason)? Classify(AgentKind kind, SettleResult result, bool usesDefault = true)
     {
         if (result.Status is not (SettleStatus.Failed or SettleStatus.Abandoned) || result.Error is not { Length: > 0 } error)
         {
@@ -159,6 +159,11 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
                 : "git isn't installed on this machine. Fix: install git") + ", then mbus connect --rescan or restart mbus runner.");
         }
         var usedModel = result.Usage is { } usage && usage.TokensIn + usage.TokensOut > 0;
+        if (!usedModel && usesDefault && kind == AgentKind.Copilot && result.ExitCode == 1
+            && CopilotModelDiagnostic.Explain(error) is { } modelProblem)
+        {
+            return (false, modelProblem);
+        }
         if (!usedModel && kind == AgentKind.Codex && CodexAuthentication.Refusal(error) is { } refusal)
         {
             return (false, refusal);
@@ -182,10 +187,11 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
         {
             return settle; // already handed back for its own reason (a declined run approval, the original issue)
         }
-        if (!_deliveries.TryGetValue(settle.DeliveryId, out var kind) || Classify(kind, settle.Result) is not { } verdict)
+        if (!_deliveries.TryGetValue(settle.DeliveryId, out var agentInfo) || Classify(agentInfo.Kind, settle.Result, agentInfo.UsesDefault) is not { } verdict)
         {
             return settle;
         }
+        var kind = agentInfo.Kind;
         lock (_gate)
         {
             foreach (var agent in verdict.WholeMachine ? (_inventory?.Agents.Where(a => a.Found).Select(a => a.Kind) ?? []).Append(kind) : [kind])

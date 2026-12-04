@@ -112,7 +112,7 @@ internal sealed class LinuxResourceSampler : ISystemResourceSampler
         _previous = new Baseline(context.TimeProvider, stamp, host, limits.Cpus, limits.UsageSeconds, limits.UsageKey, processes);
         _rootIdentities = nextIdentities;
         return ValueTask.FromResult(new ResourceSamplingResult(context.TimeProvider.GetUtcNow(), window,
-            partial ? ResourceSampleStatus.Partial : ResourceSampleStatus.Ok, partial ? "read-partial" : null,
+            partial ? ResourceSampleStatus.Partial : ResourceSampleStatus.Ok, limits.Reason ?? (limits.Unknown ? "cgroup-limit-unknown" : partial ? "read-partial" : null),
             new RunnerCpuSample { HostLogicalCpus = host.LogicalCpus, EffectiveCpus = limits.Cpus,
                 LimitSource = limits.CpuSource, UtilizationPercent = utilization },
             new RunnerMemorySample { HostTotalBytes = hostTotal, TotalBytes = limits.Memory,
@@ -126,7 +126,11 @@ internal sealed class LinuxResourceSampler : ISystemResourceSampler
             MemorySource = hostMemory is null ? null : ResourceLimitSource.Host };
         var memberships = Read("/proc/self/cgroup");
         var mounts = Read("/proc/self/mountinfo");
-        if (memberships is null || mounts is null) result.CpuUnknown = result.MemoryUnknown = true;
+        if (memberships is null || mounts is null)
+        {
+            result.Reason = memberships is null ? "cgroup-membership-unreadable" : "cgroup-mountinfo-unreadable";
+            result.CpuUnknown = result.MemoryUnknown = true;
+        }
         else
         {
             var groups = ResolveGroups(memberships, mounts);
@@ -214,6 +218,7 @@ internal sealed class LinuxResourceSampler : ISystemResourceSampler
                     if ((controller is "" or "cpu" or "cpuacct" or "cpuset" or "memory") &&
                         !groups.Any(g => controller == "" ? g.V2 : !g.V2 && g.Controllers.Contains(controller)))
                     {
+                        result.Reason = "cgroup-mount-unresolved";
                         if (controller is "" or "cpu" or "cpuacct" or "cpuset") result.CpuUnknown = true;
                         if (controller is "" or "memory") result.MemoryUnknown = true;
                     }
@@ -221,13 +226,14 @@ internal sealed class LinuxResourceSampler : ISystemResourceSampler
         }
         if (result.CpuUnknown)
         {
-            result.Cpus = null; result.CpuSource = null;
+            result.Cpus = hostCpus; result.CpuSource = hostCpus is null ? null : ResourceLimitSource.Host;
         }
         if (result.MemoryUnknown)
         {
-            result.Memory = null; result.Available = null; result.MemorySource = null;
+            result.Memory = hostMemory; result.Available = hostAvailable;
+            result.MemorySource = hostMemory is null ? null : ResourceLimitSource.Host;
         }
-        if (result.AvailableUnknown) result.Available = null;
+        else if (result.AvailableUnknown) result.Available = null;
         if (hostCpus is null) { result.Cpus = null; result.CpuSource = null; }
         if (hostMemory is null) { result.Memory = null; result.Available = null; result.MemorySource = null; }
         if (result.Available is { } available && result.Memory is { } total) result.Available = Math.Clamp(available, 0, total);
@@ -524,6 +530,7 @@ internal sealed class LinuxResourceSampler : ISystemResourceSampler
         public ResourceLimitSource? MemorySource;
         public double? UsageSeconds;
         public string? UsageKey;
+        public string? Reason;
         public bool CpuUnknown;
         public bool MemoryUnknown;
         public bool AvailableUnknown;

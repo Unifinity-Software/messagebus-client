@@ -303,7 +303,9 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    code (an agent not signed in, a missing tool the user then installed): `retry {threadId, note}` once the cause is fixed. Returned work that
    needs changes: one `task.fix` to the same agent (`agent:<agentId>`) with the original implementation
    thread as its parent. When the fix requires verification, target the original role and include
-   the required checks and its own pinned input commit. After two failed attempts
+   the required checks and its own pinned input commit. Before integrating each revised commit, send
+   its SHA and bundle to `role:code-reviewer` as `task.review.code` with `excludeAuthors: true`.
+   Wait for all configured review gates on that SHA. Send findings back through the same fix loop. After two failed attempts
    on a task, stop that line of work and tell the user. A task that stays queued while its agents
    are online may have been declined: if `status` shows `machine-not-ready`, tell the user what to
    fix on which machine, then `retry` it ([reference/tool-calls.md](reference/tool-calls.md#declines)).
@@ -330,7 +332,8 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    Match the runner's OS, toolchain and permissions to each check. Confirm the reported environment
    and tested SHA, and review the commands, exit statuses and counts or logs against the plan.
    Record missing or incomplete checks as unverified. Send fixes back to workers and redispatch
-   affected checks on the new integrated SHA whenever it changes, including any gates that require
+   required independent reviews and affected checks on the new integrated SHA whenever it changes.
+   Count the task as passed only when review and verification both pass on that SHA, including gates that require
    evidence on the final commit.
 
    If no authorized remote runner can execute a required check, report the check and concrete

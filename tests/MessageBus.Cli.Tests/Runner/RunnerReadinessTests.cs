@@ -89,6 +89,30 @@ public sealed class RunnerReadinessTests
     }
 
     [Fact]
+    public async Task Copilot_default_model_refusal_hands_back_the_delivery_for_an_eligible_agent()
+    {
+        await using var h = new RunnerHarness();
+        await using var runner = await Runner.StartAsync(h);
+        await h.Service.NextInventoryAsync();
+        var task = h.Task("dlv_model", "copilot", directives: d => d["mode"] = "copilot-model-unavailable");
+        var explicitModel = task with { DeliveryId = "dlv_explicit", Model = "example-unavailable" };
+        Assert.True((await runner.DeliverAsync(explicitModel)).Accepted);
+        Assert.Null((await h.Service.SettledAsync(explicitModel.DeliveryId)).Declined);
+
+        Assert.True((await runner.DeliverAsync(task)).Accepted);
+        Assert.Equal(DeclineReason.MachineNotReady, (await h.Service.SettledAsync(task.DeliveryId)).Declined);
+        var inventory = await h.Service.NextInventoryAsync();
+        Assert.Contains("example-unavailable", inventory.Agents.Single(a => a.Kind == AgentKind.Copilot).NotReady);
+        Assert.DoesNotContain("agent:copilot", inventory.Capabilities);
+        Assert.Contains("agent:codex", inventory.Capabilities);
+
+        var fallback = h.Task("dlv_fallback", "codex") with { Model = "example-approved" };
+        Assert.True((await runner.DeliverAsync(fallback)).Accepted);
+        Assert.Equal(SettleStatus.Succeeded, (await h.Service.SettledAsync(fallback.DeliveryId)).Result.Status);
+        Assert.Contains("example-approved", File.ReadAllLines(Path.Combine(h.WorkTreeOf(fallback.DeliveryId), "fake-agent-args.txt")));
+    }
+
+    [Fact]
     public async Task Each_run_gets_the_per_user_tool_folders_that_exist_on_its_PATH()
     {
         await using var h = new RunnerHarness();
@@ -177,7 +201,7 @@ public sealed class RunnerReadinessTests
                 Slots = 2,
                 WorkRoot = h.WorkRoot,
                 KeepRunFolders = true,
-                AgentCommands = new Dictionary<AgentKind, string> { [AgentKind.ClaudeCode] = RunnerHarness.FakeAgentPath, [AgentKind.Codex] = RunnerHarness.FakeAgentPath },
+                AgentCommands = new Dictionary<AgentKind, string> { [AgentKind.ClaudeCode] = RunnerHarness.FakeAgentPath, [AgentKind.Codex] = RunnerHarness.FakeAgentPath, [AgentKind.Copilot] = RunnerHarness.FakeAgentPath },
             };
             home ??= Directory.CreateDirectory(Path.Combine(h.Scratch, "home")).FullName;
             runner._running = RunnerCommand.RunAsync(new Host(h.Service, home, scan),
@@ -239,8 +263,8 @@ public sealed class RunnerReadinessTests
             var inventory = new MachineInventory
             {
                 MachineId = "mch_test", HostName = "test-machine", Os = MachineOs.Linux, Architecture = CpuArchitecture.X64, CliVersion = "0.1.0", Slots = slots,
-                Capabilities = ["os:linux", "agent:claude-code", "agent:codex"],
-                Agents = [new DetectedAgent { Kind = AgentKind.ClaudeCode, Found = true, SignedIn = true }, new DetectedAgent { Kind = AgentKind.Codex, Found = true, SignedIn = true }],
+                Capabilities = ["os:linux", "agent:claude-code", "agent:codex", "agent:copilot"],
+                Agents = [new DetectedAgent { Kind = AgentKind.ClaudeCode, Found = true, SignedIn = true }, new DetectedAgent { Kind = AgentKind.Codex, Found = true, SignedIn = true }, new DetectedAgent { Kind = AgentKind.Copilot, Found = true, SignedIn = true }],
                 ScannedAt = DateTimeOffset.UnixEpoch,
             };
             return Task.FromResult(scan?.Invoke(inventory) ?? inventory);
