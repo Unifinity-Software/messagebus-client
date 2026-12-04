@@ -119,6 +119,10 @@ send {
 }
 ```
 
+A task briefed to push and open a pull request also gets `{ "kind": "repository", "repo":
+"<owner>/<repo>" }` in `refs`: from it the runner asks the service for that repository's
+short-lived token.
+
 `details` (Markdown) always has these sections, filled from the work item, never invented:
 
 1. **Goal** and **Behaviour**: the work item's own words for this task.
@@ -126,12 +130,18 @@ send {
    (`git rev-parse HEAD`), and the files this task owns: it changes no others.
 3. **Acceptance checks**: the exact commands to run and what must pass.
 4. **Out of scope**: the work item's list, plus "anything outside the paths above".
-5. **Return**: "If something got in the way (missing context, code that didn't match the brief, a build or test problem, a refusal, a merge conflict), add it to settle's `friction`: one kind and one sentence per note. Commit on branch `<branch>`. Run the checks. Settle with a one-paragraph summary,
-   the check results, and refs to the branch and head commit. Attach your commits as a git bundle
-   of `<branch>` with `base` `<start commit>`."
+5. **Return**: "If something got in the way (missing context, code that didn't match the brief, a build or test problem, a refusal, a merge conflict), add it to settle's `friction`: one kind and one sentence per note. Commit on branch `<branch>`. Run the checks." Then one of:
+   - "**Push and open a pull request** for `<branch>` against `<base branch>` in `<owner>/<repo>`.
+     Settle with a one-paragraph summary, the check results, and refs to the branch, head commit
+     and pull request. If you can't push, return a git bundle instead and say why."
+   - "**Return a git bundle**: settle with a one-paragraph summary, the check results, and refs to
+     the branch and head commit. Attach your commits as a git bundle of `<branch>` with `base`
+     `<start commit>`."
+
+   Choose per task as [the plan](../SKILL.md#plan-for-parallel-work-first) says (item 6).
 
 `data` carries the same facts for machines: `{workItem, task, branch, baseCommit, checks: [...],
-returns: "git-bundle"}`.
+returns: "pull-request" | "git-bundle"}`.
 For verification-only tasks, use the return instructions below and omit `returns: "git-bundle"`.
 
 - `type`: `task.plan` (to the architect: reply with the approach, the tasks, the files each one
@@ -362,6 +372,11 @@ the required role or capabilities; don't resend to other machines or widen the s
 or busy just keep the task queued.
 
 ## Follow-ups and fixes
+
+A task's pull request whose CI fails goes back to its author as a `task.fix`: name the pull
+request, paste the failing check's output (`gh run view <id> --log-failed`), and attach the branch
+as the pull request has it (`git fetch origin <branch>:<branch>` first), with the same `repository`
+ref. The brief says "push to the same branch"; the pull request updates.
 
 A follow-up bundle gets a notice when its tip lacks the parent's returned commits: call `fetch_attachment` for the attachment it names and send `mbus/<branch>`.
 

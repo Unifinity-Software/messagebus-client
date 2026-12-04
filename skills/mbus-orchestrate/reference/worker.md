@@ -42,7 +42,9 @@ steps own publication and merge. The service follows the outcome to the next ste
    `cancelRequested: true`, stop and settle as `cancelled`.
 4. **Do only the task.** Stay inside the paths and scope the body gives. Note anything else you spot
    in your summary instead of fixing it. Before creating anything outside the run (a pull request, a
-   comment), look for one you already made for this task: a task can be delivered twice.
+   comment), look for one you already made for this task: a task can be delivered twice. In a
+   workflow step (your prompt has a **Workflow step** section), later steps own publication: return
+   a git bundle, never push or open a pull request.
 5. **Check it.** Run the acceptance checks the body lists. Report what you ran and the results;
    never claim a check passed that you didn't run.
    For verification-only tasks, confirm `git rev-parse HEAD` matches the requested SHA and the
@@ -54,7 +56,45 @@ steps own publication and merge. The service follows the outcome to the next ste
 6. **Commit** on the task's branch with a clear message. Never commit secrets or build output.
    For verification-only tasks, skip this step and settle with the evidence and a ref to the tested
    commit.
-7. **Settle once:** Optional `friction: [{kind, note}]` says what made the work harder (at most 12
+7. **Hand the branch back** as the brief's Return section says.
+   - **"Return a git bundle"** (or the brief doesn't say): attach the bundle when you settle.
+   - **"Push and open a pull request":** check first that you can push. The runner never gives a
+     run a GitHub sign-in or `GH_TOKEN`; when your role may push and the workspace has a GitHub
+     connection to the repository, the service issues the run a short-lived token for that one
+     repository, and git's credential helper hands it to git for that repository's HTTPS address.
+     The address is the task's `repository` or `github.*` ref (`https://github.com/<owner>/<repo>.git`,
+     or its own host on GitHub Enterprise); `origin` can be the bundle file, so name the address.
+     This exits 0 only when a push would work:
+
+     ```sh
+     git push --dry-run https://github.com/<owner>/<repo>.git HEAD:refs/heads/<branch>
+     ```
+
+     `transport 'this-role-cannot-push' not allowed` or a pre-push hook refusal means the role
+     can't push; `could not read Username`, `Authentication failed` or a 403 means no write
+     credential for this repository; a missing `git` means there is no git here.
+     With access: look for an open pull request from `<branch>` first (reuse it), push the branch
+     (never the default branch) and open a pull request against the base the brief names, titled
+     from the brief, its body saying what changed and how you checked it. `gh` has no sign-in in a run, so
+     hand it the run's token for each command (POSIX shell; never print the token or put it in a
+     message, file or commit):
+
+     ```sh
+     t="$(printf 'protocol=https\nhost=github.com\npath=<owner>/<repo>.git\n\n' | git credential fill | sed -n 's/^password=//p')"
+     GH_TOKEN="$t" gh pr list --repo <owner>/<repo> --head <branch> --state open
+     git push https://github.com/<owner>/<repo>.git HEAD:refs/heads/<branch>
+     GH_TOKEN="$t" gh pr create --repo <owner>/<repo> --head <branch> --base <base> --title "<title>" --body-file <file>
+     ```
+
+     Without `gh`, call `POST https://api.github.com/repos/<owner>/<repo>/pulls` with that token as
+     a Bearer header (curl or Node.js). Settle with refs to the branch, its head commit and the pull
+     request (`{"kind": "github.pr", "repo": "<owner>/<repo>", "number": <n>, "url": "<url>"}`), no
+     bundle. Pushed but couldn't open the pull request: say so in the summary; the coordinator opens it.
+   - **No access, or the push failed:** return a git bundle as above and say why in the summary
+     (role can't push, no write credential for the repository, no git, or the push error).
+   - **A `task.fix` for a pull request you opened** (CI failed, review findings): fix on the same
+     branch and push again; the pull request updates. Settle with the same pull request ref.
+8. **Settle once:** Optional `friction: [{kind, note}]` says what made the work harder (at most 12
    notes, one sentence of up to 500 characters each). Kinds: `code-mismatch`, `build-or-test`,
    `refused`, `missing-context`, `merge-or-rebase`, `other`. Omit it when nothing got in the way.
    The local tool seals notes into `reply.friction` (creating a reply if needed); only kinds are
@@ -73,13 +113,14 @@ steps own publication and merge. The service follows the outcome to the next ste
 
    - `status`: `succeeded`, `failed` (you couldn't do it; say why), `abandoned` (something another
      attempt may fix, such as a crash or a missing tool), `cancelled`.
-   - Return code with `attach` when the task asks for it (`data.returns: "git-bundle"`). Use the
+   - Return code with `attach` when you hand back a bundle (step 7). Use the
      start commit as `base`, so only your commits travel. If `settle` doesn't offer `attach` (its
      schema has no such field), settle without it and say in the reply that the commits are on
      this machine on `<branch>`; the orchestrator will follow up.
    - Review tasks: no code; put the verdict and each finding (file, line, why, fix) in `reply`,
      blocking findings first.
 
-Never approve or merge a pull request, push to a default branch, or put a credential in a message.
+Never approve or merge a pull request, push to a default branch, force-push a branch this task
+didn't create, or put a credential in a message.
 If the task needs something only a person can decide, settle as `failed` with the question in the
 reply rather than deciding it yourself.
