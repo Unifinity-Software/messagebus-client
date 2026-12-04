@@ -248,6 +248,7 @@ internal static class DoctorCommand
             {
                 Note(name, warning);
             }
+            Note($"{name} models", RunnerFacts.DescribeModels(agent));
             if (!agent.McpConfigured && agent.Kind == AgentKind.ClaudeCode)
             {
                 Bad(name, "it doesn't have the mbus tools, so its tasks can't report back. Fix: mbus connect claude.");

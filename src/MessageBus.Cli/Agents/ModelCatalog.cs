@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using MessageBus.Cli.Connect;
 using MessageBus.Contracts.Machines;
 
@@ -28,12 +29,14 @@ internal sealed record AgentModels(string? Default, IReadOnlyList<string> Models
 /// <item>Codex 0.169 prints its model catalog with <c>codex debug models</c> (<c>{"models":[{"slug", "visibility", "priority"}]}</c>,
 /// the models with <c>visibility: list</c> being the ones its picker offers); it caches the same in <c>~/.codex/models_cache.json</c>.
 /// Its default is <c>model</c> at the top of <c>config.toml</c>.</item>
-/// <item>OpenCode: the runner's configured models (a partial catalog), without inference. Copilot CLI is unknown.</item>
+/// <item>Copilot CLI reports its <c>--model</c> choices from <c>--help</c> when available. With no choices
+/// (as in 1.0.114), it reports only its configured default from <c>COPILOT_MODEL</c> or the user settings.</item>
+/// <item>OpenCode: the runner's configured models (a partial catalog), without inference.</item>
 /// </list>
 /// </summary>
-internal static class ModelCatalog
+internal static partial class ModelCatalog
 {
-    /// <summary>How long <c>codex debug models</c> or <c>agy models</c> may take before falling back.</summary>
+    /// <summary>How long an agent's model probe may take before falling back.</summary>
     internal static readonly TimeSpan CodexListTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Largest catalog file read; anything bigger isn't one.</summary>
@@ -52,6 +55,7 @@ internal static class ModelCatalog
             {
                 AgentKind.ClaudeCode => Claude(locations, env, version),
                 AgentKind.Codex => await CodexAsync(executable, locations, env, cancellationToken).ConfigureAwait(false),
+                AgentKind.Copilot => await CopilotAsync(executable, locations, env, version, cancellationToken).ConfigureAwait(false),
                 AgentKind.OpenCode => OpenCodeSettings.Read(env.Get, locations.HomeDirectory, version).Inventory,
                 AgentKind.Antigravity => await AntigravityAsync(executable, locations, env, cancellationToken).ConfigureAwait(false),
                 _ => AgentModels.Unknown,
@@ -180,6 +184,37 @@ internal static class ModelCatalog
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         return models.Count == 0 ? null : models;
+    }
+
+    // ── GitHub Copilot CLI ──────────────────────────────────────────────────────
+
+    private static async Task<AgentModels> CopilotAsync(string executable, AgentLocations locations, SignInEnvironment env,
+        string? version, CancellationToken cancellationToken)
+    {
+        var fromEnv = env.Get("COPILOT_MODEL");
+        // 1.0.35 split user settings from runtime state in config.json.
+        var settingsFile = Version.TryParse(Numeric(version), out var installed) && installed < new Version(1, 0, 35)
+            ? locations.CopilotConfig
+            : Path.Combine(locations.CopilotDirectory, "settings.json");
+        var configured = !string.IsNullOrWhiteSpace(fromEnv) ? fromEnv.Trim() : ReadString(settingsFile, "model");
+        var listed = await CommandRunner.RunAsync(executable, ["--help"], cancellationToken, CodexListTimeout, environment: env.Added).ConfigureAwait(false) is { ExitCode: 0 } run
+            ? ParseCopilotModels(run.Output)
+            : null;
+        if (listed is null) return AgentModels.OnlyDefault(configured);
+        if (configured is not null && !listed.Contains(configured, StringComparer.Ordinal)) listed.Insert(0, configured);
+        return new AgentModels(configured, listed, Partial: false);
+    }
+
+    // Match the entire choices list attached to this option, including wrapped lines. IDs are quoted in the help.
+    [GeneratedRegex("""(?m)^[ \t]+--model <model>[^\r\n]*\(choices:\s*"(?<id>[a-zA-Z0-9][a-zA-Z0-9._/-]*)"(?:,\s*"(?<id>[a-zA-Z0-9][a-zA-Z0-9._/-]*)")*\s*\)""")]
+    private static partial Regex CopilotChoices();
+
+    internal static List<string>? ParseCopilotModels(string output)
+    {
+        var choices = CopilotChoices().Match(output);
+        return choices.Success
+            ? choices.Groups["id"].Captures.Select(c => c.Value).Distinct(StringComparer.Ordinal).ToList()
+            : null;
     }
 
     // ── Google Antigravity CLI ──────────────────────────────────────────────────
