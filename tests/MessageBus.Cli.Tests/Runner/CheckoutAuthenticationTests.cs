@@ -151,6 +151,18 @@ public sealed class CheckoutAuthenticationTests
             Assert.Equal("password=secret-for-team/app", passwords[main]);
             Assert.Equal("password=secret-for-team/app-tests", passwords[tests]);
             Assert.Contains("- `team/app-tests`: `../app-tests`", TaskPrompt.OtherRepositories(run));
+
+            var commits = new RunCommits(git, run);
+            await commits.CaptureAsync();
+            Assert.False(await commits.HasOtherRepositoryCommitsAsync());
+            var other = run.OtherRepositories[0].Folder;
+            await File.WriteAllTextAsync(Path.Combine(other, "README.md"), "Changed tests", ct);
+            await Git.RunAsync(other, ["add", "README.md"], ct);
+            await Git.RunAsync(other, ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false",
+                "commit", "--quiet", "-m", "Secondary repository change"], ct);
+            commits.InspectAfterExit();
+            Assert.False(await commits.MustKeepAsync());
+            Assert.True(await commits.HasOtherRepositoryCommitsAsync());
         }
         finally { isolation.Ended(run); }
     }
