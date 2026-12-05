@@ -1426,6 +1426,25 @@ In a runner task, the id comes from the task delivery.
 - `SettleResult.rulesApplied` is an optional list of the rule ids the agent
   followed. The runner's final `SettleResult` keeps it whatever the status.
 
+### Combining branches in a run
+
+The runner offers `combine_branches { branches }` in a Git run to orchestrators and roles that
+can edit files and run commands. Give a nonempty list of full local branch refs in dependency
+order, for example `refs/remotes/mbus/part-one` from `fetch_attachment`. The tool uses the
+run's checkout and starts at its current `HEAD`. It does not fetch, push or call the service.
+Merging divergent branches requires Git with `merge-tree --write-tree --stdin` support (Git 2.39 or later).
+
+Success returns `{status: "combined", branch, commit}`, where `branch` is a new local
+`refs/heads/mbus-combined/…` ref and `commit` is its full SHA. If an input conflicts,
+the tool returns `{status: "conflict", branch, mergedBranches, files}` with the conflicting
+input ref, the refs processed before it and the conflicting file paths. Both outcomes leave
+the current branch, index and working files untouched. The tool creates the result branch
+only after all inputs merge successfully.
+
+The runner leaves the Claude Code Skill tool out of runs and does not install or supply skills
+to run agents. Workflow agents get their Orchestrate guidance from the service's step text and
+the role and step instructions.
+
 ### Exhibits from workflow steps
 
 The runner offers `add_exhibit { path?, content?, name?, caption?, kind? }` only for

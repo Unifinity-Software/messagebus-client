@@ -17,6 +17,7 @@ public sealed record LocalServerOptions
     // Runner-owned tools use the existing authenticated transport without depending on the CLI.
     internal Tool? AdditionalRunTool { get; init; }
     internal Func<IDictionary<string, System.Text.Json.JsonElement>?, CancellationToken, Task<CallToolResult>>? CallRunTool { get; init; }
+    internal (Tool Tool, Func<IDictionary<string, System.Text.Json.JsonElement>?, CancellationToken, Task<CallToolResult>> Call)? CombineBranches { get; init; }
     internal Func<IReadOnlyList<Ref>>? ExhibitRefs { get; init; }
     /// <summary>The service, authenticated as this machine; base address the server URL with a trailing slash.</summary>
     public required HttpClient Http { get; init; }
@@ -184,6 +185,7 @@ public static class LocalServer
         var shown = ShownTools(options.Delivery ?? ReadDelivery(options.DeliveryFile));
         var listed = await tools.ListToolsAsync(shown, ct);
         if (options.AdditionalRunTool is { } runTool) listed.Add(runTool);
+        if (options.CombineBranches is { } combine && options.Scope?.CanCombineBranches == true) listed.Add(combine.Tool);
         var server = McpServer.Create(new StreamServerTransport(options.Input, options.Output, "mbus"), new McpServerOptions
         {
             ServerInfo = new Implementation { Name = "mbus", Version = options.ClientVersion },

@@ -75,7 +75,9 @@ collide).
 
 ### In a workflow's Orchestrate step
 
-The step's coordinator decides the split itself.
+The step's coordinator decides the split itself. The runner leaves the Skill tool out of runs
+and does not install or supply skills to run agents. The service's Orchestrate step text and
+the role and step instructions carry the guidance for those runs.
 
 - **Judge the scope first.** Read the work item, the design (if the step received one) and the code
   it touches. Send tightly coupled work as one `role:developer` task when the pieces edit the
@@ -85,15 +87,17 @@ The step's coordinator decides the split itself.
 - **When you split,** write the plan as above and send all ready pieces at once. The queue holds
   pieces until eligible slots open. Every piece's brief says "return a git bundle": later steps
   (Open pull request) own publication. Skip per-piece tester checks when a later step (code review, end-to-end tests)
-  checks the combined branch; the combining developer's test run is the check in any case.
-- **Combine the pieces.** When they are back, send one `role:developer` task with each piece branch
-  attached as its own git bundle: merge them in dependency order, run the repository's tests and
-  return one branch.
-- **Return that branch as this step's branch.** Use `fetch_attachment` on the developer's bundle
-  to get its ref (`refs/remotes/mbus/<branch>`) and full commit SHA. Pass those directly to
+  checks the combined branch. Carry out any required checks on the integrated SHA.
+- **Combine the pieces.** Fetch each returned bundle into the run's checkout with
+  `fetch_attachment`. Call `combine_branches` with the returned refs in the `branches` array
+  in dependency order. On `status: "combined"`, use the returned branch and commit directly.
+  If the tool reports a conflict or is unavailable, send one `role:developer` task with all
+  piece bundles, the dependency order and any reported conflicts. Ask it to integrate the
+  pieces, run the required checks and return one branch. Fetch that bundle to get its ref and SHA.
+- **Return that branch as this step's branch.** Pass the resulting branch ref and full SHA to
   `settle` with a `reply`, a successful result, an allowed `outcome`, and `result.refs` naming the
   branch (`git.branch`) and head (`git.commit`). Set `attach: [{"format": "git-bundle", "path": ".", "branch":
-  "refs/remotes/mbus/<branch>", "expectedHead": "<full SHA>"}]`. Omit `base`. Later steps take the first
+  "<returned ref>", "expectedHead": "<full SHA>"}]`. Omit `base`. Later steps take the first
   git bundle of this step's latest reply as its branch.
 - **Send-backs.** When a later review sends the work back to this step, re-plan only the pieces its
   findings touch, then combine and return again.

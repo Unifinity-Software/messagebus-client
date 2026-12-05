@@ -53,6 +53,16 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
         }
     }
 
+    internal MessageBus.Mcp.LocalServerOptions WithRunTools(MessageBus.Mcp.LocalServerOptions options, string? git)
+    {
+        if (options.Scope is { CanCombineBranches: true } scope)
+        {
+            var combine = new BranchCombiner(scope, Workspace.WorkTree, start => RunToolsServer.InRun(start, this, git, localOnly: true));
+            options = options with { CombineBranches = (BranchCombiner.Tool, combine.CallAsync) };
+        }
+        return WithExhibits(options);
+    }
+
     internal MessageBus.Mcp.LocalServerOptions WithExhibits(MessageBus.Mcp.LocalServerOptions options)
     {
         using var schema = JsonDocument.Parse("""

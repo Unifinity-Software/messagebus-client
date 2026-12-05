@@ -11,6 +11,11 @@ namespace MessageBus.Mcp;
 /// </summary>
 public sealed record RunToolScope
 {
+    internal const string CombineBranches = "combine_branches";
+
+    // A runner-granted capability for the local integration tool, independent of access to other threads.
+    internal bool CanCombineBranches { get; init; }
+
     /// <summary>The task's delivery.</summary>
     public required string DeliveryId { get; init; }
 
@@ -44,6 +49,8 @@ public sealed record RunToolScope
     /// <param name="started">Threads this run started (its own sub-tasks), which it may also name.</param>
     public McpError? Check(string tool, IDictionary<string, JsonElement>? arguments, IReadOnlySet<string> started)
     {
+        if (tool == CombineBranches)
+            return CanCombineBranches ? null : Refuse(null, "This task's run can't combine branches.");
         if (McpToolNames.IsRoleProposal(tool) && ProposalAuthority != ProposalAuthority.ResumedCoordinator)
             return Refuse(null, "This task has no original coordinator authority for role proposals.");
         if (Tools is not null && !Tools.Contains(tool))
