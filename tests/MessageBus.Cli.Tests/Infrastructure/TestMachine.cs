@@ -76,9 +76,7 @@ public sealed class TestMachine : IDisposable
             File.WriteAllText(Path.Combine(Bin, command + ".cmd"), $"@echo off\r\necho {versionOutput}\r\n");
             return;
         }
-        var path = Path.Combine(Bin, command);
-        File.WriteAllText(path, $"#!/bin/sh\necho '{versionOutput}'\n");
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        TestExecutable.Write(Path.Combine(Bin, command), $"#!/bin/sh\necho '{versionOutput}'\n");
     }
 
     /// <summary>
@@ -116,9 +114,7 @@ public sealed class TestMachine : IDisposable
             sh.Append($"  '{arg}') {Print(answer)}\n");
         }
         sh.Append($"  *) {Print(otherwise)}\nesac\n");
-        var path = Path.Combine(folder, command);
-        File.WriteAllText(path, sh.ToString());
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        TestExecutable.Write(Path.Combine(folder, command), sh.ToString());
     }
 
     /// <summary>Writes a file under the home folder.</summary>

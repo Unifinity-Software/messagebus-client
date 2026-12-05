@@ -50,11 +50,7 @@ public sealed class RunPushTests
             // the original issue: an agent that rewrote its git settings on purpose (its own, with no push rewrite and no hook) and pushes
             // over SSH, which would use this machine's SSH agent. A stand-in for ssh on PATH runs git's remote command here.
             var stub = Directory.CreateDirectory(Path.Combine(root, "stub-bin")).FullName;
-            File.WriteAllText(Path.Combine(stub, "ssh"), StubSsh);
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(Path.Combine(stub, "ssh"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
+            TestExecutable.Write(Path.Combine(stub, "ssh"), StubSsh);
             var agentConfig = Path.Combine(root, "agent-gitconfig");
             File.WriteAllText(agentConfig, "[user]\n\tname = Agent\n\temail = agent@example.invalid\n");
             var stubPath = stub;
@@ -155,8 +151,7 @@ public sealed class RunPushTests
             foreach (var hook in new[] { "pre-commit", "pre-push" })
             {
                 var file = Path.Combine(repoHooks, hook);
-                File.WriteAllText(file, $"#!/bin/sh\ncat > /dev/null\n: > ran-{hook}\n");
-                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                TestExecutable.Write(file, $"#!/bin/sh\ncat > /dev/null\n: > ran-{hook}\n");
             }
             Ok(git!, env, work, "config", "core.hooksPath", ".repo-hooks");
             Ok(git!, env, work, "commit", "--quiet", "--allow-empty", "-m", "task work");

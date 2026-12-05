@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Xml.Linq;
 using MessageBus.Cli.Runner.Service;
+using MessageBus.Cli.Tests.Infrastructure;
 using Xunit;
 
 namespace MessageBus.Cli.Tests.Runner;
@@ -210,9 +211,8 @@ public sealed class MacRunnerSupervisorTests
 
         public void WriteSleep(string content)
         {
-            Write("bin/sleep", "#!/bin/sh\n" + content);
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(_directory, "bin", "sleep"),
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var bin = Directory.CreateDirectory(Path.Combine(_directory, "bin"));
+            TestExecutable.Write(Path.Combine(bin.FullName, "sleep"), "#!/bin/sh\n" + content.ReplaceLineEndings("\n") + "\n");
         }
 
         public RunnerServicePlan Plan(IReadOnlyDictionary<string, string>? environment = null)
