@@ -39,6 +39,8 @@ public sealed record SelfUpdaterOptions
     /// </summary>
     public Func<string, string, CancellationToken, Task<string?>> StartCheck { get; init; } = VersionStartCheck.RunAsync;
 
+    internal Func<string, Task>? RefreshSkills { get; init; }
+
     /// <summary>Progress lines.</summary>
     public TextWriter Log { get; init; } = TextWriter.Null;
 }
@@ -220,6 +222,7 @@ public sealed class SelfUpdater(SelfUpdaterOptions options) : IDisposable
         VersionedInstall.CleanUp(target, file, previous);
         await options.Log.WriteLineAsync($"Installed mbus {version} (was {options.CurrentVersion}) in {Path.GetDirectoryName(file)}."
             + (previous is null ? "" : $" The one before stays in {Path.GetDirectoryName(previous)}.")).ConfigureAwait(false);
+        if (options.RefreshSkills is { } refresh) await refresh(file).ConfigureAwait(false);
         return UpdateResult.Installed;
     }
 
