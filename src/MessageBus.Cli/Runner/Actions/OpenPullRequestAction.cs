@@ -21,8 +21,8 @@ internal sealed class OpenPullRequestAction(
     private static readonly HttpClient AzureDevOps = new(new HttpClientHandler { AllowAutoRedirect = false });
     private static readonly Uri AzureDevOpsApi = new("https://dev.azure.com/");
     private static readonly Regex MentionPrefix = new(
-        @"(?<!\w)(?:@|&#0*64(?:;|(?![0-9]))|&#x0*40(?:;|(?![0-9a-f]))|&commat;?)+",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        @"(?<![A-Za-z0-9_])(?i:@|&#0*64(?:;|(?![0-9]))|&#x0*40(?:;|(?![0-9a-f]))|&commat;?)+",
+        RegexOptions.CultureInvariant);
 
     private const string MergeQueueQuery = """
         query($owner: String!, $name: String!, $branch: String!) {
@@ -291,27 +291,34 @@ internal sealed class OpenPullRequestAction(
                 if (string.IsNullOrWhiteSpace(headSha))
                     return AutoMergeFailed(reference, "Git did not return the source branch head SHA.");
 
-                var queued = await SendMutationAsync(graphQl, EnqueueMutation,
-                    new JsonObject { ["pullRequestId"] = nodeId, ["expectedHeadOid"] = headSha }, secret, ct)
-                    .ConfigureAwait(false);
-                if (queued.TryGetProperty("errors", out var enqueueErrors))
+                string refusal;
+                try
                 {
-                    if (existingPull)
-                    {
-                        var queue = await ReadPullQueueAsync(graphQl, nodeId, secret, ct).ConfigureAwait(false);
-                        if (string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
-                            return Opened(reference);
-                    }
-
+                    var queued = await SendMutationAsync(graphQl, EnqueueMutation,
+                        new JsonObject { ["pullRequestId"] = nodeId, ["expectedHeadOid"] = headSha }, secret, ct)
+                        .ConfigureAwait(false);
+                    if (!queued.TryGetProperty("errors", out var enqueueErrors))
+                        return queued.GetProperty("data").GetProperty("enqueuePullRequest")
+                            .GetProperty("mergeQueueEntry").GetProperty("id").ValueKind == JsonValueKind.String
+                            ? Opened(reference)
+                            : AutoMergeFailed(reference, "GitHub did not confirm the pull request was enqueued.");
                     var queueNote = GitHubErrorNote(enqueueErrors, secret, out _);
-                    return AutoMergeFailed(reference, queueNote is null
+                    refusal = queueNote is null
                         ? note ?? "GitHub did not enqueue the pull request."
-                        : $"GitHub refused to enqueue the pull request: {queueNote}");
+                        : $"GitHub refused to enqueue the pull request: {queueNote}";
                 }
-                return queued.GetProperty("data").GetProperty("enqueuePullRequest")
-                    .GetProperty("mergeQueueEntry").GetProperty("id").ValueKind == JsonValueKind.String
-                    ? Opened(reference)
-                    : AutoMergeFailed(reference, "GitHub did not confirm the pull request was enqueued.");
+                catch (HttpRequestException ex) when (ex.StatusCode is not null && !ct.IsCancellationRequested)
+                {
+                    refusal = FailureReason(operation, ex);
+                }
+
+                if (existingPull)
+                {
+                    var queue = await ReadPullQueueAsync(graphQl, nodeId, secret, ct).ConfigureAwait(false);
+                    if (string.Equals(queue.Head, headSha, StringComparison.OrdinalIgnoreCase))
+                        return Opened(reference);
+                }
+                return AutoMergeFailed(reference, refusal);
             }
 
             if (!cleanStatus && !await IsCleanPullRequestAsync(pullPath, secret, ct).ConfigureAwait(false))
@@ -645,7 +652,7 @@ internal sealed class OpenPullRequestAction(
         }
 
         const int descriptionLimit = 4000;
-        var template = await ReadLocalTextAsync(context.WorkDirectory, [".github"], "pull_request_template.md", ct)
+        var template = await RunnerGit.ReadPullRequestTemplateAsync(context.WorkDirectory, parameters.Base, ct)
             .ConfigureAwait(false);
         if (SecretScanner.Scan(template).Count > 0) throw new RunnerGit.CredentialInOutputException();
         var templateSection = string.IsNullOrWhiteSpace(template) ? "" : "\n\n" + template.TrimEnd().ReplaceLineEndings("\n");
@@ -697,12 +704,7 @@ internal sealed class OpenPullRequestAction(
         return description;
     }
 
-    private static string StripMentions(string text) =>
-        MentionPrefix.Replace(text, prefix =>
-        {
-            var end = prefix.Index + prefix.Length;
-            return end < text.Length && char.IsAsciiLetterOrDigit(text[end]) ? "" : prefix.Value;
-        });
+    private static string StripMentions(string text) => MentionPrefix.Replace(text, "");
 
     private static void AppendStepText(StringBuilder section, string step, string text) =>
         section.Append("### ").Append(step).Append("\n\n")
@@ -763,7 +765,7 @@ internal sealed class OpenPullRequestAction(
         ReadLocalTextAsync(context.InputsWorkTree ?? context.WorkDirectory, [".mbus", "inputs", step], name, ct, MessageLimits.MaxBodyBytes);
 
     private static async Task<string?> ReadLocalTextAsync(string root, string[] directories, string name, CancellationToken ct,
-        int maxCharacters = 65536)
+        int maxCharacters)
     {
         var directory = root;
         foreach (var part in directories)

@@ -93,7 +93,15 @@ internal sealed record PullRequestReport(string? HowTested = null, string? DocsI
                         i++;
                         continue;
                     }
-                    if (isFence && !heading.Success) break;
+                    if (isFence)
+                    {
+                        if (heading.Success && value.Length == 0)
+                        {
+                            value.Append(raw);
+                            i++;
+                        }
+                        break;
+                    }
                     if (Heading.IsMatch(next)
                         || KeyLine.IsMatch(next) || ReportLine.IsMatch(next)
                         || next.Length == 0)
