@@ -429,20 +429,18 @@ public sealed partial class RunWorkspace : IDisposable
 
     internal string? ReadyNuGetPackages { get; set; }
 
-    internal async Task PrepareDependenciesAsync(TaskDelivery delivery, PermissionProfile profile, TimeProvider time, Func<string, string?> locate,
-        Func<ProcessLaunch, ProcessLaunch> wrap, Func<ProcessLaunch, CancellationToken, Task<int>> execute, CancellationToken ct)
+    internal async Task PrepareDependenciesAsync(TaskDelivery delivery, bool personalMachine, PermissionProfile profile, TimeProvider time,
+        Func<string, string?> locate, Func<ProcessLaunch, ProcessLaunch> wrap,
+        Func<ProcessLaunch, CancellationToken, Task<int>> execute, CancellationToken ct)
     {
-        if (SessionFolder is not null || delivery.RunEnvironment.Checkout == CheckoutMode.Empty
+        if (!personalMachine || SessionFolder is not null || delivery.RunEnvironment.Checkout == CheckoutMode.Empty
             || !profile.CanEditFiles || !profile.CanRunCommands || profile.Network == NetworkAccess.None
-            || locate("git") is not { } git || locate("npm") is not { } npm)
+            || delivery.Envelope.Sender.SubjectId is not { Length: > 0 } sender
+            || locate("git") is not { } git)
             return;
 
-        var workRoot = Path.GetDirectoryName(Root)!;
-        var sender = delivery.Envelope.Sender;
-        var scope = ReadyDependencies.Hash(delivery.Envelope.WorkspaceId, delivery.Envelope.ProjectId ?? "", delivery.ProjectOwner ?? "",
-            sender.SubjectId ?? sender.ApiKeyId ?? delivery.Envelope.Source, profile.Network.ToString(),
-            string.Join('\n', (profile.AllowedHosts ?? []).Order(StringComparer.Ordinal)));
-        var store = new ReadyCopyStore(workRoot, time);
+        var scope = ReadyDependencies.Hash(delivery.Envelope.WorkspaceId, sender);
+        var store = new ReadyCopyStore(Path.GetDirectoryName(Root)!, time);
         var primary = RunnerGit.RepositoryRef(delivery.Envelope.Refs) is { } reference ? RepositoryUrl(reference) : null;
         await PrepareAsync(WorkTree, primary).ConfigureAwait(false);
         foreach (var other in OtherRepositories.Where(other => other.Error is null))
@@ -450,59 +448,86 @@ public sealed partial class RunWorkspace : IDisposable
 
         async Task PrepareAsync(string checkout, string? repository)
         {
-            if (repository is null || !Directory.Exists(Path.Combine(checkout, ".git"))) return;
+            if (repository is null || !RunToolScope.IsInside(Root, checkout)
+                || !Directory.Exists(Path.Combine(checkout, ".git"))) return;
             try
             {
-                var launch = new ProcessLaunch
-                {
-                    FileName = npm,
-                    WorkingDirectory = checkout,
-                    Arguments = ["ci", "--ignore-scripts", "--no-audit", "--no-fund",
-                        "--userconfig=/dev/null", "--globalconfig=/dev/null"],
-                    Environment = new Dictionary<string, string?> { ["npm_config_cache"] = Path.Combine(CacheDirectory, "npm") },
-                };
-                if (!ReadyDependencies.HasIsolatedInstall(wrap(launch), workRoot)) return;
-
                 var (status, statusError) = await RunGitAsync(git,
-                    ["-C", checkout, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"], wrap, ct).ConfigureAwait(false);
+                    ["-C", checkout, "status", "--porcelain", "--untracked-files=normal", "--ignored=matching"], wrap, ct).ConfigureAwait(false);
                 if (statusError is not null || status.Length != 0) return;
-                var (files, error) = await RunGitAsync(git,
-                    ["-C", checkout, "ls-files", "--stage", "-z"], wrap, ct).ConfigureAwait(false);
-                if (error is not null || files.Length == 0 || files.Split('\0', StringSplitOptions.RemoveEmptyEntries)
-                    .Any(entry => !entry.StartsWith("100", StringComparison.Ordinal) || !entry.Split('\t', 2)[0].EndsWith(" 0", StringComparison.Ordinal))
-                    || !ReadyDependencies.CanInstall(checkout, out var inputs))
-                    return;
-
-                var modules = Path.Combine(checkout, "node_modules");
-                if (Path.Exists(modules)) return;
-                var artifact = new ReadyCopyStore.Artifact(modules, checkout, "node_modules");
-                var node = locate("node");
-                var fingerprint = ReadyDependencies.Hash(inputs, npm, File.GetLastWriteTimeUtc(npm).ToString("O"),
-                    node ?? "", node is null ? "" : File.GetLastWriteTimeUtc(node).ToString("O"));
-                var key = ReadyDependencies.Hash(scope, repository, files, fingerprint);
-                if (store.Restore(key, fingerprint, [artifact], ct))
-                {
-                    GitLog?.Invoke("Reused prepared npm dependencies.");
-                    return;
-                }
-
-                GitLog?.Invoke("Preparing npm dependencies.");
-                var prepared = false;
-                try
-                {
-                    prepared = await execute(launch, ct).ConfigureAwait(false) == 0 && ReadyDependencies.CanReuseInstalled(modules);
-                    ct.ThrowIfCancellationRequested();
-                }
-                finally
-                {
-                    if (!prepared) TryDelete(modules);
-                }
-                if (prepared) store.Save(key, fingerprint, [artifact], ct);
+                var (output, error) = await RunGitAsync(git,
+                    ["-C", checkout, "ls-files", "-z"], wrap, ct).ConfigureAwait(false);
+                if (error is not null) return;
+                var files = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                var cache = Path.Combine(CacheDirectory, "ready", Path.GetFileName(checkout));
+                foreach (var install in ReadyDependencies.Detect(checkout, Root, cache, files).ToArray())
+                    await PrepareInstallAsync(checkout, repository, files, install).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
-                GitLog?.Invoke("Couldn't prepare npm dependencies. The run can install them in its checkout.");
+                GitLog?.Invoke("Couldn't prepare dependencies. The run can install them in its checkout.");
             }
+        }
+
+        async Task PrepareInstallAsync(string checkout, string repository, string[] files, ReadyDependencies.Install install)
+        {
+            if (locate(install.Manager) is not { } command || install.Artifacts.Any(item => Path.Exists(item.Path) || !RunToolScope.IsInside(item.Boundary, item.Path))
+                || ReadyDependencies.Fingerprint(checkout, files, install.Manager) is not { } inputs)
+                return;
+
+            var node = install.Manager == "dotnet" ? null : locate("node");
+            var key = ReadyDependencies.Hash("ready-v2", scope, repository, install.Manager, inputs, command,
+                File.GetLastWriteTimeUtc(command).ToString("O"), node ?? "", node is null ? "" : File.GetLastWriteTimeUtc(node).ToString("O"),
+                profile.Network.ToString(), string.Join('\n', (profile.AllowedHosts ?? []).Order(StringComparer.Ordinal)));
+            using var gate = await store.LockPreparationAsync(key, ct).ConfigureAwait(false);
+            var hit = store.Restore(key, install.Artifacts, ct);
+            if (hit)
+                GitLog?.Invoke($"Reused prepared {install.Manager} dependencies.");
+            if (hit && !install.Replay) return;
+
+            if (!hit) GitLog?.Invoke($"Preparing {install.Manager} dependencies.");
+            var prepared = false;
+            try
+            {
+                prepared = await execute(new ProcessLaunch
+                {
+                    FileName = command,
+                    WorkingDirectory = checkout,
+                    Arguments = install.Arguments,
+                    Environment = install.Environment,
+                }, ct).ConfigureAwait(false) == 0;
+                ct.ThrowIfCancellationRequested();
+            }
+            finally
+            {
+                if (!prepared)
+                    foreach (var artifact in install.Artifacts)
+                        if (RunToolScope.IsInside(artifact.Boundary, artifact.Path)) TryDelete(artifact.Path);
+            }
+
+            if (!prepared || !RunToolScope.IsInside(Root, checkout)) return;
+            if (install.Manager == "dotnet" && checkout == WorkTree)
+                ReadyNuGetPackages = install.Artifacts[0].Path;
+            if (!hit && (install.Replay || await OnlyDependencyOutputsAsync(checkout, install.Artifacts).ConfigureAwait(false)))
+                store.Save(key, install.Artifacts, ct);
+        }
+
+        async Task<bool> OnlyDependencyOutputsAsync(string checkout, IReadOnlyList<ReadyCopyStore.Artifact> artifacts)
+        {
+            // A lifecycle script can generate files outside node_modules. A snapshot would silently
+            // omit those files on the next run, so only reuse installs whose checkout changes fit in it.
+            var (status, error) = await RunGitAsync(git,
+                ["-C", checkout, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames"],
+                wrap, ct).ConfigureAwait(false);
+            if (error is not null) return false;
+
+            return status.Split('\0', StringSplitOptions.RemoveEmptyEntries).All(entry =>
+                (entry.StartsWith("?? ", StringComparison.Ordinal) || entry.StartsWith("!! ", StringComparison.Ordinal))
+                && artifacts.Any(artifact =>
+                {
+                    var directory = Path.GetRelativePath(checkout, artifact.Path).Replace(Path.DirectorySeparatorChar, '/') + "/";
+                    return entry.AsSpan(3).StartsWith(directory, StringComparison.Ordinal);
+                }));
         }
     }
 

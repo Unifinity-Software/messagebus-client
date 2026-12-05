@@ -125,17 +125,18 @@ never needs the key.
 
 ## Runner dependency preparation
 
-On Linux runners using the bubblewrap OS sandbox, the runner can prepare npm
-dependencies on a fresh checkout before setup and agent launch. It requires a
-version 2 or 3 npm lockfile with integrity-pinned public npm registry packages.
-Projects with lifecycle scripts, npm workspaces, custom project npm configuration,
-or competing lockfiles use the task's normal dependency setup. Other package managers
-and isolation modes also use normal setup.
+On personal machines, the runner can prepare dependencies before setup and agent
+launch for fresh checkouts with npm, pnpm, Yarn, or NuGet lockfiles. Installs use
+the run's sandbox and network policy, including when they run lifecycle scripts.
+Shared runners use the task's normal dependency setup.
 
-Each task receives its own writable copy. Reuse requires matching checkout contents,
-toolchain and task scope within the same runner process. The runner stores snapshots
-under `.ready-copies` in its work root, keeps up to 4 GiB, and sweeps entries after
-14 days of disuse.
+Each task uses private writable dependency directories. Reuse is scoped to the
+sender, workspace, repository, and matching install inputs. For pnpm, modern
+Yarn, and .NET, the runner copies the package cache and runs the package manager
+to regenerate checkout-specific files. If npm or classic Yarn generates extra
+files outside its dependency folders, the runner prepares that checkout each time.
+Snapshots survive runner restarts under
+`.ready-copies` in the work root, with a 4 GiB limit and expiry after 14 days of disuse.
 
 ## Environment variables
 

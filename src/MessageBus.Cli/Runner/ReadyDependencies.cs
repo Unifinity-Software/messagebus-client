@@ -1,116 +1,105 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
+using MessageBus.Mcp;
 
 namespace MessageBus.Cli.Runner;
 
 internal static class ReadyDependencies
 {
-    internal static bool HasIsolatedInstall(ProcessLaunch wrapped, string workRoot)
+    internal sealed record Install(string Manager, string[] Arguments, Dictionary<string, string?> Environment,
+        ReadyCopyStore.Artifact[] Artifacts, bool Replay = false);
+
+    internal static IEnumerable<Install> Detect(string checkout, string runRoot, string cache, string[] files)
     {
-        // LinuxSandbox hides the work root before binding the run back in. Its PID namespace also
-        // ends descendants before the wrapped install returns. Basic isolation supplies neither.
-        var arguments = wrapped.Arguments;
-        if (arguments.Count < 2 || arguments[0] != "--new-session" || arguments[1] != "--unshare-pid")
-            return false;
-        var resolvedRoot = Sandbox.MacSandbox.RealPath(workRoot);
-        for (var i = 2; i < arguments.Count - 1 && arguments[i] != "--chdir"; i++)
-            if (arguments[i] == "--tmpfs" && arguments[i + 1] == resolvedRoot)
-                return true;
-        return false;
-    }
+        bool Has(string name) => files.Contains(name, StringComparer.Ordinal);
+        var modules = files.Where(file => Path.GetFileName(file) == "package.json")
+            .Select(file => Path.Combine(Path.GetDirectoryName(file) ?? "", "node_modules"))
+            .Select(path => new ReadyCopyStore.Artifact(Path.Combine(checkout, path), checkout, Path.Combine("node", path)))
+            .ToArray();
 
-    internal static bool CanInstall(string checkout, out string inputs)
-    {
-        inputs = "";
-        if (new[] { ".npmrc", "binding.gyp", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb" }
-            .Any(name => Path.Exists(Path.Combine(checkout, name))))
-            return false;
-
-        var manifestPath = Path.Combine(checkout, "package.json");
-        var shrinkwrap = Path.Combine(checkout, "npm-shrinkwrap.json");
-        var lockPath = Path.Exists(shrinkwrap) ? shrinkwrap : Path.Combine(checkout, "package-lock.json");
-        if (!File.Exists(manifestPath) || !File.Exists(lockPath)) return false;
-
-        var manifestText = File.ReadAllText(manifestPath);
-        using var manifest = JsonDocument.Parse(manifestText);
-        if (manifest.RootElement.ValueKind != JsonValueKind.Object
-            || manifest.RootElement.TryGetProperty("workspaces", out _)
-            || manifest.RootElement.TryGetProperty("overrides", out _)
-            || !HasRegistryDependencySpecs(manifest.RootElement)
-            || NeedsLifecycleScripts(manifest.RootElement))
-            return false;
-
-        var lockText = File.ReadAllText(lockPath);
-        using var lockfile = JsonDocument.Parse(lockText);
-        inputs = Hash(manifestText, lockText);
-        return lockfile.RootElement.ValueKind == JsonValueKind.Object
-            && lockfile.RootElement.TryGetProperty("lockfileVersion", out var version)
-            && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var number) && number is 2 or 3
-            && lockfile.RootElement.TryGetProperty("packages", out var packages) && packages.ValueKind == JsonValueKind.Object
-            && packages.TryGetProperty("", out var root) && root.ValueKind == JsonValueKind.Object
-            && packages.EnumerateObject().All(package => IsRegistryPackage(package.Value, package.Name.Length == 0));
-    }
-
-    internal static bool CanReuseInstalled(string modules)
-    {
-        if (!Directory.Exists(modules)) return true;
-        var options = new EnumerationOptions
+        if (Has("package.json"))
         {
-            RecurseSubdirectories = true,
-            AttributesToSkip = FileAttributes.ReparsePoint,
-        };
-        foreach (var path in Directory.EnumerateFiles(modules, "*", options))
-        {
-            // The lockfile can omit a script marker, including for npm's implicit node-gyp install.
-            if (Path.GetFileName(path) == "binding.gyp") return false;
-            if (Path.GetFileName(path) != "package.json") continue;
-            using var manifest = JsonDocument.Parse(File.ReadAllText(path));
-            if (manifest.RootElement.ValueKind != JsonValueKind.Object || NeedsLifecycleScripts(manifest.RootElement))
-                return false;
+            if (Has("pnpm-lock.yaml"))
+            {
+                // pnpm creates junctions on Windows. Rebuild its links from a private copy of its store.
+                yield return PackageCache("pnpm", ["install", "--frozen-lockfile", "--prefer-offline", "--store-dir",
+                    Path.Combine(cache, "pnpm")], []);
+            }
+            else if (Has("yarn.lock") && RunToolScope.IsInside(checkout, Path.Combine(checkout, "yarn.lock")))
+            {
+                var modern = Has(".yarnrc.yml") || File.ReadLines(Path.Combine(checkout, "yarn.lock"))
+                    .Any(line => line == "__metadata:");
+                var environment = new Dictionary<string, string?> { ["YARN_CACHE_FOLDER"] = Path.Combine(cache, "yarn") };
+                if (modern)
+                {
+                    environment["YARN_ENABLE_GLOBAL_CACHE"] = "false";
+                    yield return PackageCache("yarn", ["install", "--immutable"], environment);
+                }
+                else
+                {
+                    yield return new("yarn", ["install", "--frozen-lockfile", "--non-interactive"], environment, modules);
+                }
+            }
+            else if (Has("package-lock.json") || Has("npm-shrinkwrap.json"))
+            {
+                yield return new("npm", ["ci", "--no-audit", "--no-fund"],
+                    new() { ["npm_config_cache"] = Path.Combine(cache, "npm") }, modules);
+            }
         }
-        return true;
-    }
 
-    private static bool IsRegistryPackage(JsonElement package, bool root) =>
-        package.ValueKind == JsonValueKind.Object
-        && (!package.TryGetProperty("hasInstallScript", out var script) || script.ValueKind == JsonValueKind.False)
-        && !package.TryGetProperty("link", out _)
-        && HasRegistryDependencySpecs(package)
-        && (root || package.TryGetProperty("resolved", out var resolved) && resolved.ValueKind == JsonValueKind.String
-            && Uri.TryCreate(resolved.GetString(), UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
-            && uri.Host == "registry.npmjs.org" && uri.IsDefaultPort && uri.UserInfo.Length == 0
-            && package.TryGetProperty("integrity", out var integrity) && integrity.ValueKind == JsonValueKind.String
-            && HasSha512Integrity(integrity.GetString()!));
-
-    private static bool HasSha512Integrity(string integrity)
-    {
-        const string prefix = "sha512-";
-        Span<byte> digest = stackalloc byte[64];
-        return integrity.StartsWith(prefix, StringComparison.Ordinal)
-            && Convert.TryFromBase64Chars(integrity.AsSpan(prefix.Length), digest, out var length)
-            && length == digest.Length;
-    }
-
-    private static bool HasRegistryDependencySpecs(JsonElement manifest)
-    {
-        foreach (var field in new[] { "dependencies", "devDependencies", "optionalDependencies", "peerDependencies" })
+        if (files.Any(file => Path.GetFileName(file) == "packages.lock.json"))
         {
-            if (!manifest.TryGetProperty(field, out var dependencies)) continue;
-            if (dependencies.ValueKind != JsonValueKind.Object || dependencies.EnumerateObject().Any(dependency =>
-                dependency.Value.ValueKind != JsonValueKind.String || !IsRegistrySpec(dependency.Value.GetString()!)))
-                return false;
+            var solutions = files.Where(file => Path.GetExtension(file) is ".sln" or ".slnx" && !file.Contains('/')).ToArray();
+            var projects = files.Where(IsProject).ToArray();
+            var target = solutions.Length == 1 ? solutions[0] : projects.Length == 1 ? projects[0] : null;
+            if (target is not null)
+            {
+                var packages = Path.Combine(cache, "dotnet");
+                yield return PackageCache("dotnet",
+                    ["restore", "./" + target, "--locked-mode", "--disable-build-servers", "--packages", packages],
+                    new()
+                    {
+                        ["NUGET_PACKAGES"] = packages,
+                        ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(cache, "nuget-http"),
+                        ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(cache, "nuget-plugins"),
+                    });
+            }
         }
-        return true;
 
-        static bool IsRegistrySpec(string spec) => !spec.TrimStart().StartsWith('.')
-            && spec.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '.' or '*' or '~' or '^' or '<' or '>' or '=' or '|' or '-' or '+');
+        Install PackageCache(string manager, string[] arguments, Dictionary<string, string?> environment) =>
+            new(manager, arguments, environment, [new(Path.Combine(cache, manager), runRoot, manager)], Replay: true);
     }
 
-    private static bool NeedsLifecycleScripts(JsonElement manifest) =>
-        manifest.TryGetProperty("scripts", out var scripts)
-        && (scripts.ValueKind != JsonValueKind.Object || scripts.EnumerateObject().Any(script =>
-            script.Name is "preinstall" or "install" or "postinstall" or "prepublish" or "preprepare" or "prepare" or "postprepare"));
+    internal static string? Fingerprint(string checkout, string[] files, string manager)
+    {
+        var values = new List<string>();
+        foreach (var file in files.Where(file => IsInput(file, manager)).Order(StringComparer.Ordinal))
+        {
+            var path = Path.Combine(checkout, file);
+            if (!RunToolScope.IsInside(checkout, path)) return null;
+            using var input = File.OpenRead(path);
+            values.Add(file);
+            values.Add(Convert.ToHexString(SHA256.HashData(input)));
+        }
+        return Hash([.. values]);
+    }
+
+    private static bool IsInput(string file, string manager)
+    {
+        var name = Path.GetFileName(file);
+        return manager == "dotnet"
+            ? IsProject(file) || Path.GetExtension(file) is ".sln" or ".slnx" or ".props" or ".targets"
+                || name.Equals("nuget.config", StringComparison.OrdinalIgnoreCase)
+                || name is "packages.lock.json" or "global.json" or "packages.config" or "Directory.Build.rsp"
+            : name is "package.json" or "package-lock.json" or "npm-shrinkwrap.json" or ".npmrc"
+                or "pnpm-lock.yaml" or "pnpm-workspace.yaml" or ".pnpmfile.cjs" or "pnpmfile.cjs"
+                or "yarn.lock" or ".yarnrc" or ".yarnrc.yml"
+                || file.StartsWith(".yarn/releases/", StringComparison.Ordinal)
+                || file.StartsWith(".yarn/plugins/", StringComparison.Ordinal)
+                || Path.GetExtension(file) == ".patch";
+    }
+
+    private static bool IsProject(string file) => Path.GetExtension(file) is ".csproj" or ".fsproj" or ".vbproj";
 
     internal static string Hash(params string[] values) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', values))));

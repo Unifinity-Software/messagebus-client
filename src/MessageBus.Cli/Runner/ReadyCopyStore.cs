@@ -7,19 +7,34 @@ namespace MessageBus.Cli.Runner;
 /// <summary>Runner-owned dependency snapshots. A run receives copies of files and its own relative links.</summary>
 internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long capacity = 4L * 1024 * 1024 * 1024)
 {
-    private static readonly byte[] SessionKey = RandomNumberGenerator.GetBytes(32);
+    // A fixed number of gates bounds memory even when many different lockfiles pass through.
+    private static readonly SemaphoreSlim[] Preparations = Enumerable.Range(0, 256).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    internal async Task<IDisposable> LockPreparationAsync(string key, CancellationToken ct)
+    {
+        var index = Convert.ToByte(ReadyDependencies.Hash(_root, key)[..2], 16);
+        var gate = Preparations[index];
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        return new Preparation(gate);
+    }
+
+    private sealed class Preparation(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
     private static readonly TimeSpan KeepFor = TimeSpan.FromDays(14);
     private readonly string _root = Path.Combine(workRoot, ".ready-copies");
 
     internal sealed record Artifact(string Path, string Boundary, string Name);
 
-    internal bool Restore(string key, string fingerprint, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
+    internal bool Restore(string key, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
     {
         using var gate = Open(create: false);
         if (gate is null) return false;
         var snapshot = Path.Combine(_root, key);
         var stamp = Path.Combine(snapshot, "fingerprint");
-        if (!IsDirectory(snapshot) || !File.Exists(stamp) || !RunToolScope.IsInside(snapshot, stamp))
+        if (!IsDirectory(snapshot) || !RunToolScope.IsInside(snapshot, stamp) || !File.Exists(stamp)
+            || File.GetLastWriteTimeUtc(stamp) <= time.GetUtcNow() - KeepFor)
             return false;
 
         var pending = new List<Artifact>();
@@ -43,7 +58,7 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
                     created.Add(artifact.Path);
                     CopyTree(new DirectoryInfo(Path.Combine(snapshot, artifact.Name)), artifact.Path, artifact.Boundary, ct);
                 }
-                if (pending.Count > 0 && expected == Authenticate(key, fingerprint, pending, ct))
+                if (pending.Count > 0 && expected == Checksum(key, pending, ct))
                 {
                     File.SetLastWriteTimeUtc(stamp, time.GetUtcNow().UtcDateTime);
                     return true;
@@ -63,12 +78,12 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
         }
     }
 
-    internal void Save(string key, string fingerprint, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
+    internal void Save(string key, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
     {
         using var gate = Open(create: true);
         if (gate is null) return;
-        var sources = artifacts.Where(item => IsDirectory(item.Path) && RunToolScope.IsInside(item.Boundary, item.Path)).ToArray();
-        if (sources.Length != artifacts.Count || sources.Length == 0) return;
+        var sources = artifacts.Where(item => Directory.Exists(item.Path)).ToArray();
+        if (sources.Length == 0 || sources.Any(item => !RunToolScope.IsInside(item.Boundary, item.Path))) return;
         var snapshot = Path.Combine(_root, key);
         var staging = Path.Combine(_root, "staging");
         if (!RunWorkspace.TryDelete(staging)) return;
@@ -93,12 +108,12 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
         if (free < 0) return;
         try
         {
-            var signature = Authenticate(key, fingerprint, sources, ct);
+            var checksum = Checksum(key, sources, ct);
             foreach (var item in sources)
                 CopyTree(new DirectoryInfo(item.Path), Path.Combine(staging, item.Name), staging, ct,
                     sourceBoundary: item.Boundary);
             var stamp = Path.Combine(staging, "fingerprint");
-            File.WriteAllText(stamp, signature);
+            File.WriteAllText(stamp, checksum);
             File.SetLastWriteTimeUtc(stamp, time.GetUtcNow().UtcDateTime);
             Directory.Move(staging, snapshot);
         }
@@ -156,13 +171,12 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
         }
     }
 
-    // Basic or off runners may have shared this work root. Authenticate the actual copies before
-    // exposing them to the task, including file names, executable bits and relative link targets.
-    private static string Authenticate(string key, string fingerprint, IEnumerable<Artifact> artifacts, CancellationToken ct)
+    // Entries belong to one sender in one workspace. A stable checksum detects incomplete or
+    // damaged snapshots while allowing reuse after runner restart.
+    private static string Checksum(string key, IEnumerable<Artifact> artifacts, CancellationToken ct)
     {
-        using var hash = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, SessionKey);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Append(key);
-        Append(fingerprint);
         foreach (var artifact in artifacts.OrderBy(item => item.Name, StringComparer.Ordinal))
         {
             Append(artifact.Name);

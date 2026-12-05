@@ -436,7 +436,7 @@ internal sealed class AgentRun
             }
 
             if (failure is null && verifier is null && Resume is null)
-                await workspace.PrepareDependenciesAsync(Delivery, Profile, _s.Time, _s.Host.LocateCommand, Sandboxed, async (launch, ct) =>
+                await workspace.PrepareDependenciesAsync(Delivery, _s.Host.IsPersonalMachine, Profile, _s.Time, _s.Host.LocateCommand, Sandboxed, async (launch, ct) =>
                 {
                     using var process = AgentProcess.Start(Sandboxed(launch), tailLines: 0);
                     return await WaitForOwnedProcessAsync(sandboxed, process, ct).ConfigureAwait(false);
