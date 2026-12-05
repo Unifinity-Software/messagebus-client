@@ -1308,8 +1308,10 @@ If the service does not advertise `workflows`, the inventory omits all
   and change size under **What changed and why**, **How tested** when reported,
   exhibit evidence when available, a work item reference when available, and
   a `Docs impact: <value>` line. The docs impact defaults to `not reported`.
-  The `.github/pull_request_template.md` on the base branch, when present,
-  follows the docs impact line. The runner prefers `refs/remotes/origin/<base>`
+  A readable, regular `.github/pull_request_template.md` on the base branch
+  follows the docs impact line when it is at most 65,536 characters. The runner
+  omits missing or unusable templates and continues opening the pull request.
+  The runner prefers `refs/remotes/origin/<base>`
   and falls back to `refs/heads/<base>` when the remote-tracking ref is missing.
   Steps can opt in to publishing notes with a string
   `prNotes` property in the reply's structured `data`. The general reply

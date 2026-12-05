@@ -217,6 +217,8 @@ public sealed class OpenPullRequestActionTests
     [InlineData(null, false)]
     [InlineData("local", false)]
     [InlineData("remote", false)]
+    [InlineData("symlink", false)]
+    [InlineData("oversized", false)]
     [InlineData(null, true)]
     public async Task Description_orders_workflow_results_and_appends_base_template(string? templateSource, bool missingBase)
     {
@@ -265,16 +267,19 @@ public sealed class OpenPullRequestActionTests
         if (!missingBase)
         {
             await GitAsync(context.WorkDirectory, "switch", "main");
-            if (templateSource == "remote")
+            if (templateSource is "remote" or "oversized")
             {
-                await CommitTemplateAsync(template);
+                await CommitTemplateAsync(templateSource == "remote" ? template : new string('x', 65537));
                 await GitAsync(context.WorkDirectory, "update-ref", "refs/remotes/origin/main", "HEAD");
             }
             else if (templateSource is null)
             {
                 await GitAsync(context.WorkDirectory, "update-ref", "refs/remotes/origin/main", "HEAD");
             }
-            await CommitTemplateAsync(templateSource == "local" ? template : "Local template @local");
+            if (templateSource == "symlink")
+                await CommitTemplateAsync("other-template.md", symlink: true);
+            else
+                await CommitTemplateAsync(templateSource == "local" ? template : "Local template @local");
         }
         await GitAsync(context.WorkDirectory, "switch", "topic/reviewed");
         await CommitTemplateAsync("Topic template @injected");
@@ -284,7 +289,7 @@ public sealed class OpenPullRequestActionTests
 
         var result = await new OpenPullRequestAction(new Credentials(), http, remote).RunAsync(context, ct);
 
-        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.True(result.Status == SettleStatus.Succeeded, result.Summary);
         Assert.StartsWith("""
             ## Summary
 
@@ -325,13 +330,27 @@ public sealed class OpenPullRequestActionTests
         Assert.DoesNotContain("beyond the summary budget", api.Description);
         Assert.DoesNotContain("Local template", api.Description);
         Assert.DoesNotContain("Topic template", api.Description);
-        Assert.EndsWith(templateSource is not null ? "Docs impact: not reported\n\n" + template : "Docs impact: not reported", api.Description);
+        var expectedEnding = templateSource is "local" or "remote"
+            ? "Docs impact: not reported\n\n" + template
+            : "Docs impact: not reported";
+        Assert.EndsWith(expectedEnding, api.Description);
 
-        async Task CommitTemplateAsync(string contents)
+        async Task CommitTemplateAsync(string contents, bool symlink = false)
         {
-            var github = Directory.CreateDirectory(Path.Combine(context.WorkDirectory, ".github")).FullName;
-            await File.WriteAllTextAsync(Path.Combine(github, "pull_request_template.md"), contents + "\n", ct);
-            await GitAsync(context.WorkDirectory, "add", ".github/pull_request_template.md");
+            const string path = ".github/pull_request_template.md";
+            Directory.CreateDirectory(Path.Combine(context.WorkDirectory, ".github"));
+            await File.WriteAllTextAsync(Path.Combine(context.WorkDirectory, path), symlink ? contents : contents + "\n", ct);
+            if (symlink)
+            {
+                // Store a Git symlink without requiring permission to create a filesystem symlink.
+                await GitAsync(context.WorkDirectory, "config", "core.symlinks", "false");
+                var blob = await GitAsync(context.WorkDirectory, "hash-object", "-w", "--", path);
+                await GitAsync(context.WorkDirectory, "update-index", "--add", "--cacheinfo", $"120000,{blob},{path}");
+            }
+            else
+            {
+                await GitAsync(context.WorkDirectory, "add", path);
+            }
             await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
                 "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
                 "commit", "-m", "Update pull request template");

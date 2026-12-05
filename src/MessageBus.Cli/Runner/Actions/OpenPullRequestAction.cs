@@ -652,8 +652,16 @@ internal sealed class OpenPullRequestAction(
         }
 
         const int descriptionLimit = 4000;
-        var template = await RunnerGit.ReadPullRequestTemplateAsync(context.WorkDirectory, parameters.Base, ct)
-            .ConfigureAwait(false);
+        string? template = null;
+        try
+        {
+            template = await RunnerGit.ReadPullRequestTemplateAsync(context.WorkDirectory, parameters.Base, ct)
+                .ConfigureAwait(false);
+        }
+        catch (IOException) when (!ct.IsCancellationRequested)
+        {
+            // A template that Git cannot read within the file type and size limits is optional.
+        }
         if (SecretScanner.Scan(template).Count > 0) throw new RunnerGit.CredentialInOutputException();
         var templateSection = string.IsNullOrWhiteSpace(template) ? "" : "\n\n" + template.TrimEnd().ReplaceLineEndings("\n");
         if (!github) templateSection = LimitText(templateSection, 1000);
