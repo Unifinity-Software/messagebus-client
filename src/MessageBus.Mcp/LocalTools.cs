@@ -1392,17 +1392,19 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 var attachments = new List<AttachmentRef>(input.Attachments ?? []);
                 var refused = new List<RefusedAttachment>();
                 var sentFullBundle = false;
+                var exclusionsDropped = false;
                 foreach (var (spec, i) in specs.Select((s, i) => (s, i)))
                 {
                     try
                     {
                         var forceFull = fullBundleFriction is not null && spec.Format == AttachmentFormat.GitBundle;
                         var workflowBundle = runnerTask && Delivery?.StepContext is not null && spec.Format == AttachmentFormat.GitBundle;
-                        var exclusions = workflowBundle && !forceFull && spec.Base != ""
-                            ? await ReadWorkflowExclusionsAsync(spec, ct) : null;
+                        (IReadOnlyList<string>? exclusions, var dropped) = workflowBundle && !forceFull && spec.Base != ""
+                            ? await ReadWorkflowExclusionsAsync(spec, ct) : (null, false);
                         var package = forceFull || workflowBundle ? spec with { Base = "" } : await WithTaskBaseAsync(spec, asked, ct);
                         attachments.Add(await PackageAsync(package, to, key, input.ThreadId, $"attach[{i}]", ct, exclusions: exclusions));
                         sentFullBundle |= forceFull;
+                        exclusionsDropped |= dropped;
                     }
                     catch (Exception e) when (runnerTask && !pinned && (e as McpToolException)?.Error.Field != $"attach[{i}].expectedHead"
                         && RefusedAttachment.Why(e) is { } why)
@@ -1418,6 +1420,15 @@ internal sealed partial class LocalTools : IAsyncDisposable
                     input = input with
                     {
                         Reply = fullBundleReply with { Friction = friction },
+                        Result = input.Result with { FrictionKinds = [.. friction.Select(item => item.Kind)] },
+                    };
+                }
+                if (exclusionsDropped && input.Reply is { Friction.Count: < 12 } droppedReply)
+                {
+                    FrictionNote[] friction = [.. droppedReply.Friction, TooManyExclusions];
+                    input = input with
+                    {
+                        Reply = droppedReply with { Friction = friction },
                         Result = input.Result with { FrictionKinds = [.. friction.Select(item => item.Kind)] },
                     };
                 }
@@ -1534,22 +1545,33 @@ internal sealed partial class LocalTools : IAsyncDisposable
 
     internal const string WorkflowExclusionsFile = "workflow-return-exclusions";
 
-    private async Task<IReadOnlyList<string>> ReadWorkflowExclusionsAsync(AttachSpec spec, CancellationToken ct)
+    /// <summary>The largest exclusions file read: about 24,000 remote branches.</summary>
+    internal const long MaxWorkflowExclusionsBytes = 1_000_000;
+
+    private static readonly FrictionNote TooManyExclusions = new()
+    {
+        Kind = "other",
+        Note = "The repository has too many remote branches to leave out of the code bundle, so it carries the branch's whole history.",
+    };
+
+    /// <summary>The remote commits a workflow bundle leaves out; Dropped when there were too many to read.</summary>
+    private async Task<(IReadOnlyList<string> Ids, bool Dropped)> ReadWorkflowExclusionsAsync(AttachSpec spec, CancellationToken ct)
     {
         if (_o.Scope is not { } scope || !string.Equals(Path.TrimEndingDirectorySeparator(LocalPath(spec.Path, "attach.path")),
                 Path.TrimEndingDirectorySeparator(_o.WorkingDirectory), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-            return [];
+            return ([], false);
 
         var file = new FileInfo(Path.Combine(scope.Root, WorkflowExclusionsFile));
         try
         {
-            if (file.LinkTarget is not null || !file.Exists || file.Length is 0 or > 1_000_000) return [];
+            if (file.LinkTarget is not null || !file.Exists || file.Length is 0) return ([], false);
+            if (file.Length > MaxWorkflowExclusionsBytes) return ([], true);
             var ids = await File.ReadAllLinesAsync(file.FullName, ct);
-            return ids.All(id => id.Length is 40 or 64 && id.All(char.IsAsciiHexDigit)) ? ids : [];
+            return (ids.All(id => id.Length is 40 or 64 && id.All(char.IsAsciiHexDigit)) ? ids : [], false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return [];
+            return ([], false);
         }
     }
 

@@ -79,9 +79,15 @@ public static class GitBundles
         }
 
         List<string> args = ["bundle", "create", "--quiet", Path.GetFullPath(outputPath), source];
-        if (exclusions is not null) args.AddRange(exclusions.Select(commit => "^" + commit));
+        IReadOnlyList<string>? revisions = null;
+        if (exclusions is not null)
+        {
+            // One exclusion per remote branch: on standard input, as a thousand of them overflow a Windows command line.
+            args.Add("--stdin");
+            revisions = [.. exclusions.Select(commit => "^" + commit)];
+        }
         else if (@base is not null) args.Add($"^{@base}");
-        await Git.RunAsync(repository, args, ct);
+        await Git.RunAsync(repository, args, revisions, ct);
         var target = $"refs/heads/{branch}";
         var header = ReadHeader(outputPath, source, out var refStart, out var refEnd);
         if (!header.Refs.TryGetValue(source, out var advertisedHead))
@@ -192,7 +198,9 @@ public static class GitBundles
                 {
                     var refs = missing.Select(commit => (Commit: commit, Ref: prefix + commit)).ToArray();
                     temporaryRefs.AddRange(refs.Select(entry => entry.Ref));
-                    await TryRunAsync(run, [.. fetch, "--", remote, .. refs.Select(entry => $"{entry.Commit}:{entry.Ref}")], ct);
+                    // In batches, to keep each command line well under Windows' 32,767 characters.
+                    foreach (var batch in refs.Chunk(100))
+                        await TryRunAsync(run, [.. fetch, "--", remote, .. batch.Select(entry => $"{entry.Commit}:{entry.Ref}")], ct);
                     missing = await MissingAsync(missing, run, ct);
                     if (missing.Count > 0)
                     {

@@ -1493,8 +1493,9 @@ public sealed class RunnerTaskTests
         var kept = commit && (!canReturn || uploadThrows);
         Assert.Equal(fails || (workflow && kept) ? SettleStatus.Failed : SettleStatus.Succeeded, result.Status);
         if (workflow && kept)
-            Assert.Equal(uploadThrows ? "Couldn't return commits: Upload failed"
-                : "Couldn't return commits: The runner couldn't confirm delivery of the code bundle.", result.Error);
+            Assert.Equal((uploadThrows ? "Couldn't return commits: Upload failed"
+                : "Couldn't return commits: The runner couldn't confirm delivery of the code bundle.")
+                + $" The agent's commits are kept on this runner in {Path.GetDirectoryName(h.WorkTreeOf(task.DeliveryId))} for at least 24 hours.", result.Error);
         await h.Engine.StopAsync(); // completion includes cleanup
 
         Assert.Equal(commit ? 1 : 0, calls);

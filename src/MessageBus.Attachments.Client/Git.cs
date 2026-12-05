@@ -36,7 +36,20 @@ public static class Git
     /// <param name="directory">The working directory (a repository, or any folder for commands that need none).</param>
     /// <param name="args">The arguments, passed as they are (no shell).</param>
     /// <param name="ct">Kills git when cancelled.</param>
-    public static async Task<string> RunAsync(string directory, IEnumerable<string> args, CancellationToken ct = default)
+    public static Task<string> RunAsync(string directory, IEnumerable<string> args, CancellationToken ct = default) =>
+        RunAsync(directory, args, standardInput: null, ct);
+
+    /// <summary>
+    /// Runs <c>git -C <paramref name="directory"/> args…</c> with <paramref name="standardInput"/> written to its standard
+    /// input, one line each; throws <see cref="GitException"/> on a non-zero exit. Lists that come from repository state
+    /// (revisions for <c>--stdin</c>) go this way: on Windows a command line can't exceed 32,767 characters.
+    /// </summary>
+    /// <param name="directory">The working directory (a repository, or any folder for commands that need none).</param>
+    /// <param name="args">The arguments, passed as they are (no shell).</param>
+    /// <param name="standardInput">Lines for git's standard input; null gives git an empty one.</param>
+    /// <param name="ct">Kills git when cancelled.</param>
+    public static async Task<string> RunAsync(string directory, IEnumerable<string> args, IEnumerable<string>? standardInput,
+        CancellationToken ct = default)
     {
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("MBUS_GIT") is { Length: > 0 } git ? git : "git")
         {
@@ -51,6 +64,7 @@ public static class Git
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
         };
         var argList = args.ToList();
         foreach (var arg in argList) start.ArgumentList.Add(arg);
@@ -63,7 +77,7 @@ public static class Git
         Preparer.Value?.Invoke(start);
 
         using var process = Start(start);
-        process.StandardInput.Close();
+        var feed = FeedAsync(process.StandardInput, standardInput, ct);
         var stdout = process.StandardOutput.ReadToEndAsync(ct);
         var stderr = process.StandardError.ReadToEndAsync(ct);
         try
@@ -82,11 +96,13 @@ public static class Git
             // Kill requests termination; disposal does not wait. Do not let a cancelled git
             // keep writing (or holding index.lock) after its caller has moved on.
             await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            await feed.ConfigureAwait(false);
             // An escaped child can keep the redirected pipes open after git exits.
             try { await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
             catch (Exception ex) when (ex is TimeoutException or OperationCanceledException) { }
             throw;
         }
+        await feed;
         var output = await stdout;
         var error = await stderr;
         if (process.ExitCode != 0)
@@ -94,11 +110,44 @@ public static class Git
         return output;
     }
 
+    private static async Task FeedAsync(StreamWriter input, IEnumerable<string>? lines, CancellationToken ct)
+    {
+        try
+        {
+            if (lines is null) return;
+            foreach (var line in lines) await input.WriteAsync((line + "\n").AsMemory(), ct).ConfigureAwait(false);
+            await input.FlushAsync(ct).ConfigureAwait(false);
+        }
+        // Git stopped reading (it failed, or was killed): its exit code and stderr say why.
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { }
+        finally
+        {
+            try { input.Close(); }
+            catch (IOException) { }
+        }
+    }
+
     private static Process Start(ProcessStartInfo start)
     {
         if (!Directory.Exists(start.WorkingDirectory)) throw new GitException("That folder doesn't exist.", input: "path");
-        try { return Process.Start(start) ?? throw new GitException("Couldn't start git. Is it installed and on the PATH?"); }
-        catch (System.ComponentModel.Win32Exception) { throw new GitException("Couldn't start git. Is it installed and on the PATH?"); }
+        try { return Process.Start(start) ?? throw new GitException(StartFailure(start, null)); }
+        catch (System.ComponentModel.Win32Exception e) { throw new GitException(StartFailure(start, e)); }
+    }
+
+    /// <summary>Why <paramref name="start"/> couldn't start, naming the cause: the program missing, or a command line too long.</summary>
+    internal static string StartFailure(ProcessStartInfo start, System.ComponentModel.Win32Exception? error)
+    {
+        // Windows reports ERROR_FILE_NOT_FOUND (2) and ERROR_FILENAME_EXCED_RANGE (206); Unix reports ENOENT (2) and E2BIG (7).
+        var tooLong = OperatingSystem.IsWindows() ? 206 : 7;
+        if (error?.NativeErrorCode == 2)
+            return $"Couldn't start git: {start.FileName} wasn't found. Install git and put it on the PATH, or set MBUS_GIT to its full path.";
+        if (error?.NativeErrorCode == tooLong)
+        {
+            var length = start.FileName.Length + start.ArgumentList.Sum(arg => arg.Length + 3);
+            return $"Couldn't start git: its command line was too long ({start.ArgumentList.Count} arguments, about {length} characters).";
+        }
+        return error is null ? $"Couldn't start git ({start.FileName})."
+            : $"Couldn't start git ({start.FileName}): {error.Message} (error {error.NativeErrorCode}).";
     }
 
     /// <summary>The commit id <paramref name="revision"/> names in <paramref name="repository"/>.</summary>
