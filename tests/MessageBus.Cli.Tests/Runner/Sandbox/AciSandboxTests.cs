@@ -59,6 +59,25 @@ public sealed class AciSandboxTests
         Assert.Equal(allowed, AciEgress.IsPublic(IPAddress.Parse(address)));
 
     [Theory]
+    [InlineData("claude")]
+    [InlineData("opencode")]
+    [InlineData("copilot")]
+    public void Native_harnesses_require_private_procfs(string name)
+    {
+        Assert.Equal(AciSandbox.ProcBackend.Bubblewrap, AciSandbox.SelectProcBackend(name, mountProc: true, hasUserspace: true));
+        Assert.Equal(AciSandbox.ProcBackend.Userspace, AciSandbox.SelectProcBackend(name, mountProc: false, hasUserspace: true));
+        Assert.Equal(AciSandbox.ProcBackend.Unavailable, AciSandbox.SelectProcBackend(name, mountProc: false, hasUserspace: false));
+    }
+
+    [Fact]
+    public void Procfs_selection_preserves_the_codex_and_generic_fallbacks()
+    {
+        Assert.Equal(AciSandbox.ProcBackend.Userspace, AciSandbox.SelectProcBackend("codex", mountProc: false, hasUserspace: true));
+        Assert.Equal(AciSandbox.ProcBackend.Bubblewrap, AciSandbox.SelectProcBackend("codex", mountProc: false, hasUserspace: false));
+        Assert.Equal(AciSandbox.ProcBackend.Bubblewrap, AciSandbox.SelectProcBackend("fixture", mountProc: false, hasUserspace: true));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Protected_launch_passes_the_same_offline_probe_used_at_startup(bool kernelDeniesProcMount)
@@ -115,7 +134,7 @@ public sealed class AciSandboxTests
         RunWorkspace? workspace = null;
         try
         {
-            var options = Options(folder.FullName) with { ProbeAgents = [new("claude", "/usr/local/bin/node")] };
+            var options = Options(folder.FullName) with { ProbeAgents = [new("claude", "/usr/local/bin/claude")] };
             var probe = new RecordedProbe(denyFirst: true);
             sandbox = AciSandbox.TryCreate(options, out var why, probe);
             Assert.True(sandbox is not null, why + "\n" + probe.Failures);

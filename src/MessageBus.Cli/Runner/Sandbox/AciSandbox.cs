@@ -33,14 +33,25 @@ internal sealed class AciSandbox
 
     internal bool EnforcesFilePolicy(string run) => !_mountProc && _userspace?.EnforcesFilePolicy(run) == true;
 
-    // Claude Code's Linux runtime resolves directories via /proc/self/fd.
-    // An empty /proc can make an existing working directory look missing.
-    private static bool NeedsPrivateProc(string name) => name is "claude" or "codex";
+    // Claude Code resolves directories via /proc/self/fd. Use private procfs
+    // for OpenCode and Copilot as well so their native runtimes never see an empty /proc.
+    private static bool NeedsPrivateProc(string name) => name is "claude" or "codex" or "opencode" or "copilot";
 
-    private bool UsesUserspace(string name) => !_mountProc && _userspace is not null && NeedsPrivateProc(name);
+    internal enum ProcBackend { Bubblewrap, Userspace, Unavailable }
+
+    internal static ProcBackend SelectProcBackend(string name, bool mountProc, bool hasUserspace)
+    {
+        if (mountProc || !NeedsPrivateProc(name)) return ProcBackend.Bubblewrap;
+        if (hasUserspace) return ProcBackend.Userspace;
+        // Codex retains its existing fallback, which must pass its own sandbox probe.
+        return name == "codex" ? ProcBackend.Bubblewrap : ProcBackend.Unavailable;
+    }
+
+    private ProcBackend SelectProcBackend(string name) => SelectProcBackend(name, _mountProc, _userspace is not null);
 
     private bool UsesUserspace(AgentKind? kind) =>
-        kind is AgentKind.ClaudeCode or AgentKind.Codex && UsesUserspace(AgentKinds.Command(kind.Value));
+        kind is { } agent && AgentKinds.Launchable.Contains(agent)
+        && SelectProcBackend(AgentKinds.Command(agent)) == ProcBackend.Userspace;
 
     internal string? QuarantineProblem => _userspace?.Problem;
 
@@ -132,6 +143,7 @@ internal sealed class AciSandbox
             ["XDG_STATE_HOME"] = null,
             ["XDG_RUNTIME_DIR"] = null,
         };
+        // The userspace launcher accepts working directories inside the run only.
         if (useUserspace && !_mountProc && _userspace is not null)
             return _userspace.Wrap(launch with { Environment = environment }, run, sockets, Path.Combine(run, "work"), canEditFiles);
         return launch with
@@ -189,6 +201,7 @@ internal sealed class AciSandbox
             privateFixture = Directory.CreateTempSubdirectory("mbus-aci-private-").FullName;
             var run = Directory.CreateDirectory(Path.Combine(root, "run")).FullName;
             Directory.CreateDirectory(Path.Combine(run, "home"));
+            var work = Directory.CreateDirectory(Path.Combine(run, "work")).FullName;
             var other = Directory.CreateDirectory(Path.Combine(root, "other")).FullName;
             var machineKey = Path.Combine(privateFixture, "machine-key");
             var otherFile = Path.Combine(other, "other-run");
@@ -217,20 +230,18 @@ internal sealed class AciSandbox
             var environment = RunEnvironmentScrubber.Build(Environment.GetEnvironmentVariables(), [],
                 new Dictionary<string, string?> { ["PATH"] = "/usr/local/bin:/usr/bin:/bin", ["LC_ALL"] = "C" });
             // Recovery precedes readiness even if this host now supports native
-            // procfs. Backend selection remains a separate per-Codex fallback.
+            // procfs. Backend selection remains a separate per-harness decision.
             if (File.Exists("/usr/local/lib/mbus/gvisor/runsc"))
             {
                 _userspace = AciUserspaceSandbox.TryCreate(options, out var runtimeProblem);
                 if (_userspace is null) return runtimeProblem;
             }
-            ProbeOutcome RunUsing(string file, string[] args, bool userspace = false)
+            ProbeOutcome RunUsing(string file, string[] args, bool userspace = false, string? cwd = null)
             {
-                var launch = new ProcessLaunch { FileName = file, Arguments = args, WorkingDirectory = run, Environment = environment };
+                var launch = new ProcessLaunch { FileName = file, Arguments = args, WorkingDirectory = cwd ?? run, Environment = environment };
                 return runner.Run(new ProbeCommand("protected ACI launch", Wrap(launch, run, sockets, useUserspace: userspace), launch, Sandboxed: true));
             }
             ProbeOutcome Run(string file, params string[] args) => RunUsing(file, args);
-            ProbeOutcome RunAgent(SandboxProbeAgent agent, params string[] args) => RunUsing(agent.Executable, args,
-                userspace: UsesUserspace(agent.Name));
 
             ProbeOutcome Check(string pid, string net, string markerPid, bool userspace = false) =>
                 RunUsing(Node, ["-e", Fixture, "--", machineKey, otherFile, pid, net, markerPid,
@@ -249,7 +260,10 @@ internal sealed class AciSandbox
             foreach (var agent in options.ProbeAgents)
             {
                 string? reason = null;
-                if (UsesUserspace(agent.Name))
+                var backend = SelectProcBackend(agent.Name);
+                var useUserspace = backend == ProcBackend.Userspace;
+                ProbeOutcome RunAgent(params string[] args) => RunUsing(agent.Executable, args, useUserspace, work);
+                if (useUserspace)
                 {
                     var userspaceCheck = CheckWithOutsideProcess(marker =>
                     {
@@ -257,21 +271,23 @@ internal sealed class AciSandbox
                         return Check("userspace", "", "", userspace: true);
                     }, namedMarker: true);
                     if (userspaceCheck.ExitCode != 0 || !userspaceCheck.Output.Contains("aci-fixture-ok", StringComparison.Ordinal))
-                        reason = "The harness did not pass the protected private-procfs boundary check.";
+                        reason = "The harness did not pass the protected private-procfs boundary and working-directory check.";
                 }
-                else if (!_mountProc && agent.Name == "claude")
-                    reason = "Claude Code requires the protected userspace runtime when ACI denies a private procfs mount.";
-                if (reason is null && RunAgent(agent, "--version").ExitCode != 0)
+                else if (backend == ProcBackend.Unavailable)
+                    reason = $"The {agent.Name} harness requires the protected userspace runtime when ACI denies a private procfs mount.";
+                if (reason is null && RunAgent("--version").ExitCode != 0)
                     reason = "The harness did not start inside the protected ACI sandbox.";
-                if (reason is null && !_mountProc && RunAgent(agent, "--help").ExitCode != 0)
-                    reason = "The harness help command failed inside the protected ACI sandbox.";
-                if (reason is null && agent.Name == "codex" && UsesUserspace(agent.Name))
+                if (reason is null && !_mountProc && RunAgent("--help").ExitCode != 0)
+                    reason = useUserspace
+                        ? "The harness help command failed inside the protected ACI userspace sandbox."
+                        : "The harness help command failed inside the protected ACI sandbox with an empty /proc.";
+                if (reason is null && agent.Name == "codex" && useUserspace)
                 {
-                    File.WriteAllText(Path.Combine(run, "work", "aci-probe-source"), "original");
+                    File.WriteAllText(Path.Combine(work, "aci-probe-source"), "original");
                     foreach (var canEdit in new[] { true, false })
                     {
                         var launch = new ProcessLaunch { FileName = Node, Arguments = ["/usr/local/lib/mbus/aci-codex-probe.mjs", agent.Executable, run, canEdit ? "write" : "read"],
-                            WorkingDirectory = Path.Combine(run, "work"), Environment = environment };
+                            WorkingDirectory = work, Environment = environment };
                         var outcome = runner.Run(new ProbeCommand("protected Codex command", Wrap(launch, run, sockets, canEdit, useUserspace: true), launch, Sandboxed: true));
                         if (outcome.ExitCode != 0 || !outcome.Output.Contains("aci-codex-ok", StringComparison.Ordinal))
                             reason = "Codex did not complete the protected offline command check for both file profiles.";
@@ -344,7 +360,7 @@ internal sealed class AciSandbox
 
     private static async Task ReplyAsync(TcpListener listener, int requests, CancellationToken ct)
     {
-        // Native isolation and each Codex fallback check use the same endpoint.
+        // Native isolation and each userspace fallback check use the same endpoint.
         // Serve that bounded set, with cancellation on every blocking operation.
         for (var request = 0; request < requests; request++)
         {
@@ -365,7 +381,12 @@ internal sealed class AciSandbox
           if (pidNs === 'userspace') {
             const status = fs.readFileSync('/proc/self/status', 'utf8');
             if (!['CapEff', 'CapPrm', 'CapInh', 'CapAmb', 'CapBnd'].every(name => new RegExp(name + ':\\s+0+\\n').test(status))) return false;
-            try { fs.renameSync(process.cwd() + '/work', process.cwd() + '/replaced-work'); return false; }
+            const work = process.cwd() + '/work';
+            const fd = fs.openSync(work, 'r');
+            try {
+              if (fs.readlinkSync('/proc/self/fd/' + fd) !== work) return false;
+            } finally { fs.closeSync(fd); }
+            try { fs.renameSync(work, process.cwd() + '/replaced-work'); return false; }
             catch (error) { if (error.code !== 'EBUSY') return false; }
             const marker = process.env.MBUS_ACI_PROBE_MARKER;
             if (!marker) return false;
