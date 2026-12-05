@@ -179,12 +179,15 @@ public sealed class JobToolsTests
         SetCapability(machine, true);
         machine.Server.On(HttpMethod.Get, "/api/w/ws_test/jobs/job_test", _ => Json("""
             {"id":"job_test","title":"Review calendar tasks","description":"Check recurring tasks first.",
-             "state":"running","spentUsd":1.2,"limitUsd":3,"drivenBy":"session",
+             "state":"running","spentUsd":1.2,"limitUsd":3,"drivenBy":"session","plan":"- Review calendar",
              "takenOver":{"who":{"id":"user_test","name":"Ada"},"at":"2026-01-02T03:04:05Z"},
              "workItem":{"key":"gh:owner/repo#42"},"path":{"schema":1,"steps":[],"arrows":[]},
              "activeStepIds":["review"],"steps":[{"stepId":"review","round":2,"state":"waiting","agent":"reviewer",
              "machineId":"mch_test","threadId":"thr_test","error":"Review failed.","costUsd":0.25,
              "waitingOn":{"kind":"agent","role":"reviewer"}}]}
+            """));
+        machine.Server.On(HttpMethod.Get, "/api/w/ws_test/jobs/job_test/slots", _ => Json("""
+            {"running":1,"queued":0,"machines":1,"freeSlots":12,"warnAt":"2026-11-13T09:15:00Z"}
             """));
         machine.Server.On(HttpMethod.Get, "/api/w/ws_test/jobs/job_basic", _ => Json("""
             {"id":"job_basic","state":"running","spentUsd":0,
@@ -195,6 +198,12 @@ public sealed class JobToolsTests
 
         var call = await Call(tools, McpToolNames.JobStatus, """{"jobId":"job_test"}""");
         var result = McpToolCatalog.ReadResult<JobStatusResult>(call);
+        Assert.Equal("- Review calendar", result.Plan);
+        Assert.Equal(12, result.Slots!.FreeSlots);
+        Assert.Null(result.IdleWarning);
+        machine.Time.Advance(TimeSpan.FromMinutes(15));
+        var warned = await Call(tools, McpToolNames.JobStatus, """{"jobId":"job_test"}""");
+        Assert.Contains("1 running, 12 slots free", McpToolCatalog.ReadResult<JobStatusResult>(warned).IdleWarning);
         Assert.Equal("Review calendar tasks", result.Title);
         Assert.Equal("Check recurring tasks first.", result.Description);
         Assert.Equal(1.2m, result.SpentUsd);
@@ -218,7 +227,7 @@ public sealed class JobToolsTests
         var basic = await Call(tools, McpToolNames.JobStatus, """{"jobId":"job_basic"}""");
         Assert.Equal("job_basic", McpToolCatalog.ReadResult<JobStatusResult>(basic).JobId);
         var basicJson = basic.StructuredContent!.Value;
-        foreach (var field in new[] { "title", "description", "drivenBy", "takenOver", "workItem", "path" })
+        foreach (var field in new[] { "title", "description", "drivenBy", "takenOver", "workItem", "path", "plan", "slots", "idleWarning" })
             Assert.False(basicJson.TryGetProperty(field, out _));
         var basicStep = basicJson.GetProperty("steps")[0];
         foreach (var field in new[] { "threadId", "error", "costUsd" })
@@ -237,6 +246,94 @@ public sealed class JobToolsTests
     {
         using var machine = new TestMachine();
         SetCapability(machine, true);
+        ServeTool(machine, (name, _) =>
+        {
+            Assert.Equal(projectTool, name);
+            var result = ProjectResult();
+            if (name == McpToolNames.FindProject) result["plan"] = "- Review calendar";
+            return result;
+        });
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+
+        var original = await Call(tools, projectTool, args);
+        var alias = await Call(tools, jobTool, args);
+
+        Assert.False(original.IsError == true, original.StructuredContent?.GetRawText());
+        Assert.False(alias.IsError == true, alias.StructuredContent?.GetRawText());
+        Assert.Equal("prj_test", original.StructuredContent!.Value.GetProperty("project").GetProperty("projectId").GetString());
+        Assert.Equal(original.StructuredContent.Value.GetRawText(), alias.StructuredContent!.Value.GetRawText());
+        if (jobTool == McpToolNames.FindJob)
+            Assert.Equal("- Review calendar", McpToolCatalog.ReadResult<FindProjectResult>(alias).Plan);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Ensure_job_only_sends_a_plan_to_a_capable_service(bool supported, bool oversized)
+    {
+        using var machine = new TestMachine();
+        machine.Server.On(HttpMethod.Get, "/api/server", _ => Json(supported
+            ? """{"product":"messagebus.ai","capabilities":["workflows","jobPlanV1"]}"""
+            : """{"product":"messagebus.ai","capabilities":["workflows"]}"""));
+        var plan = oversized ? new string('é', 8193) : "- Review calendar";
+        var forwarded = false;
+        ServeTool(machine, (name, arguments) =>
+        {
+            forwarded = true;
+            Assert.Equal(McpToolNames.EnsureProject, name);
+            Assert.Equal(supported ? plan : null, (string?)arguments["plan"]);
+            return ProjectResult();
+        });
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+        var args = new JsonObject { ["key"] = "file:plan.md", ["title"] = "Example", ["plan"] = plan };
+        var call = await Call(tools, McpToolNames.EnsureJob, args.ToJsonString());
+        Assert.Equal(!oversized, forwarded);
+        if (oversized)
+        {
+            var error = Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<EnsureProjectResult>(call));
+            Assert.Equal("plan", error.Error.Field);
+        }
+        else
+        {
+            var result = McpToolCatalog.ReadResult<EnsureProjectResult>(call);
+            if (supported) Assert.Null(result.Notice);
+            else Assert.Contains("plan was ignored", result.Notice);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Wait_preserves_the_service_notice(bool timedOut)
+    {
+        using var machine = new TestMachine();
+        const string notice = "1 task running, 12 slots free. If more work is ready, send it.";
+        ServeTool(machine, (name, _) =>
+        {
+            Assert.Equal(McpToolNames.Wait, name);
+            return new JsonObject { ["notice"] = notice, ["timedOut"] = timedOut };
+        });
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+
+        var call = await Call(tools, McpToolNames.Wait, """{"threadIds":["thr_test"],"timeoutSeconds":0}""");
+
+        var result = McpToolCatalog.ReadResult<WaitResult>(call);
+        Assert.Equal(timedOut, result.TimedOut);
+        Assert.Equal(notice, result.Notice);
+    }
+
+    internal static JsonNode ProjectResult() => JsonNode.Parse("""
+        {"project":{"projectId":"prj_test","workspaceId":"ws_test",
+         "key":"gh:owner/repo#42","title":"Example","startedBy":{"kind":"person","displayName":"Example"},
+         "status":"completed","createdAt":"2026-01-01T00:00:00Z"}}
+        """)!;
+
+    internal static void ServeTool(TestMachine machine, Func<string, JsonNode, JsonNode> call)
+    {
         machine.Server.On(HttpMethod.Post, "/mcp", request =>
         {
             var rpc = JsonNode.Parse(request.BodyText)!;
@@ -252,28 +349,17 @@ public sealed class JobToolsTests
                     response["result"]!["protocolVersion"] = rpc["params"]!["protocolVersion"]!.DeepClone();
                     break;
                 case "tools/call":
-                    Assert.Equal(projectTool, (string?)rpc["params"]!["name"]);
-                    response["result"] = JsonNode.Parse("""
-                        {"content":[],"structuredContent":{"project":{"projectId":"prj_test","workspaceId":"ws_test",
-                         "key":"gh:owner/repo#42","title":"Example","startedBy":{"kind":"person","displayName":"Example"},
-                         "status":"completed","createdAt":"2026-01-01T00:00:00Z"}}}
-                        """);
+                    response["result"] = new JsonObject
+                    {
+                        ["content"] = new JsonArray(),
+                        ["structuredContent"] = call((string)rpc["params"]!["name"]!, rpc["params"]!["arguments"]!),
+                    };
                     break;
                 default:
                     throw new InvalidOperationException(request.BodyText);
             }
             return Json(response.ToJsonString());
         });
-        using var http = Client(machine);
-        await using var tools = Tools(machine, http);
-
-        var original = await Call(tools, projectTool, args);
-        var alias = await Call(tools, jobTool, args);
-
-        Assert.False(original.IsError == true, original.StructuredContent?.GetRawText());
-        Assert.False(alias.IsError == true, alias.StructuredContent?.GetRawText());
-        Assert.Equal("prj_test", original.StructuredContent!.Value.GetProperty("project").GetProperty("projectId").GetString());
-        Assert.Equal(original.StructuredContent.Value.GetRawText(), alias.StructuredContent!.Value.GetRawText());
     }
 
     private static Task<CallToolResult> Call(LocalTools tools, string name, string args)

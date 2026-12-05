@@ -19,6 +19,12 @@ namespace MessageBus.Contracts.Tests;
 /// </summary>
 internal static class ContractSamples
 {
+    private static readonly JobSlots Slots = new()
+    {
+        Running = 1, Queued = 2, Machines = 1, FreeSlots = 12,
+        WarnAt = new DateTimeOffset(2026, 1, 2, 3, 15, 0, TimeSpan.Zero),
+    };
+
     private static readonly DateTimeOffset T = new(2026, 11, 13, 9, 30, 0, TimeSpan.Zero);
     private const string Ws = "w101";
     private const string Thr = "thr_01jcz7m2v1g3x4y5z6a7b8c9d0";
@@ -623,7 +629,7 @@ internal static class ContractSamples
         new StatusResult
         {
             Threads = [Thread], Replies = [Received], Partial = true, Project = Project, Tasks = [Brief], More = true,
-            Jobs = [RecentJob],
+            Jobs = [RecentJob], Slots = Slots, IdleWarning = "Idle runner capacity.",
             Waiting = new Dictionary<string, StatusQueueWait> { [Thr] = QueueWait },
         },
         RecentJob,
@@ -673,7 +679,7 @@ internal static class ContractSamples
             JobId = "job_example", Url = "https://example.test/jobs/job_example", State = "needs-you", SpentUsd = 2.5m,
             Title = "Update the task list", Description = "Show due dates for open tasks.",
             LimitUsd = 25m, ActiveStepIds = ["review"], Steps = [JobStep],
-            DrivenBy = "session",
+            DrivenBy = "session", Plan = "- Review due dates", Slots = Slots, IdleWarning = "Idle runner capacity.",
             TakenOver = MessageBusJson.Deserialize<JsonElement>("""{"who":{"id":"user_example","name":"Ada"},"at":"2026-01-02T03:04:05Z"}"""),
             WorkItem = MessageBusJson.Deserialize<JsonElement>("""{"key":"gh:owner/repo#42"}"""),
             Path = MessageBusJson.Deserialize<JsonElement>("""
@@ -682,10 +688,11 @@ internal static class ContractSamples
                 """),
         },
         JobStep,
+        Slots,
         new FindProjectInput { Key = "gh:owner/repo#42", Factory = "Shop" },
-        new FindProjectResult { Project = Project, Factory = new FactoryRef { Id = "fac_shop", Name = "Shop" } },
-        new EnsureProjectInput { ExecutionScope = ProjectExecutionScope.OwnerRunners, ClaimedWorkItems = ["ado:contoso/web#123"], CoordinatorInboxId = "inb_session", Key = "ado:contoso/web#123", Title = "Add due dates", Refs = [PrRef], BudgetCapUsd = 25m, MaxFanOut = 4, Factory = "Shop" },
-        new EnsureProjectResult { Project = Project, Created = true, CoordinationAcquired = true, CoordinatorInboxId = "inb_session", Factory = new FactoryRef { Id = "fac_default", Name = "Main", How = "default" }, FactoryChoices = ["Shop", "Warehouse"] },
+        new FindProjectResult { Project = Project, Plan = "- Review due dates", Factory = new FactoryRef { Id = "fac_shop", Name = "Shop" } },
+        new EnsureProjectInput { Plan = "- Review due dates", ExecutionScope = ProjectExecutionScope.OwnerRunners, ClaimedWorkItems = ["ado:contoso/web#123"], CoordinatorInboxId = "inb_session", Key = "ado:contoso/web#123", Title = "Add due dates", Refs = [PrRef], BudgetCapUsd = 25m, MaxFanOut = 4, Factory = "Shop" },
+        new EnsureProjectResult { Project = Project, Notice = "Plan support is unavailable.", Created = true, CoordinationAcquired = true, CoordinatorInboxId = "inb_session", Factory = new FactoryRef { Id = "fac_default", Name = "Main", How = "default" }, FactoryChoices = ["Shop", "Warehouse"] },
         new ListFactoriesInput(),
         new ListFactoriesResult { Factories = [FactoryExample] },
         FactoryExample,

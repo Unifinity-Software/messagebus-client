@@ -124,11 +124,27 @@ internal static class JobCommand
         command.Aliases.Add("status");
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
-            var job = await api.GetAsync($"jobs/{WorkflowHttp.Escape(parse.GetValue(id)!)}", ct);
-            api.Write(job, () => WriteJob(host, job!));
+            var route = $"jobs/{WorkflowHttp.Escape(parse.GetValue(id)!)}";
+            var job = await api.GetAsync(route, ct);
+            var slots = await LocalTools.ReadJobSlotsAsync(api.Http, api.Route(route), ct);
+            var warning = LocalTools.JobIdleWarning(slots, host.Time);
+            if (slots is not null) job!["slots"] = JsonNode.Parse(MessageBusJson.Serialize(slots));
+            if (warning is not null) job!["idleWarning"] = warning;
+            api.Write(job, () =>
+            {
+                WriteJob(host, job!);
+                if (slots is not null) WriteSlots(host.Out, slots, warning);
+            });
             return 0;
         }, ct));
         return command;
+    }
+
+    internal static void WriteSlots(TextWriter output, JobSlots slots, string? warning)
+    {
+        var machines = slots.Machines == 1 ? "machine" : "machines";
+        output.WriteLine($"{slots.Running} running on {slots.Machines} {machines}, {slots.Queued} queued, {slots.FreeSlots} slots free");
+        if (warning is not null) output.WriteLine(warning);
     }
 
     private static void WriteJob(CliHost host, JsonNode job)
@@ -136,6 +152,11 @@ internal static class JobCommand
         host.Out.WriteLine($"{job["title"]} ({job["id"]})");
         if (job["description"]?.ToString() is { Length: > 0 } description)
             host.Out.WriteLine($"Description: {description}");
+        if (job["plan"]?.ToString() is { Length: > 0 } plan)
+        {
+            host.Out.WriteLine("Coordinator plan");
+            host.Out.WriteLine(plan);
+        }
         host.Out.WriteLine($"Work item: {job["workItem"]?["key"]}");
         host.Out.WriteLine(job["workflow"] is { } workflow
             ? $"Workflow: {workflow["name"]}, version {workflow["version"]}" : "Hands-on job.");

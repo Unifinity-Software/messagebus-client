@@ -134,7 +134,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 McpToolNames.RulesPropose => Ok(await RulesProposeAsync(Read<RulesProposeInput>(arguments), ct)),
                 McpToolNames.ListFactories => Ok(await ListFactoriesAsync(ct)),
                 McpToolNames.FindJob => await PassThroughAsync(McpToolNames.FindProject, arguments, ct),
-                McpToolNames.EnsureProject or McpToolNames.EnsureJob => Ok(await EnsureProjectAsync(Read<EnsureProjectInput>(arguments), ct)),
+                McpToolNames.EnsureProject or McpToolNames.EnsureJob => Ok(await EnsureProjectAsync(Read<EnsureProjectInput>(arguments), name == McpToolNames.EnsureJob, ct)),
                 McpToolNames.FetchAttachment => Ok(await FetchAttachmentAsync(Read<FetchAttachmentInput>(arguments), ct)),
                 McpToolNames.Retry => Ok(await RetryAsync(Read<RetryInput>(arguments), ct)),
                 McpToolNames.Retarget => Ok(await RetargetAsync(Read<RetargetInput>(arguments), ct)),
@@ -860,8 +860,25 @@ internal sealed partial class LocalTools : IAsyncDisposable
         finally { _coordinationInboxGate.Release(); }
     }
 
-    private async Task<EnsureProjectResult> EnsureProjectAsync(EnsureProjectInput input, CancellationToken ct)
+    private async Task<EnsureProjectResult> EnsureProjectAsync(EnsureProjectInput input, bool allowPlan, CancellationToken ct)
     {
+        const string unsupportedPlan = "This service does not support job plans. The plan was ignored.";
+        var planIgnored = false;
+        if (input.Plan is { } plan)
+        {
+            if (!allowPlan || !await TargetCapabilities.SupportsAsync(_o.Http, ServerCapabilitiesResponse.JobPlanV1, ct))
+            {
+                input = input with { Plan = null };
+                planIgnored = true;
+            }
+            else
+            {
+                if (Encoding.UTF8.GetByteCount(plan) > EnsureProjectInput.MaxPlanBytes)
+                    throw McpToolException.Invalid("plan", "The job plan must be at most 16 KiB in UTF-8.");
+                Scan(new MessageBody { Summary = "Job plan", Details = plan }, "plan");
+            }
+        }
+
         if (input.ClaimedWorkItems is null)
             throw McpToolException.Invalid("claimedWorkItems", "Give a work-item list or omit it.");
         if (input.ClaimedWorkItems.Count > 0)
@@ -909,7 +926,9 @@ internal sealed partial class LocalTools : IAsyncDisposable
             throw new McpToolException(new McpError { Code = McpErrorCodes.Internal, Message = "The service did not confirm acquisition of the requested claims with a coordinator inbox." });
         _sessionProject = result.Project.ProjectId;
         _coordinationAcquired |= result.CoordinationAcquired;
-        return result;
+        return planIgnored
+            ? result with { Notice = string.IsNullOrEmpty(result.Notice) ? unsupportedPlan : result.Notice + " " + unsupportedPlan }
+            : result;
     }
 
     /// <summary>The project this MCP session last ensured, or its assigned runner task's project.</summary>
@@ -948,6 +967,11 @@ internal sealed partial class LocalTools : IAsyncDisposable
         if (input.FactoryId is not null && !await TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.WorkspaceStatus, ct))
             throw McpToolException.Invalid("factoryId", "This server does not support factory status.");
         var result = await ForwardAsync<StatusInput, StatusResult>(McpToolNames.Status, input, ct);
+        if (input.ProjectId is not null && result.Project is { ProjectId: { Length: > 0 } id } && id is not ("." or ".."))
+        {
+            var slots = await ReadJobSlotsAsync(_o.Http, WorkflowRoute($"jobs/{Uri.EscapeDataString(id)}"), ct);
+            result = result with { Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time) };
+        }
         if (input.Compact ?? (input.ThreadIds is not { Count: > 0 }))
         {
             result.Replies = [];

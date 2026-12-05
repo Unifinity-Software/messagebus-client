@@ -262,13 +262,53 @@ public sealed class JobWorkflowCommandTests
                {"stepId":"merge","round":1,"state":"waiting","waitingOn":{"kind":"checks","pullRequest":57,"done":2,"total":4}}]}
             """));
 
+        machine.Server.On(HttpMethod.Get, Root + "jobs/job_test/slots", _ => Json("""
+            {"running":2,"queued":0,"machines":1,"freeSlots":12}
+            """));
+
         var run = await machine.RunAsync("job", command, "job_test");
 
         Assert.Equal(0, run.ExitCode);
         foreach (var text in new[] { "Add due dates", "Description: Start with calendar tasks.", "gh:acme/app#42",
                      "Feature, version 3", "2.5 / 12", "Code review", "round 2", "passed",
-                     "changes needed", "agt_review on mch_test", "30s", "Wait for merge", "PR #57: 2/4 done" })
+                     "changes needed", "agt_review on mch_test", "30s", "Wait for merge", "PR #57: 2/4 done",
+                     "2 running on 1 machine, 0 queued, 12 slots free" })
             Assert.Contains(text, run.Output);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Project_status_reports_slots_and_idle_warning(bool json)
+    {
+        using var machine = Machine();
+        JobToolsTests.ServeTool(machine, (name, arguments) =>
+        {
+            Assert.Equal(McpToolNames.Status, name);
+            Assert.Equal("prj_01jcz7m2v1g3x4y5z6a7b8c9dm", (string?)arguments["projectId"]);
+            var result = JobToolsTests.ProjectResult();
+            result["project"]!["projectId"] = "prj_01jcz7m2v1g3x4y5z6a7b8c9dm";
+            return result;
+        });
+        machine.Server.On(HttpMethod.Get, Root + "jobs/prj_01jcz7m2v1g3x4y5z6a7b8c9dm/slots", _ => Json("""
+            {"running":1,"queued":0,"machines":1,"freeSlots":12,"warnAt":"2026-11-13T09:00:00Z"}
+            """));
+
+        var args = new[] { "status", "--project", "prj_01jcz7m2v1g3x4y5z6a7b8c9dm" };
+        var run = await machine.RunAsync(json ? [.. args, "--json"] : args);
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        if (json)
+        {
+            var result = JsonNode.Parse(run.Output)!;
+            Assert.Equal(12, (int?)result["slots"]?["freeSlots"]);
+            Assert.Contains("12 slots free", (string?)result["idleWarning"]);
+        }
+        else
+        {
+            Assert.Contains("1 running on 1 machine, 0 queued, 12 slots free", run.Output);
+            Assert.Contains("Idle runner capacity", run.Output);
+        }
     }
 
     [Fact]
