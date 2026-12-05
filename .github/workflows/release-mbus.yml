@@ -15,6 +15,12 @@ on:
 
 permissions: {}
 
+# Hold one lock across publish and indexing. Tag dispatch must be able to
+# start a separate main run without occupying the release lock.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'mbus-publish' || format('mbus-tag-dispatch-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
   dispatch-tag:
     if: github.event_name == 'push' && !github.event.deleted && vars.MBUS_RELEASE_ENABLED == 'true' && !github.event.repository.private
@@ -257,18 +263,16 @@ jobs:
     needs: [prepare, promote-image]
     runs-on: ubuntu-latest
     environment: nuget
-    concurrency:
-      group: mbus-publish
-      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
       statuses: read
       id-token: write
     steps:
+      # Use the release scripts from this workflow even when packaging an older commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
@@ -309,8 +313,37 @@ jobs:
           python3 eng/check-release-version.py "$VERSION" artifacts/packages \
             "$PREPARED_ATTEMPT" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/published.nupkg"
 
-  github-release:
+  verify-indexing:
     needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Require the immutable candidate artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          merge-multiple: true
+          path: artifacts/packages
+      - name: Verify indexed packages against the candidate
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 eng/check-release-version.py "$VERSION" verify artifacts/packages "$RUNNER_TEMP/published.nupkg"
+
+  github-release:
+    needs: [prepare, verify-indexing]
     runs-on: ubuntu-latest
     concurrency:
       group: mbus-github-release-${{ needs.prepare.outputs.version }}

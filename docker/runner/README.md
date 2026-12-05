@@ -28,7 +28,8 @@ has everything it needs. The rest comes from the dashboard:
 A shared runner uses only the agent keys assigned on the dashboard. It ignores any agent sign-in or agent key
 variable (such as `ANTHROPIC_API_KEY`) in the container, and an agent with no assigned key takes no tasks. Passing
 agent keys into the container ([All settings](docs/custom-image.md#configure-a-custom-image)) works only with a
-messagebus.ai service that doesn't have agent keys yet.
+messagebus.ai service that doesn't have agent keys yet. For GitHub Copilot CLI in that setup, use
+`COPILOT_GITHUB_TOKEN`.
 
 ## 2. Start the runner
 
@@ -111,7 +112,12 @@ Deploys the public image with a template that keeps the runner's identity in Azu
 
 ### Azure Container Apps
 
-[Azure Container Apps](docs/azure-container-apps.md).
+The supplied template uses ephemeral storage for `/home/runner`. Each replacement replica, including
+replicas in a new revision, enrolls as a new machine. Keep the enrollment key available.
+
+The image includes bubblewrap. Check the runner's `Run isolation:` startup log before assigning tasks.
+If the host fails the sandbox probe, the runner falls back to basic isolation and the container is
+the OS boundary. See [Azure Container Apps](docs/azure-container-apps.md#identity-and-isolation).
 
 ### Your own image
 
