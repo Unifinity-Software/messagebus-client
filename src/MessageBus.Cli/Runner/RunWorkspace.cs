@@ -427,6 +427,96 @@ public sealed partial class RunWorkspace : IDisposable
     /// <summary>The task's other repositories, after <see cref="CheckOutAsync"/>.</summary>
     public IReadOnlyList<OtherRepository> OtherRepositories { get; private set; } = [];
 
+    internal string? ReadyNuGetPackages { get; set; }
+
+    internal async Task PrepareDependenciesAsync(TaskDelivery delivery, bool personalMachine, PermissionProfile profile, TimeProvider time,
+        Func<string, string?> locate, Func<ProcessLaunch, ProcessLaunch> wrap,
+        Func<ProcessLaunch, CancellationToken, Task<int>> execute, CancellationToken ct)
+    {
+        if (!personalMachine || SessionFolder is not null || delivery.RunEnvironment.Checkout == CheckoutMode.Empty
+            || !profile.CanEditFiles || !profile.CanRunCommands || profile.Network == NetworkAccess.None
+            || delivery.Envelope.Sender.Kind is not (SenderKind.Person or SenderKind.Agent)
+            || delivery.Envelope.Sender.SubjectId is not { Length: > 0 } sender
+            || locate("git") is not { } git)
+            return;
+
+        var scope = ReadyDependencies.Hash(delivery.Envelope.WorkspaceId, delivery.Envelope.Sender.Kind.ToString(), sender);
+        var store = new ReadyCopyStore(Path.GetDirectoryName(Root)!, time);
+        var primary = RunnerGit.RepositoryRef(delivery.Envelope.Refs) is { } reference ? RepositoryUrl(reference) : null;
+        await PrepareAsync(WorkTree, primary).ConfigureAwait(false);
+        foreach (var other in OtherRepositories.Where(other => other.Error is null))
+            await PrepareAsync(other.Folder, other.Remote).ConfigureAwait(false);
+
+        async Task PrepareAsync(string checkout, string? repository)
+        {
+            if (repository is null || !RunToolScope.IsInside(Root, checkout)
+                || !Directory.Exists(Path.Combine(checkout, ".git"))) return;
+            try
+            {
+                var (status, statusError) = await RunGitAsync(git,
+                    ["-C", checkout, "status", "--porcelain", "--untracked-files=normal", "--ignored=matching"], wrap, ct).ConfigureAwait(false);
+                if (statusError is not null || status.Length != 0) return;
+                var (output, error) = await RunGitAsync(git,
+                    ["-C", checkout, "ls-files", "-z"], wrap, ct).ConfigureAwait(false);
+                if (error is not null) return;
+                var files = output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                var cache = Path.Combine(CacheDirectory, "ready", Path.GetFileName(checkout));
+                foreach (var install in ReadyDependencies.Detect(checkout, Root, cache, files).ToArray())
+                    await PrepareInstallAsync(checkout, repository, files, install).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                GitLog?.Invoke("Couldn't prepare dependencies. The run can install them in its checkout.");
+            }
+        }
+
+        async Task PrepareInstallAsync(string checkout, string repository, string[] files, ReadyDependencies.Install install)
+        {
+            if (locate(install.Manager) is not { } command || install.Artifacts.Any(item => Path.Exists(item.Path) || !RunToolScope.IsInside(item.Boundary, item.Path))
+                || install.CheckoutOutputs.Any(path => Path.Exists(path) || !RunToolScope.IsInside(checkout, path))
+                || ReadyDependencies.Fingerprint(checkout, files, install.Manager) is not { } inputs)
+                return;
+
+            var node = install.Manager == "dotnet" ? null : locate("node");
+            var key = ReadyDependencies.Hash("ready-v3", scope, repository, install.Manager, inputs, command,
+                File.GetLastWriteTimeUtc(command).ToString("O"), node ?? "", node is null ? "" : File.GetLastWriteTimeUtc(node).ToString("O"),
+                profile.Network.ToString(), string.Join('\n', (profile.AllowedHosts ?? []).Order(StringComparer.Ordinal)));
+            using var gate = await store.LockPreparationAsync(key, ct).ConfigureAwait(false);
+            var hit = store.Restore(key, install.Artifacts, ct);
+            if (hit)
+                GitLog?.Invoke($"Restored the {install.Manager} package cache.");
+
+            if (!hit) GitLog?.Invoke($"Preparing {install.Manager} dependencies.");
+            var prepared = false;
+            try
+            {
+                prepared = await execute(new ProcessLaunch
+                {
+                    FileName = command,
+                    WorkingDirectory = checkout,
+                    Arguments = install.Arguments,
+                    Environment = install.Environment,
+                }, ct).ConfigureAwait(false) == 0;
+                ct.ThrowIfCancellationRequested();
+            }
+            finally
+            {
+                if (!prepared)
+                {
+                    foreach (var artifact in install.Artifacts)
+                        if (RunToolScope.IsInside(artifact.Boundary, artifact.Path)) TryDelete(artifact.Path);
+                    foreach (var path in install.CheckoutOutputs)
+                        if (RunToolScope.IsInside(checkout, path)) TryDelete(path);
+                }
+            }
+
+            if (!prepared || !RunToolScope.IsInside(Root, checkout)) return;
+            if (install.Manager == "dotnet" && checkout == WorkTree)
+                ReadyNuGetPackages = install.Artifacts[0].Path;
+            if (!hit) store.Save(key, install.Artifacts, ct);
+        }
+    }
+
     // Each other repository goes into a folder named after it, beside the main checkout. A failed one is noted, not fatal:
     // the agent is told which folders it has.
     private async Task CheckOutOtherRepositoriesAsync(string git, TaskDelivery delivery, Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken cancellationToken)
@@ -797,6 +887,7 @@ public sealed partial class RunWorkspace : IDisposable
         {
             return default;
         }
+        ReadyCopyStore.Sweep(workRoot, now);
         var deleted = 0;
         var failed = 0;
         var logs = 0;

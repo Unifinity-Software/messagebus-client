@@ -131,6 +131,21 @@ credential, the original issue) or when macOS has it in a sandbox (`sandbox_chec
 can't take its sandbox off the way it can clear a variable). A task's `mbus mcp` relays to the runner instead and
 never needs the key.
 
+## Runner dependency preparation
+
+On personal machines, the runner can prepare dependencies before setup and agent
+launch for fresh checkouts with npm, pnpm, Yarn, or NuGet lockfiles. Installs use
+the run's sandbox and network policy, including when they run lifecycle scripts.
+Shared runners use the task's normal dependency setup.
+
+Each task uses private writable dependency directories. Reuse is scoped to the
+sender, workspace, repository, and matching install inputs. For pnpm, modern
+Yarn, and .NET, the runner copies the package cache and runs the package manager
+to regenerate checkout-specific files. If npm or classic Yarn generates extra
+files outside its dependency folders, the runner prepares that checkout each time.
+Snapshots survive runner restarts under
+`.ready-copies` in the work root, with a 4 GiB limit and expiry after 14 days of disuse.
+
 ## Environment variables
 
 | Variable | What it does |

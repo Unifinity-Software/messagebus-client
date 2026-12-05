@@ -305,6 +305,11 @@ namespace MessageBus.Cli.Runner
 
         public string? MachineId => context.Settings.Stored.MachineId ?? context.Host.GetEnvironmentVariable(RunnerEnvVars.MachineId);
 
+        bool IRunnerHostContext.IsPersonalMachine => context.Settings.Stored.MachineId is not null
+            && context.Settings.ApiKey is null
+            && context.Settings.Stored is { EnrolledWithApiKey: null, RunnerEnrollmentBinding: null, PendingRunnerEnrollment: null }
+            && _agentKeys?.Current is { Shared: false };
+
         public string MachineName => context.Settings.MachineName;
 
         public string? Location => context.Settings.Location;

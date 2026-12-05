@@ -435,6 +435,13 @@ internal sealed class AgentRun
                 await commits.CaptureAsync().ConfigureAwait(false);
             }
 
+            if (failure is null && verifier is null && Resume is null)
+                await workspace.PrepareDependenciesAsync(Delivery, _s.Host.IsPersonalMachine, Profile, _s.Time, _s.Host.LocateCommand, Sandboxed, async (launch, ct) =>
+                {
+                    using var process = AgentProcess.Start(Sandboxed(launch), tailLines: 0);
+                    return await WaitForOwnedProcessAsync(sandboxed, process, ct).ConfigureAwait(false);
+                }, _stop.Token).ConfigureAwait(false);
+
             if (failure is null && _s.Tools is { } tools)
             {
                 // the original issue: the agent's mbus tools are served from here, with a credential for this run only.
@@ -1010,6 +1017,8 @@ internal sealed class AgentRun
             ["MBUS_SETTLE_FILE"] = workspace.SettleFile,
             ["MBUS_PERMISSION_PROFILE"] = Profile.Name,
         };
+        if (workspace.ReadyNuGetPackages is { } packages)
+            env["NUGET_PACKAGES"] = packages;
         foreach (var (name, value) in _tools?.Variables ?? new Dictionary<string, string>())
         {
             env[name] = value;
