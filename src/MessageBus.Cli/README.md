@@ -123,6 +123,25 @@ credential, the original issue) or when macOS has it in a sandbox (`sandbox_chec
 can't take its sandbox off the way it can clear a variable). A task's `mbus mcp` relays to the runner instead and
 never needs the key.
 
+## Runner dependency preparation
+
+On a fresh checkout for a role that can edit files, run commands and access the network,
+the runner can prepare dependencies before launching the agent. It uses the checked-in
+lockfile for npm, pnpm, Yarn, Bun or NuGet and the package manager installed on the runner.
+JavaScript dependency preparation uses frozen installs with lifecycle scripts disabled.
+The role's setup command still runs on every task and can run any required build steps.
+
+The runner reuses installed dependencies when the lockfile, dependency configuration and
+toolchain match. Git still fetches current code and each task receives its own branch,
+worktree and writable copy of the dependencies. NuGet, Yarn Plug'n'Play and pnpm
+layouts with nonportable links regenerate run-specific files from copied packages.
+
+The runner keeps up to 4 GiB of dependency snapshots under `.ready-copies` in its work
+root. It evicts the least recently used copies when it needs space and cleans up copies
+after 14 days of disuse. A missing package manager or an unsuccessful preparation leaves
+dependency setup to the task. Dependencies that link outside the checkout are installed
+per run.
+
 ## Environment variables
 
 | Variable | What it does |

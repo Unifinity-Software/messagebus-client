@@ -427,6 +427,53 @@ public sealed partial class RunWorkspace : IDisposable
     /// <summary>The task's other repositories, after <see cref="CheckOutAsync"/>.</summary>
     public IReadOnlyList<OtherRepository> OtherRepositories { get; private set; } = [];
 
+    internal string? ReadyNuGetPackages { get; set; }
+
+    internal async Task PrepareDependenciesAsync(TaskDelivery delivery, PermissionProfile profile, TimeProvider time, Func<string, string?> locate,
+        Func<ProcessLaunch, ProcessLaunch> wrap, Func<ProcessLaunch, CancellationToken, Task<int>> execute, CancellationToken ct)
+    {
+        if (SessionFolder is not null || delivery.RunEnvironment.Checkout == CheckoutMode.Empty
+            || !profile.CanEditFiles || !profile.CanRunCommands || profile.Network == NetworkAccess.None
+            || locate("git") is not { } git)
+            return;
+
+        var sender = delivery.Envelope.Sender;
+        // Private packages and outputs from repository-controlled configuration stay within the originating workspace and sender.
+        var scope = ReadyDependencies.Hash(delivery.Envelope.WorkspaceId, delivery.Envelope.ProjectId ?? "", delivery.ProjectOwner ?? "",
+            sender.SubjectId ?? sender.ApiKeyId ?? delivery.Envelope.Source, profile.Network.ToString(),
+            string.Join('\n', (profile.AllowedHosts ?? []).Order(StringComparer.Ordinal)));
+        var store = new ReadyCopyStore(Path.GetDirectoryName(Root)!, time);
+        var dependencies = new ReadyDependencies(this, store, locate, execute, GitLog);
+        var primary = RunnerGit.RepositoryRef(delivery.Envelope.Refs) is { } reference ? RepositoryUrl(reference) : null;
+        await PrepareAsync(WorkTree, primary, isPrimary: true).ConfigureAwait(false);
+        foreach (var other in OtherRepositories.Where(other => other.Error is null))
+            await PrepareAsync(other.Folder, other.Remote, isPrimary: false).ConfigureAwait(false);
+
+        async Task PrepareAsync(string checkout, string? repository, bool isPrimary)
+        {
+            if (!Directory.Exists(Path.Combine(checkout, ".git"))) return;
+            try
+            {
+                var (files, error) = await RunGitAsync(git,
+                    ["-C", checkout, "ls-files", "--stage", "-z"], wrap, ct).ConfigureAwait(false);
+                if (error is not null || files.Length == 0) return;
+                if (repository is null)
+                {
+                    // Bundles can name no remote. Use their history so unrelated repositories with the same lockfile stay separate.
+                    var (roots, historyError) = await RunGitAsync(git,
+                        ["-C", checkout, "rev-list", "--max-parents=0", "HEAD"], wrap, ct).ConfigureAwait(false);
+                    if (historyError is not null || roots.Length == 0) return;
+                    repository = string.Join('\n', roots.Split('\n').Order(StringComparer.Ordinal));
+                }
+                await dependencies.PrepareAsync(ReadyDependencies.Hash(scope, repository), checkout, isPrimary, files, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                GitLog?.Invoke("Couldn't prepare dependencies. The run can install them in its checkout.");
+            }
+        }
+    }
+
     // Each other repository goes into a folder named after it, beside the main checkout. A failed one is noted, not fatal:
     // the agent is told which folders it has.
     private async Task CheckOutOtherRepositoriesAsync(string git, TaskDelivery delivery, Func<ProcessLaunch, ProcessLaunch> wrap, CancellationToken cancellationToken)
@@ -797,6 +844,7 @@ public sealed partial class RunWorkspace : IDisposable
         {
             return default;
         }
+        ReadyCopyStore.Sweep(workRoot, now);
         var deleted = 0;
         var failed = 0;
         var logs = 0;
