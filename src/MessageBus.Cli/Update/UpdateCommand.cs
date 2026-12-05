@@ -147,6 +147,7 @@ public static class UpdateSetup
             CurrentVersion = CliHost.Version,
             TargetPath = target,
             Log = log,
+            RefreshSkills = file => Connect.InstalledSkillRefresh.FromReleaseAsync(host, file, log),
         });
     }
 

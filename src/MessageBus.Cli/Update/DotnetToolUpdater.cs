@@ -20,6 +20,7 @@ public sealed class DotnetToolUpdater(DotnetToolInstall install, string director
     internal const string PrivateCommand = "__runner-update";
     private const string ServiceExtension = ".service";
     internal string? MinimumServiceVersion { get; init; }
+    internal Action? RefreshSkills { get; init; }
     internal Action? MigrateAgentLaunches { get; init; }
     internal IReadOnlyList<ToolInstallHolder> BlockingHolders { get; private set; } = [];
     private string Root => Path.Combine(directory, "update");
@@ -181,6 +182,7 @@ public sealed class DotnetToolUpdater(DotnetToolInstall install, string director
             outcome = RunnerUpdateOutcome.NotInstalled;
         LastResult = new() { Outcome = outcome, FromVersion = attempt.From, ToVersion = attempt.To, Reason = result.Reason is null ? null : Diagnostic(result.Reason), At = result.At };
         record.Save(LastResult, log, install);
+        if (outcome == RunnerUpdateOutcome.Updated && !attempt.Terminal) RefreshSkills?.Invoke();
         if ((outcome != RunnerUpdateOutcome.Updated || attempt.Terminal) && (attempt.RecoveryTries == 0 || attempt.Terminal))
         {
             Write(Path.Combine(Root, "attempt.json"), attempt with { Terminal = true });
@@ -392,9 +394,10 @@ public sealed class DotnetToolUpdater(DotnetToolInstall install, string director
                 }
                 await Apply(root, attempt, run, processes, printOutput: true);
                 var result = Read<ToolUpdateResult>(Path.Combine(root, "result.json"));
-                if (result?.Outcome == RunnerUpdateOutcome.Updated)
+                if (result is { Outcome: RunnerUpdateOutcome.Updated } && result.Id == attempt.Id)
                 {
                     Console.WriteLine($"mbus {attempt.To} is installed.");
+                    await Connect.InstalledSkillRefresh.FromReleaseAsync(Hosting.CliHost.CreateDefault(), attempt.Shim, Console.Out);
                     return 0;
                 }
                 Console.Error.WriteLine("Update not installed: " + result?.Reason);

@@ -372,7 +372,7 @@ public sealed record WaitInput
 /// <summary>Result of <c>wait</c>.</summary>
 public sealed record WaitResult
 {
-    /// <summary>Current budget guidance, repeated while a project is at or above 80% of its cap.</summary>
+    /// <summary>Service guidance about the project budget or idle runner capacity.</summary>
     public string? Notice { get; init; }
 
     /// <summary>True when finished includes copies of a broadcast that is still pending.</summary>
@@ -604,6 +604,12 @@ public sealed record StatusResult
 
     /// <summary>The project, when asked for.</summary>
     public ProjectInfo? Project { get; init; }
+
+    /// <summary>Eligible runner capacity and current task counts for the requested project, when available locally.</summary>
+    public JobSlots? Slots { get; init; }
+
+    /// <summary>Idle capacity guidance after the service's warning time for the requested project.</summary>
+    public string? IdleWarning { get; init; }
 
     /// <summary>The threads, one short line each, when the result is compact (<see cref="StatusInput.Compact"/>).</summary>
     public IReadOnlyList<ThreadBrief> Tasks { get; set; } = [];

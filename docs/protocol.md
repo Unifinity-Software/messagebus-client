@@ -1378,7 +1378,7 @@ The factory and rule-book tools use the same helper.
   The service runs the job after the calling session closes.
   The optional `repository` is sent only when the service advertises `jobRepositorySelectionV1`.
 - `job_status {jobId}` reads `GET jobs/{id}` and returns `{jobId, url, title?, description?, state,
-  spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?}`.
+  spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?, slots?, idleWarning?}`.
   The tool passes through the service's display title and description when present.
   When sent by the service, `drivenBy` is `workflow` or `session`, and
   `takenOver` has shape `{who: {id, name}, at}`. The tool passes `workItem`
@@ -1386,6 +1386,17 @@ The factory and rule-book tools use the same helper.
   `state`, and optional `outcome`, `agent`, `machineId`, `waitingOn`,
   `threadId`, `error`, and `costUsd`. Both job tools use `<server base URL>/jobs/<job id>` for
   the dashboard link.
+- The local client also reads `GET /api/w/{workspaceId}/jobs/{jobId}/slots` for
+  `job_status`, `mbus job show`, and `mbus status` when an explicit or current job is known.
+  The response is `{running, queued, machines, freeSlots, warnAt?}`. The service
+  computes eligibility using the job's execution scope. `machines` counts
+  machines currently running the job's tasks, and `freeSlots` counts free slots
+  across all eligible runners. The service sets `warnAt` for
+  hands-on jobs eligible for an idle-capacity warning. The client returns this
+  snapshot as `slots` and sets `idleWarning` when there are free slots and its
+  clock has reached `warnAt`. Any failed snapshot request or invalid response
+  omits both fields. Cancellation propagates. Service notices about
+  idle capacity already flow through `send`, `send_many`, and `wait` in `notice`.
 - On servers advertising `signedJobRestartV1`, `mbus job restart <job> --step <step>`
   and the local `restart_job {jobId, stepId}` tool send a signed
   `POST /api/w/{workspaceId}/jobs/{jobId}/steps/{stepId}/restart`. The empty
@@ -1397,6 +1408,8 @@ The factory and rule-book tools use the same helper.
   results and handlers as `find_project`, `ensure_project`, and
   `complete_project`, respectively. The project names stay available as
   aliases for one release, including on servers without the capability.
+- Coordinator plan storage is deferred until there is an end-to-end key with
+  the intended job-reader access. The client does not send a plan to the service.
 
 ### Rule book tools
 

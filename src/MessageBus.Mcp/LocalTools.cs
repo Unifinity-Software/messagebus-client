@@ -950,6 +950,14 @@ internal sealed partial class LocalTools : IAsyncDisposable
         if (input.FactoryId is not null && !await TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.WorkspaceStatus, ct))
             throw McpToolException.Invalid("factoryId", "This server does not support factory status.");
         var result = await ForwardAsync<StatusInput, StatusResult>(McpToolNames.Status, input, ct);
+        var slotsProject = result.Project?.ProjectId;
+        if (input.ProjectId is null && input.FactoryId is null && input.ThreadIds is not { Count: > 0 })
+            slotsProject ??= DefaultProject();
+        if (slotsProject is { Length: > 0 } && slotsProject is not ("." or ".."))
+        {
+            var slots = await ReadJobSlotsAsync(_o.Http, WorkflowRoute($"jobs/{Uri.EscapeDataString(slotsProject)}"), ct);
+            result = result with { Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time) };
+        }
         if (input.Compact ?? (input.ThreadIds is not { Count: > 0 }))
         {
             result.Replies = [];

@@ -75,7 +75,7 @@ public static class McpToolCatalog
             "Returns finished threads with their result (status, summary, refs, usage; a broadcast lists each agent's result in `copies`), pending ids, timedOut, " +
             "and `replies`: the answers posted on finished threads, decrypted (can be fewer than the copies). Mode any also returns new finished broadcast copies early with partial: true; the thread stays in pending. " +
             "Pass seenCopies and seenReplies from the previous result (at most 1000 each) to suppress repeated partial results. Terminal threads always return all copies and replies; copies mark new finished results with new: true. " +
-            "On timedOut call again with the pending ids; nothing is lost.",
+            "On timedOut call again with the pending ids. The service may include a notice about budget or idle runner capacity.",
             ReadOnly: true),
         new(McpToolNames.Watch, typeof(WatchInput), typeof(WatchResult), "Watch a thread or project",
             "Read events (status changes, progress, messages, settles) on a thread or project after cursor `after`, waiting up to timeoutSeconds for the first. " +
@@ -167,7 +167,7 @@ public static class McpToolCatalog
         new(McpToolNames.StartJob, typeof(StartJobInput), typeof(StartJobResult), "Start a workflow job",
             "Start a job for workItem (such as gh:owner/repo#42) using a workflow id or name. Optional repository (name or clone URL), instructions, limitUsd and runsOn (workspace or owner-runners). Returns the job id and dashboard link immediately.") { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.JobStatus, typeof(JobStatusInput), typeof(JobStatusResult), "Read job progress",
-            "Read the job's state, spending, active steps, step runs and dashboard link by jobId.", ReadOnly: true) { Features = McpCatalogFeatures.Workflows },
+            "Read the job's state, spending, active steps, step runs and dashboard link by jobId. Includes eligible runner capacity and an idle warning when available.", ReadOnly: true) { Features = McpCatalogFeatures.Workflows },
         new(McpToolNames.RestartJob, typeof(RestartJobInput), typeof(RestartJobResult), "Start a job again from a step",
             "Start a workflow job again from stepId. This stops its running steps.") { Features = McpCatalogFeatures.SignedJobRestart },
         new(McpToolNames.FindJob, typeof(FindProjectInput), typeof(FindProjectResult), "Find existing work",
