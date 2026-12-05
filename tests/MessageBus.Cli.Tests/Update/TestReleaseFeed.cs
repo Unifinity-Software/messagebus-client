@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Cli.Update;
 using MessageBus.Contracts.Releases;
 
@@ -44,11 +45,7 @@ internal sealed class TestReleaseFeed : IDisposable
     /// <summary>Puts the "running" mbus in place.</summary>
     public string InstallCurrent(string version = "0.1.0")
     {
-        File.WriteAllText(Target, Script(version));
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(Target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
+        TestExecutable.Write(Target, Script(version));
         return Target;
     }
 

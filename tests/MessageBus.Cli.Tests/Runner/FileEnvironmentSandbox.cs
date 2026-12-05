@@ -1,5 +1,6 @@
 using MessageBus.Cli.Agents;
 using MessageBus.Cli.Runner;
+using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Contracts.Roles;
 
 namespace MessageBus.Cli.Tests.Runner;
@@ -14,12 +15,11 @@ internal sealed class FileEnvironmentSandbox(string key, bool emitDiagnostic = f
         if (launch.FileName != RunnerHarness.FakeAgentPath) return launch;
         var wrapper = Path.Combine(workspace.Root, OperatingSystem.IsWindows() ? "fixture-agent.cmd" : "fixture-agent.sh");
         var diagnostic = "{\"type\":\"turn.failed\",\"error\":{\"message\":\"fixture provider rejected " + key + "\"}}";
-        File.WriteAllText(wrapper, OperatingSystem.IsWindows()
+        TestExecutable.Write(wrapper, OperatingSystem.IsWindows()
             ? $"@echo off\r\nset \"CODEX_API_KEY={key}\"\r\nset \"fixture_agent_path={launch.FileName}\"\r\n"
                 + (emitDiagnostic ? "echo " + diagnostic + "\r\n" : "") + "\"%fixture_agent_path%\" %*\r\n"
             : $"#!/bin/sh\nexport CODEX_API_KEY='{key}'\n"
                 + (emitDiagnostic ? "printf '%s\\n' '" + diagnostic + "'\n" : "") + $"exec '{launch.FileName}' \"$@\"\n");
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(wrapper, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var host = new Dictionary<string, string?>(launch.Environment) { [CodexAuthentication.CodexKey] = null };
         // The wrapper's host arguments are separate from the agent's settings,
         // as with a plan-file helper. The fake agent only needs its JSON mode.
