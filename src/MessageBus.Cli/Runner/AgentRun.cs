@@ -656,7 +656,9 @@ internal sealed class AgentRun
                         {
                             Status = SettleStatus.Failed,
                             Outcome = null,
-                            Error = "Couldn't return commits: " + (returnError ?? "The runner couldn't confirm delivery of the code bundle."),
+                            // The agent's work is done; say where it is so nobody has to redo it.
+                            Error = "Couldn't return commits: " + (returnError ?? "The runner couldn't confirm delivery of the code bundle.")
+                                + $" The agent's commits are kept on this runner in {workspace.Root} for at least {RunWorkspace.HoldFor.TotalHours:0} hours.",
                         };
                 }
                 if (!returned && primaryNeedsReturn) keptBecause ??= "commits may not have been returned";

@@ -199,6 +199,13 @@ internal static class RunCodeReturn
         return true;
     }
 
+    /// <summary>Whether every commit in <paramref name="commits"/> is reachable from <paramref name="exclusions"/>.</summary>
+    internal static async Task<bool> AreExcludedAsync(string repository, IReadOnlyList<string> commits,
+        IReadOnlyList<string> exclusions, CancellationToken ct) =>
+        // One exclusion per remote branch: on standard input, as a thousand of them overflow a Windows command line.
+        string.IsNullOrWhiteSpace(await Git.RunAsync(repository, ["rev-list", "--max-count=1", "--stdin"],
+            [.. commits, .. exclusions.Select(commit => "^" + commit)], ct).ConfigureAwait(false));
+
     private static async Task<bool> IsUsableWorkflowBundleAsync(AttachmentClient client, AttachmentRef attachment,
         string temp, string repository, string head, IReadOnlyList<string> exclusions,
         Func<Func<IKeyRing, Task<bool>>, CancellationToken, Task<bool>> withKeys, CancellationToken ct)
@@ -216,8 +223,7 @@ internal static class RunCodeReturn
                     return false;
 
                 return header.Prerequisites.Count == 0 || exclusions.Count > 0 &&
-                    string.IsNullOrWhiteSpace(await Git.RunAsync(repository,
-                        ["rev-list", "--max-count=1", .. header.Prerequisites, "--not", .. exclusions], ct).ConfigureAwait(false));
+                    await AreExcludedAsync(repository, header.Prerequisites, exclusions, ct).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is AttachmentTransferException or HttpRequestException or IOException or UnauthorizedAccessException

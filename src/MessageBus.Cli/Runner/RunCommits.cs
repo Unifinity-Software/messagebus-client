@@ -83,7 +83,16 @@ internal sealed class RunCommits
         foreach (var arg in GitArguments(checkout, "config", "--no-includes", "--null", "--file", Path.Combine(checkout, ".git", "config"), "--list")) start.ArgumentList.Add(arg);
         foreach (var entry in GitEnvironment(workspace)) start.Environment[entry.Key] = entry.Value;
         MessageBus.Cli.Agents.CodexAuthentication.RemoveKeys(start.Environment);
-        using var process = System.Diagnostics.Process.Start(start)!;
+        System.Diagnostics.Process process;
+        try
+        {
+            process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException(MessageBus.Attachments.Client.Git.StartFailure(start, null));
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            throw new InvalidOperationException(MessageBus.Attachments.Client.Git.StartFailure(start, e), e);
+        }
+        using var _ = process;
         process.StandardInput.Close();
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();

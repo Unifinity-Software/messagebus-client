@@ -207,9 +207,10 @@ internal static class RunnerGit
             }
             return process.ExitCode == 0;
         }
-        catch (Win32Exception)
+        catch (Win32Exception e)
         {
-            return false;
+            // Not a git failure: say why git didn't start, rather than look like "not a repository".
+            throw new InvalidOperationException(MessageBus.Attachments.Client.Git.StartFailure(start, e), e);
         }
     }
 
