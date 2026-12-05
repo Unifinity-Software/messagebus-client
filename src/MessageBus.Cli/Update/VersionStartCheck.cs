@@ -21,6 +21,9 @@ public static partial class VersionStartCheck
     private const int MaxLines = 3;
     private const int MaxLineLength = 160;
     private const int KeptChars = 8 * 1024;
+    private const int TextFileBusy = 26; // Linux ETXTBSY
+    private const int MaxBusyRetries = 3;
+    private static readonly TimeSpan BusyRetryDelay = TimeSpan.FromMilliseconds(50);
 
     /// <summary>Runs the check with <see cref="Timeout"/>.</summary>
     /// <param name="path">The new binary.</param>
@@ -35,7 +38,9 @@ public static partial class VersionStartCheck
     /// <param name="version">The version it should report.</param>
     /// <param name="timeout">How long it may take.</param>
     /// <param name="cancellationToken">Stops the check.</param>
-    internal static async Task<string?> RunAsync(string path, string version, TimeSpan timeout, CancellationToken cancellationToken)
+    /// <param name="time">The clock for retry delays.</param>
+    internal static async Task<string?> RunAsync(string path, string version, TimeSpan timeout, CancellationToken cancellationToken,
+        TimeProvider? time = null)
     {
         var started = Stopwatch.GetTimestamp();
         using var process = new Process
@@ -49,14 +54,23 @@ public static partial class VersionStartCheck
                 CreateNoWindow = true,
             },
         };
-        try
+        for (var attempt = 0; ; attempt++)
         {
-            process.Start();
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
-        {
-            var code = ex is Win32Exception { NativeErrorCode: not 0 } native ? $", error {native.NativeErrorCode}" : "";
-            return $"it couldn't be started ({OneLine(ex.Message)}{code})";
+            try
+            {
+                process.Start();
+                break;
+            }
+            catch (Win32Exception ex) when (OperatingSystem.IsLinux() && ex.NativeErrorCode == TextFileBusy && attempt < MaxBusyRetries)
+            {
+                // A concurrent fork can inherit the download's write descriptor until the child execs.
+                await Task.Delay(BusyRetryDelay, time ?? TimeProvider.System, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                var code = ex is Win32Exception { NativeErrorCode: not 0 } native ? $", error {native.NativeErrorCode}" : "";
+                return $"it couldn't be started ({OneLine(ex.Message)}{code})";
+            }
         }
 
         var output = new Capture();
