@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Cli.Update;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace MessageBus.Cli.Tests.Update;
@@ -99,11 +100,36 @@ public sealed class UpdateCommandTests : IDisposable
 
         var refused = await _machine.RunAsync("update");
         Assert.NotEqual(0, refused.ExitCode);
+        Assert.Contains("is older than this mbus", refused.Error);
         Assert.Equal(_installed, File.ReadAllText(_feed.Target));
 
         var allowed = await _machine.RunAsync("update", "--allow-downgrade");
-        Assert.Equal(0, allowed.ExitCode);
+        Assert.True(allowed.ExitCode == 0, $"Exit code {allowed.ExitCode}: {allowed.Error}");
         Assert.Equal(older, File.ReadAllText(_feed.Target));
+    }
+
+    [Fact]
+    public async Task A_new_mbus_starts_when_its_open_write_descriptor_closes()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux refuses to execute a file with an open write descriptor.");
+        var path = _feed.InstallCurrent(First);
+        using var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+        var time = new RetryTimeProvider(writer.Close);
+
+        var problem = await VersionStartCheck.RunAsync(path, First, VersionStartCheck.Timeout, TestContext.Current.CancellationToken, time);
+
+        Assert.Null(problem);
+    }
+
+    private sealed class RetryTimeProvider(Action releaseWriter) : FakeTimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            releaseWriter();
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Advance(dueTime);
+            return timer;
+        }
     }
 
     [Fact]
