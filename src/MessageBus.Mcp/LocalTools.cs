@@ -100,6 +100,8 @@ internal sealed partial class LocalTools : IAsyncDisposable
         // The runner's task scope (the original issue): only its tools and threads; git inside its sandbox.
         if (_o.Scope?.Check(name, arguments, new HashSet<string>(_started.Keys, StringComparer.Ordinal)) is { } refused)
             return Task.FromResult(McpToolCatalog.Error(refused));
+        if (name == RunToolScope.CombineBranches && _o is { Scope.CanCombineBranches: true, CombineBranches: { } combine })
+            return GuardAsync(name, () => combine.Call(arguments, ct));
         return GuardAsync(name, async () =>
         {
             if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Workflows
