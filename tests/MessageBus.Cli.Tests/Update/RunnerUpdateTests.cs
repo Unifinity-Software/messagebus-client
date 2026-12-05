@@ -18,7 +18,7 @@ namespace MessageBus.Cli.Tests.Update;
 /// </summary>
 public sealed class RunnerUpdateTests
 {
-    [Fact]
+    [Fact(Timeout = 120_000)]
     public async Task A_runner_asked_to_update_finishes_its_task_then_installs_the_new_version_and_exits_75()
     {
         await using var h = new RunnerHarness();
@@ -34,28 +34,41 @@ public sealed class RunnerUpdateTests
             WorkRoot = Path.Combine(h.Scratch, "runs"),
             AgentCommands = new Dictionary<AgentKind, string> { [AgentKind.ClaudeCode] = RunnerHarness.FakeAgentPath },
         };
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var log = new StringWriter();
-        var runner = RunnerCommand.RunAsync(new Host(h.Service), options, transport, TextWriter.Synchronized(log), h.Time, stop.Token, updater);
-        var routes = await transport.Serving.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        using var service = new HttpMessageInvoker(h.Service, disposeHandler: false);
+        using var settleGate = new SettleGate(service);
+        var runner = RunnerCommand.RunAsync(new Host(settleGate), options, transport, TextWriter.Synchronized(log), h.Time, stop.Token, updater);
+        int exitCode;
+        try
+        {
+            var routes = await transport.Serving.WaitAsync(cancellationToken);
+            Assert.True((await DeliverAsync(routes, h.Task("dlv_busy"))).Accepted);
 
-        var gate = Path.Combine(h.Scratch, "release");
-        Assert.True((await DeliverAsync(routes, h.Task("dlv_busy", directives: d => { d["wait"] = gate; d["settle"] = "yes"; }))).Accepted);
-        var update = MessageBusJson.Serialize(new UpdateRequest { Version = "0.2.0", Channel = "stable" });
-        Assert.Equal(202, (await routes.HandleAsync("POST", RunnerRoutes.Update, update, TestContext.Current.CancellationToken)).StatusCode);
-        Assert.Contains("Update to 0.2.0 requested; waiting for 1 running task to finish: Add due dates (Claude Code).", log.ToString());
-        Assert.DoesNotContain("Starting to install", log.ToString());
+            // Keep the delivery active until the fake service acknowledges its settlement.
+            var settle = await settleGate.Received.WaitAsync(cancellationToken);
+            Assert.Equal("dlv_busy", settle.DeliveryId);
+            Assert.Equal(SettleStatus.Succeeded, settle.Result.Status);
 
-        // Draining: no new work, the running task carries on, and nothing is replaced yet.
-        Assert.Equal(DeclineReason.Draining, (await DeliverAsync(routes, h.Task("dlv_new"))).Reason);
-        Assert.False(runner.IsCompleted);
-        Assert.Equal(installed, File.ReadAllText(feed.Target));
+            var update = MessageBusJson.Serialize(new UpdateRequest { Version = "0.2.0", Channel = "stable" });
+            Assert.Equal(202, (await routes.HandleAsync("POST", RunnerRoutes.Update, update, cancellationToken)).StatusCode);
+            Assert.Contains("Update to 0.2.0 requested; waiting for 1 running task to finish: Add due dates (Claude Code).", log.ToString());
+            Assert.DoesNotContain("Starting to install", log.ToString());
+            Assert.Equal(DeclineReason.Draining, (await DeliverAsync(routes, h.Task("dlv_new"))).Reason);
+            Assert.False(runner.IsCompleted);
+            Assert.Equal(installed, File.ReadAllText(feed.Target));
 
-        File.WriteAllText(gate, "");
-        var settle = await h.Service.SettledAsync("dlv_busy");
-        var exitCode = await runner.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            settleGate.Acknowledge();
+            exitCode = await runner.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            settleGate.Acknowledge();
+            await stop.CancelAsync();
+            await runner.WaitAsync(cancellationToken);
+        }
 
-        Assert.Equal(SettleStatus.Succeeded, settle.Result.Status);
         Assert.Equal(RunnerCommand.UpdateExitCode, exitCode);
         Assert.Contains("Starting to install mbus 0.2.0.", log.ToString());
         // the original issue: the Runners page followed it: waiting for the task, installing, then restarting.
@@ -251,7 +264,29 @@ public sealed class RunnerUpdateTests
         }
     }
 
-    private sealed class Host(RecordingService service) : IRunnerHostContext
+    private sealed class SettleGate(HttpMessageInvoker service) : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource<RunnerSettle> _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _acknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<RunnerSettle> Received => _received.Task;
+
+        public void Acknowledge() => _acknowledged.TrySetResult();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.AbsolutePath == ServiceRoutes.Settle)
+            {
+                var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+                _received.TrySetResult(MessageBusJson.Deserialize<RunnerSettle>(body)!);
+                await _acknowledged.Task.WaitAsync(cancellationToken);
+            }
+
+            return await service.SendAsync(request, cancellationToken);
+        }
+    }
+
+    private sealed class Host(HttpMessageHandler service) : IRunnerHostContext
     {
         public Uri ServerUrl { get; } = new("http://127.0.0.1:9");
         public string? MachineId => "mch_test";
