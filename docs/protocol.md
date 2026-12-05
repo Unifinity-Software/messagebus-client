@@ -1292,19 +1292,28 @@ If the service does not advertise `workflows`, the inventory omits all
   For an unsupported kind, the runner accepts the delivery and settles it as
   failed with `failureCategory: "refused"`, without starting an agent.
 - The `open-pull-request` runner action uses the repository named by the task.
+  When the branch step returns `repositoryBranches`, it opens or reuses a pull
+  request for each returned repository authorized by the task and returns the
+  pull request refs together. Each follows the same description, work item,
+  and auto-merge rules.
   The optional text fields `docsImpact` and `howTested` carry the Code step's
   reported documentation impact and test summary. For each field the service
   omits, the runner looks for the corresponding `how-tested` or `docs-impact`
   value in the decrypted branch step reply. Report text introduced by a heading
-  ends at the first blank line.
+  skips blank lines after the heading and ends after the first paragraph or
+  leading fenced block.
   New pull request descriptions include, in order, the branch step summary,
   a workflow job link resolved against the runner's server URL when available,
   other step summaries, explicitly publishable step notes, the commit messages
   and change size under **What changed and why**, **How tested** when reported,
   exhibit evidence when available, a work item reference when available, and
   a `Docs impact: <value>` line. The docs impact defaults to `not reported`.
-  The repository's `.github/pull_request_template.md`, when present, follows
-  the docs impact line. Steps can opt in to publishing notes with a string
+  A readable, regular `.github/pull_request_template.md` on the base branch
+  follows the docs impact line when it is at most 65,536 characters. The runner
+  omits missing or unusable templates and continues opening the pull request.
+  The runner prefers `refs/remotes/origin/<base>`
+  and falls back to `refs/heads/<base>` when the remote-tracking ref is missing.
+  Steps can opt in to publishing notes with a string
   `prNotes` property in the reply's structured `data`. The general reply
   details stay private apart from explicitly labelled report values. The runner
   scans description sources for secrets, strips mention prefixes from agent-written
@@ -1315,7 +1324,8 @@ If the service does not advertise `workflows`, the inventory omits all
   the pull request directly. If queue detection fails, the runner requests
   squash auto-merge. After a refusal, the runner checks the PR's queue status
   and attempts to enqueue only if GitHub confirms the queue is enabled. A
-  queue entry for the pushed head satisfies a repeated delivery.
+  queue entry for the pushed head satisfies a repeated delivery, including
+  when the initial lookup fails and the enqueue request is refused.
   If the runner cannot enable auto-merge, enqueue, or complete the applicable
   immediate squash merge fallback, it settles as failed with the open
   `github.pr` ref.
