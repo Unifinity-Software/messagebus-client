@@ -66,9 +66,10 @@ and whose precedence is newer than every published version of all eight
 packages. For example, `0.2.0-preview.1` is compatible with a `0.2.0` source
 baseline and sorts after `0.1.2-preview.2`.
 
-Before starting a newer release, confirm that the previous release's publish
-job uploaded its mbus tool package (`MessageBus.Ai.Cli`). If the tool upload
-failed, recover that release first.
+Before starting another release, confirm the previous release's indexing
+verification passed. Recover any failed publication or verification first.
+Release runs share a concurrency group that covers both publication and
+indexing verification.
 
 Run **Release mbus** from main with the version. The workflow captures the
 main commit at dispatch, checks it, and releases that commit. To select an
@@ -88,9 +89,12 @@ The ACI template defaults to the first official runner image, `1.3.0`.
 For controlled upgrades, use the digest from the newer release notes and keep
 the existing runner name and identity storage.
 
-The publish job rechecks Build and the disclosure status before publishing. It
-submits all eight packages in dependency order, with the mbus tool last, then
-submits the seven symbol packages. A separate job waits up to two hours for
+The publish job rechecks Build, disclosure status, and the package set using
+the scripts from the protected main workflow revision. A candidate built
+from an older `tagged_commit` with a different package set can fail these
+checks before any NuGet upload. The publish job submits all eight packages
+in dependency order, with the mbus tool last, then submits the seven symbol
+packages. A separate job waits up to two hours for
 NuGet indexing and verifies every package's signature and payload against the
 original candidate. After verification passes, GitHub stages a draft, verifies
 the eight `.nupkg` and seven `.snupkg` assets by SHA-256, and publishes the
@@ -110,8 +114,9 @@ A fresh dispatch or **Re-run all jobs** builds a new candidate and applies the
 fresh version guard. If the original artifact is gone, coordinate a new version
 with the owner.
 
-For each already-published package, the job verifies its NuGet signature and
-compares every uncompressed archive entry against the original candidate,
+Resume allows up to one minute for already-listed packages to become
+downloadable. For each already-published package, the job verifies its NuGet
+signature and compares every uncompressed archive entry against the original candidate,
 excluding only NuGet’s root `.signature.p7s` entry. It stops before any uploads
 on a mismatch. It uploads missing packages in dependency order and retries
 symbols from the same artifact. If an accepted package has yet to appear in

@@ -55,6 +55,7 @@ PUBLISH_ORDER = tuple("MessageBus.Ai." + suffix for suffix in (
 ))
 FEED = "https://api.nuget.org"
 SIGNATURE = ".signature.p7s"
+RESUME_TIMEOUT_SECONDS = 60
 INDEX_TIMEOUT_SECONDS = 2 * 60 * 60
 
 
@@ -91,7 +92,7 @@ def compare_payload(candidate, published):
                         break
 
 
-def verify_published(package, version, path, download, deadline=None):
+def verify_published(package, version, path, download, deadline):
     name = package.lower()
     url = f"{FEED}/v3-flatcontainer/{name}/{version}/{name}.{version}.nupkg"
     while True:
@@ -104,7 +105,7 @@ def verify_published(package, version, path, download, deadline=None):
         except HTTPError as error:
             if error.code != 404:
                 raise
-            remaining = deadline - time.monotonic() if deadline is not None else 0
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ValueError(f"Could not verify {path.name} on nuget.org. Retry this run after indexing.") from error
             time.sleep(min(10, remaining))
@@ -119,9 +120,10 @@ def publish(folder, version, candidate, resume, download):
         raise ValueError("The publication order must cover all package IDs exactly once.")
     existing = check_versions(version, candidate, resume)
     # Verify every existing package before making any writes.
+    deadline = time.monotonic() + RESUME_TIMEOUT_SECONDS
     for package in PUBLISH_ORDER:
         if package in existing:
-            verify_published(package, version, folder / f"{package}.{version}.nupkg", download)
+            verify_published(package, version, folder / f"{package}.{version}.nupkg", download, deadline)
 
     for package in PUBLISH_ORDER:
         if package not in existing:
@@ -165,7 +167,8 @@ if __name__ == "__main__":
             folder, download = sys.argv[3:]
             verify_release(Path(folder), version, Path(download))
         else:
-            # Preparation validated the version against the selected source commit.
+            # Prepare uses the selected source commit's script and source version
+            # baseline. Publish only needs precedence for the feed recheck.
             candidate = precedence(version)
             folder, prepared_attempt, current_attempt, download = sys.argv[2:]
             if not 0 < int(prepared_attempt) <= int(current_attempt):

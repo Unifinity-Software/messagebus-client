@@ -21,6 +21,12 @@ const env = { SHA: sha, VERSION: version, GITHUB_RUN_ATTEMPT: '1',
 };
 const context = { sha, repo: { owner: 'example', repo: 'fixture' } };
 
+test('the release workflow holds the publish lock through indexing verification', () => {
+  const concurrency = workflow.split(/^jobs:/m)[0];
+  assert.match(concurrency, /^concurrency:\n  group: \$\{\{ github\.event_name == 'workflow_dispatch' && 'mbus-publish' \|\| format\('mbus-tag-dispatch-\{0\}', github\.run_id\) \}\}\n  cancel-in-progress: false$/m);
+  assert.doesNotMatch(workflow, /^ +group: mbus-publish$/m);
+});
+
 test('indexing verification can retry independently and gates the GitHub Release', () => {
   const job = name => workflow.match(new RegExp(`^  ${name}:\\n((?: {4}[^\\n]*\\n|\\n)+)`, 'm'))[1];
   const publish = job('publish');

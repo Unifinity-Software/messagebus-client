@@ -73,10 +73,13 @@ class ReleaseVersionTests(unittest.TestCase):
             push.assert_not_called()
 
         with (patch.object(release, "published_versions", side_effect=published),
+              patch.object(release.time, "monotonic", return_value=100),
               patch.object(release, "verify_published") as verify,
               patch.object(release, "push") as push):
             release.publish(self.folder, VERSION, CANDIDATE, True, download)
-            self.assertEqual([call.args[0] for call in verify.call_args_list], [first, second])
+            self.assertEqual([call.args for call in verify.call_args_list],
+                             [(p, VERSION, self.folder / f"{p}.{VERSION}.nupkg", download, 160)
+                              for p in (first, second)])
             self.assertEqual([call.args[0].name for call in push.call_args_list],
                              [*(f"{p}.{VERSION}.nupkg" for p in release.PUBLISH_ORDER[2:]),
                               f"{first}.{VERSION}.snupkg"])
