@@ -262,13 +262,65 @@ public sealed class JobWorkflowCommandTests
                {"stepId":"merge","round":1,"state":"waiting","waitingOn":{"kind":"checks","pullRequest":57,"done":2,"total":4}}]}
             """));
 
+        machine.Server.On(HttpMethod.Get, Root + "jobs/job_test/slots", _ => Json("""
+            {"running":2,"queued":0,"machines":1,"freeSlots":12}
+            """));
+
         var run = await machine.RunAsync("job", command, "job_test");
 
         Assert.Equal(0, run.ExitCode);
         foreach (var text in new[] { "Add due dates", "Description: Start with calendar tasks.", "gh:acme/app#42",
                      "Feature, version 3", "2.5 / 12", "Code review", "round 2", "passed",
-                     "changes needed", "agt_review on mch_test", "30s", "Wait for merge", "PR #57: 2/4 done" })
+                     "changes needed", "agt_review on mch_test", "30s", "Wait for merge", "PR #57: 2/4 done",
+                     "2 running on 1 machine, 0 queued, 12 slots free" })
             Assert.Contains(text, run.Output);
+    }
+
+    [Theory]
+    [InlineData(false, true, HttpStatusCode.OK)]
+    [InlineData(true, true, HttpStatusCode.OK)]
+    [InlineData(true, false, HttpStatusCode.OK)]
+    [InlineData(true, true, HttpStatusCode.InternalServerError)]
+    public async Task Status_reports_capacity_for_a_known_project(bool json, bool explicitProject, HttpStatusCode slotsStatus)
+    {
+        using var machine = Machine();
+        const string projectId = "prj_01jcz7m2v1g3x4y5z6a7b8c9dm";
+        JobToolsTests.ServeTool(machine, (name, arguments) =>
+        {
+            Assert.Equal(McpToolNames.Status, name);
+            Assert.Equal(explicitProject ? projectId : null, (string?)arguments["projectId"]);
+            var result = JobToolsTests.ProjectResult();
+            result["project"]!["projectId"] = projectId;
+            return result;
+        });
+        machine.Server.On(HttpMethod.Get, Root + $"jobs/{projectId}/slots", _ => Json("""
+            {"running":1,"queued":0,"machines":1,"freeSlots":12,"warnAt":"2026-11-13T09:00:00Z"}
+            """, slotsStatus));
+
+        string[] args = explicitProject ? ["status", "--project", projectId] : ["status"];
+        var run = await machine.RunAsync(json ? [.. args, "--json"] : args);
+
+        Assert.True(run.ExitCode == 0, run.Error);
+        if (json)
+        {
+            var result = JsonNode.Parse(run.Output)!;
+            Assert.Equal(projectId, (string?)result["project"]?["projectId"]);
+            if (slotsStatus == HttpStatusCode.OK)
+            {
+                Assert.Equal(12, (int?)result["slots"]?["freeSlots"]);
+                Assert.Contains("12 slots free", (string?)result["idleWarning"]);
+            }
+            else
+            {
+                Assert.False(result.AsObject().ContainsKey("slots"));
+                Assert.False(result.AsObject().ContainsKey("idleWarning"));
+            }
+        }
+        else
+        {
+            Assert.Contains("1 running on 1 machine, 0 queued, 12 slots free", run.Output);
+            Assert.Contains("Idle runner capacity", run.Output);
+        }
     }
 
     [Fact]
@@ -956,5 +1008,5 @@ public sealed class JobWorkflowCommandTests
         return machine;
     }
 
-    private static HttpResponseMessage Json(string text) => new(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
+    private static HttpResponseMessage Json(string text, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
 }

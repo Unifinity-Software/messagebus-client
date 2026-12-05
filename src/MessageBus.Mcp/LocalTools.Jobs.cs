@@ -74,16 +74,40 @@ internal sealed partial class LocalTools
     {
         if (string.IsNullOrWhiteSpace(input.JobId) || input.JobId is "." or "..")
             throw McpToolException.Invalid("jobId", "Give the job id.");
-        using var request = new HttpRequestMessage(HttpMethod.Get, WorkflowRoute($"jobs/{Uri.EscapeDataString(input.JobId)}"));
+        var route = WorkflowRoute($"jobs/{Uri.EscapeDataString(input.JobId)}");
+        using var request = new HttpRequestMessage(HttpMethod.Get, route);
         var job = await SendWorkflowRequestAsync(request, WorkflowHttpJson.Default.WorkflowJobView, ct);
+        var slots = await ReadJobSlotsAsync(_o.Http, route, ct);
         return new()
         {
             JobId = job.Id, Url = JobUrl(job.Id), State = job.State, SpentUsd = job.SpentUsd,
             Title = job.Title, Description = job.Description,
             LimitUsd = job.LimitUsd, ActiveStepIds = job.ActiveStepIds ?? [], Steps = job.Steps ?? [],
             DrivenBy = job.DrivenBy, TakenOver = job.TakenOver, WorkItem = job.WorkItem, Path = job.Path,
+            Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time),
         };
     }
+
+    internal static async Task<JobSlots?> ReadJobSlotsAsync(HttpClient http, string jobRoute, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await http.GetAsync(jobRoute + "/slots", ct);
+            return response.IsSuccessStatusCode
+                ? await response.Content.ReadFromJsonAsync(MessageBusJsonContext.Default.JobSlots, ct)
+                : null;
+        }
+        catch (Exception e) when (e is JsonException or HttpRequestException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    internal static string? JobIdleWarning(JobSlots? slots, TimeProvider time) =>
+        slots is { FreeSlots: > 0, WarnAt: { } warnAt } && warnAt <= time.GetUtcNow()
+            ? $"Idle runner capacity: {slots.Running} running, {slots.FreeSlots} slots free. If more work is ready, send it."
+            : null;
 
     private async Task<RestartJobResult> RestartJobAsync(RestartJobInput input, CancellationToken ct)
     {
