@@ -434,42 +434,74 @@ public sealed partial class RunWorkspace : IDisposable
     {
         if (SessionFolder is not null || delivery.RunEnvironment.Checkout == CheckoutMode.Empty
             || !profile.CanEditFiles || !profile.CanRunCommands || profile.Network == NetworkAccess.None
-            || locate("git") is not { } git)
+            || locate("git") is not { } git || locate("npm") is not { } npm)
             return;
 
+        var workRoot = Path.GetDirectoryName(Root)!;
         var sender = delivery.Envelope.Sender;
-        // Private packages and outputs from repository-controlled configuration stay within the originating workspace and sender.
         var scope = ReadyDependencies.Hash(delivery.Envelope.WorkspaceId, delivery.Envelope.ProjectId ?? "", delivery.ProjectOwner ?? "",
             sender.SubjectId ?? sender.ApiKeyId ?? delivery.Envelope.Source, profile.Network.ToString(),
             string.Join('\n', (profile.AllowedHosts ?? []).Order(StringComparer.Ordinal)));
-        var store = new ReadyCopyStore(Path.GetDirectoryName(Root)!, time);
-        var dependencies = new ReadyDependencies(this, store, locate, execute, GitLog);
+        var store = new ReadyCopyStore(workRoot, time);
         var primary = RunnerGit.RepositoryRef(delivery.Envelope.Refs) is { } reference ? RepositoryUrl(reference) : null;
-        await PrepareAsync(WorkTree, primary, isPrimary: true).ConfigureAwait(false);
+        await PrepareAsync(WorkTree, primary).ConfigureAwait(false);
         foreach (var other in OtherRepositories.Where(other => other.Error is null))
-            await PrepareAsync(other.Folder, other.Remote, isPrimary: false).ConfigureAwait(false);
+            await PrepareAsync(other.Folder, other.Remote).ConfigureAwait(false);
 
-        async Task PrepareAsync(string checkout, string? repository, bool isPrimary)
+        async Task PrepareAsync(string checkout, string? repository)
         {
-            if (!Directory.Exists(Path.Combine(checkout, ".git"))) return;
+            if (repository is null || !Directory.Exists(Path.Combine(checkout, ".git"))) return;
             try
             {
+                var launch = new ProcessLaunch
+                {
+                    FileName = npm,
+                    WorkingDirectory = checkout,
+                    Arguments = ["ci", "--ignore-scripts", "--no-audit", "--no-fund",
+                        "--userconfig=/dev/null", "--globalconfig=/dev/null"],
+                    Environment = new Dictionary<string, string?> { ["npm_config_cache"] = Path.Combine(CacheDirectory, "npm") },
+                };
+                if (!ReadyDependencies.HasIsolatedInstall(wrap(launch), workRoot)) return;
+
+                var (status, statusError) = await RunGitAsync(git,
+                    ["-C", checkout, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"], wrap, ct).ConfigureAwait(false);
+                if (statusError is not null || status.Length != 0) return;
                 var (files, error) = await RunGitAsync(git,
                     ["-C", checkout, "ls-files", "--stage", "-z"], wrap, ct).ConfigureAwait(false);
-                if (error is not null || files.Length == 0) return;
-                if (repository is null)
+                if (error is not null || files.Length == 0 || files.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                    .Any(entry => !entry.StartsWith("100", StringComparison.Ordinal) || !entry.Split('\t', 2)[0].EndsWith(" 0", StringComparison.Ordinal))
+                    || !ReadyDependencies.CanInstall(checkout, out var inputs))
+                    return;
+
+                var modules = Path.Combine(checkout, "node_modules");
+                if (Path.Exists(modules)) return;
+                var artifact = new ReadyCopyStore.Artifact(modules, checkout, "node_modules");
+                var node = locate("node");
+                var fingerprint = ReadyDependencies.Hash(inputs, npm, File.GetLastWriteTimeUtc(npm).ToString("O"),
+                    node ?? "", node is null ? "" : File.GetLastWriteTimeUtc(node).ToString("O"));
+                var key = ReadyDependencies.Hash(scope, repository, files, fingerprint);
+                if (store.Restore(key, fingerprint, [artifact], ct))
                 {
-                    // Bundles can name no remote. Use their history so unrelated repositories with the same lockfile stay separate.
-                    var (roots, historyError) = await RunGitAsync(git,
-                        ["-C", checkout, "rev-list", "--max-parents=0", "HEAD"], wrap, ct).ConfigureAwait(false);
-                    if (historyError is not null || roots.Length == 0) return;
-                    repository = string.Join('\n', roots.Split('\n').Order(StringComparer.Ordinal));
+                    GitLog?.Invoke("Reused prepared npm dependencies.");
+                    return;
                 }
-                await dependencies.PrepareAsync(ReadyDependencies.Hash(scope, repository), checkout, isPrimary, files, ct).ConfigureAwait(false);
+
+                GitLog?.Invoke("Preparing npm dependencies.");
+                var prepared = false;
+                try
+                {
+                    prepared = await execute(launch, ct).ConfigureAwait(false) == 0 && ReadyDependencies.CanReuseInstalled(modules);
+                    ct.ThrowIfCancellationRequested();
+                }
+                finally
+                {
+                    if (!prepared) TryDelete(modules);
+                }
+                if (prepared) store.Save(key, fingerprint, [artifact], ct);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
             {
-                GitLog?.Invoke("Couldn't prepare dependencies. The run can install them in its checkout.");
+                GitLog?.Invoke("Couldn't prepare npm dependencies. The run can install them in its checkout.");
             }
         }
     }

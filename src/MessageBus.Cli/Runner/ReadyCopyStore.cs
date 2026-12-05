@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using MessageBus.Mcp;
 
 namespace MessageBus.Cli.Runner;
@@ -5,6 +7,7 @@ namespace MessageBus.Cli.Runner;
 /// <summary>Runner-owned dependency snapshots. A run receives copies of files and its own relative links.</summary>
 internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long capacity = 4L * 1024 * 1024 * 1024)
 {
+    private static readonly byte[] SessionKey = RandomNumberGenerator.GetBytes(32);
     private static readonly TimeSpan KeepFor = TimeSpan.FromDays(14);
     private readonly string _root = Path.Combine(workRoot, ".ready-copies");
 
@@ -16,8 +19,7 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
         if (gate is null) return false;
         var snapshot = Path.Combine(_root, key);
         var stamp = Path.Combine(snapshot, "fingerprint");
-        if (!IsDirectory(snapshot) || !File.Exists(stamp) || !RunToolScope.IsInside(snapshot, stamp)
-            || File.ReadAllText(stamp) != fingerprint)
+        if (!IsDirectory(snapshot) || !File.Exists(stamp) || !RunToolScope.IsInside(snapshot, stamp))
             return false;
 
         var pending = new List<Artifact>();
@@ -32,7 +34,7 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
                 if (!RunToolScope.IsInside(artifact.Boundary, artifact.Path) || Path.Exists(artifact.Path)) return false;
                 pending.Add(artifact);
             }
-            File.SetLastWriteTimeUtc(stamp, time.GetUtcNow().UtcDateTime);
+            var expected = File.ReadAllText(stamp);
             var created = new List<string>();
             try
             {
@@ -41,7 +43,13 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
                     created.Add(artifact.Path);
                     CopyTree(new DirectoryInfo(Path.Combine(snapshot, artifact.Name)), artifact.Path, artifact.Boundary, ct);
                 }
-                return pending.Count > 0;
+                if (pending.Count > 0 && expected == Authenticate(key, fingerprint, pending, ct))
+                {
+                    File.SetLastWriteTimeUtc(stamp, time.GetUtcNow().UtcDateTime);
+                    return true;
+                }
+                foreach (var path in created) RunWorkspace.TryDelete(path);
+                return false;
             }
             catch
             {
@@ -85,11 +93,12 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
         if (free < 0) return;
         try
         {
+            var signature = Authenticate(key, fingerprint, sources, ct);
             foreach (var item in sources)
                 CopyTree(new DirectoryInfo(item.Path), Path.Combine(staging, item.Name), staging, ct,
                     sourceBoundary: item.Boundary);
             var stamp = Path.Combine(staging, "fingerprint");
-            File.WriteAllText(stamp, fingerprint);
+            File.WriteAllText(stamp, signature);
             File.SetLastWriteTimeUtc(stamp, time.GetUtcNow().UtcDateTime);
             Directory.Move(staging, snapshot);
         }
@@ -144,6 +153,55 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    // Basic or off runners may have shared this work root. Authenticate the actual copies before
+    // exposing them to the task, including file names, executable bits and relative link targets.
+    private static string Authenticate(string key, string fingerprint, IEnumerable<Artifact> artifacts, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, SessionKey);
+        Append(key);
+        Append(fingerprint);
+        foreach (var artifact in artifacts.OrderBy(item => item.Name, StringComparer.Ordinal))
+        {
+            Append(artifact.Name);
+            AppendTree(new DirectoryInfo(artifact.Path));
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+
+        void Append(string value)
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(value));
+            hash.AppendData([0]);
+        }
+
+        void AppendTree(DirectoryInfo directory)
+        {
+            foreach (var entry in directory.EnumerateFileSystemInfos().OrderBy(item => item.Name, StringComparer.Ordinal))
+            {
+                ct.ThrowIfCancellationRequested();
+                Append(entry.Name);
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    Append("link");
+                    Append(entry.LinkTarget ?? "");
+                }
+                else if (entry is DirectoryInfo child)
+                {
+                    Append("directory");
+                    AppendTree(child);
+                }
+                else
+                {
+                    Append("file");
+                    if (!OperatingSystem.IsWindows())
+                        Append(File.GetUnixFileMode(entry.FullName).ToString());
+                    using var file = File.OpenRead(entry.FullName);
+                    hash.AppendData(SHA256.HashData(file));
+                }
+            }
+            Append("");
         }
     }
 

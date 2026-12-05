@@ -1,235 +1,117 @@
-using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Text;
-using MessageBus.Mcp;
+using System.Text.Json;
 
 namespace MessageBus.Cli.Runner;
 
-internal sealed class ReadyDependencies(RunWorkspace run, ReadyCopyStore store, Func<string, string?> locate,
-    Func<ProcessLaunch, CancellationToken, Task<int>> execute, Action<string>? log)
+internal static class ReadyDependencies
 {
-    // Serialize a cold install for the same repository within this runner without keeping a lock per repository forever.
-    private static readonly SemaphoreSlim[] InstallLocks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
-
-    internal async Task PrepareAsync(string repository, string checkout, bool primary, string trackedFiles, CancellationToken ct)
+    internal static bool HasIsolatedInstall(ProcessLaunch wrapped, string workRoot)
     {
-        var files = trackedFiles.Split('\0', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => line.Split('\t', 2))
-            .Where(parts => parts.Length == 2 && parts[0].EndsWith(" 0", StringComparison.Ordinal))
-            .ToDictionary(parts => parts[1], parts => parts[0], StringComparer.Ordinal);
-
-        foreach (var recipe in Recipes(checkout, files, primary))
-        {
-            if (locate(recipe.Command) is not { } executable) continue;
-            var key = Hash(repository, recipe.Command, recipe.Folder);
-            var gate = InstallLocks[Convert.ToInt32(key[..2], 16) % InstallLocks.Length];
-            await gate.WaitAsync(ct).ConfigureAwait(false);
-            try
-            {
-                await PrepareRecipeAsync(recipe, key, executable, checkout, files, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
-            {
-                log?.Invoke($"Couldn't prepare {recipe.Command} dependencies. The run can install them in its checkout.");
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }
+        // LinuxSandbox hides the work root before binding the run back in. Its PID namespace also
+        // ends descendants before the wrapped install returns. Basic isolation supplies neither.
+        var arguments = wrapped.Arguments;
+        if (arguments.Count < 2 || arguments[0] != "--new-session" || arguments[1] != "--unshare-pid")
+            return false;
+        var resolvedRoot = Sandbox.MacSandbox.RealPath(workRoot);
+        for (var i = 2; i < arguments.Count - 1 && arguments[i] != "--chdir"; i++)
+            if (arguments[i] == "--tmpfs" && arguments[i + 1] == resolvedRoot)
+                return true;
+        return false;
     }
 
-    private async Task PrepareRecipeAsync(Recipe recipe, string key, string executable, string checkout,
-        IReadOnlyDictionary<string, string> files, CancellationToken ct)
+    internal static bool CanInstall(string checkout, out string inputs)
     {
-        var inputs = files.Where(file => IsDependencyInput(file.Key, recipe.Command == "dotnet")).ToArray();
-        // A config link can read outside the checkout. Unmerged entries and submodules are also unsuitable.
-        if (inputs.Any(file => !file.Value.StartsWith("100", StringComparison.Ordinal))) return;
-        var directory = Path.Combine(checkout, recipe.Folder);
-        if (!RunToolScope.IsInside(checkout, directory)) return;
-        // Include toolchain changes as installed native packages can depend on the Node/Bun version.
-        var fingerprint = Hash([.. ToolIdentity(executable), .. ToolIdentity(locate("node")),
-            .. recipe.Commands.SelectMany(command => command).Select(arg => arg.Replace(run.Root, "<run>", StringComparison.Ordinal)),
-            .. inputs.Select(file => file.Key + "\t" + file.Value)]);
-        var lockFile = Path.Combine(checkout, recipe.LockFile);
-        if (!RunToolScope.IsInside(checkout, lockFile)) return;
-        // Local file dependencies may embed source that changes independently of the lockfile.
-        var reusable = recipe.Command == "dotnet" || Path.GetExtension(lockFile) != ".lockb"
-            && !File.ReadAllText(lockFile).Contains("file:", StringComparison.OrdinalIgnoreCase);
-        var artifacts = recipe.Artifacts.Where(artifact => RunToolScope.IsInside(artifact.Boundary, artifact.Path)).ToArray();
-        if (artifacts.Length != recipe.Artifacts.Count || artifacts.Any(artifact => Path.Exists(artifact.Path))) return;
+        inputs = "";
+        if (new[] { ".npmrc", "binding.gyp", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb" }
+            .Any(name => Path.Exists(Path.Combine(checkout, name))))
+            return false;
 
-        var restored = reusable && store.Restore(key, fingerprint, artifacts, ct);
-        if (restored)
-        {
-            log?.Invoke($"Reused prepared {recipe.Command} dependencies.");
-            // Some managers generate assets or links that refer to the current run's package paths.
-            if (recipe.PackageCache is null || !Directory.Exists(recipe.PackageCache)) return;
-        }
-        else
-        {
-            log?.Invoke($"Preparing {recipe.Command} dependencies.");
-        }
+        var manifestPath = Path.Combine(checkout, "package.json");
+        var shrinkwrap = Path.Combine(checkout, "npm-shrinkwrap.json");
+        var lockPath = Path.Exists(shrinkwrap) ? shrinkwrap : Path.Combine(checkout, "package-lock.json");
+        if (!File.Exists(manifestPath) || !File.Exists(lockPath)) return false;
 
-        foreach (var arguments in recipe.Commands)
-        {
-            ct.ThrowIfCancellationRequested();
-            var exit = await execute(new ProcessLaunch
-            {
-                FileName = executable,
-                WorkingDirectory = directory,
-                Arguments = arguments,
-                Environment = recipe.Environment,
-            }, ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            if (exit != 0)
-            {
-                log?.Invoke($"Couldn't prepare {recipe.Command} dependencies (exit {exit}). The run can install them in its checkout.");
-                return;
-            }
-        }
+        var manifestText = File.ReadAllText(manifestPath);
+        using var manifest = JsonDocument.Parse(manifestText);
+        if (manifest.RootElement.ValueKind != JsonValueKind.Object
+            || manifest.RootElement.TryGetProperty("workspaces", out _)
+            || manifest.RootElement.TryGetProperty("overrides", out _)
+            || !HasRegistryDependencySpecs(manifest.RootElement)
+            || NeedsLifecycleScripts(manifest.RootElement))
+            return false;
 
-        if (recipe.Command == "dotnet" && recipe.Primary)
-            run.ReadyNuGetPackages = recipe.PackageCache;
-        if (reusable && !restored)
-        {
-            var installed = artifacts.Where(artifact => artifact.Path != recipe.PackageCache && Directory.Exists(artifact.Path)).ToArray();
-            var downloads = artifacts.Where(artifact => artifact.Path == recipe.PackageCache && Directory.Exists(artifact.Path)).ToArray();
-            if (installed.Length == 0) store.Save(key, fingerprint, downloads, ct);
-            else
-            {
-                try { store.Save(key, fingerprint, installed, ct); }
-                catch (IOException) when (downloads.Length > 0)
-                {
-                    // For example, pnpm's Windows junctions point at absolute paths in the original run.
-                    store.Save(key, fingerprint, downloads, ct);
-                }
-            }
-        }
+        var lockText = File.ReadAllText(lockPath);
+        using var lockfile = JsonDocument.Parse(lockText);
+        inputs = Hash(manifestText, lockText);
+        return lockfile.RootElement.ValueKind == JsonValueKind.Object
+            && lockfile.RootElement.TryGetProperty("lockfileVersion", out var version)
+            && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var number) && number is 2 or 3
+            && lockfile.RootElement.TryGetProperty("packages", out var packages) && packages.ValueKind == JsonValueKind.Object
+            && packages.TryGetProperty("", out var root) && root.ValueKind == JsonValueKind.Object
+            && packages.EnumerateObject().All(package => IsRegistryPackage(package.Value, package.Name.Length == 0));
     }
 
-    private IEnumerable<Recipe> Recipes(string checkout, IReadOnlyDictionary<string, string> files, bool primary)
+    internal static bool CanReuseInstalled(string modules)
     {
-        var manifests = files.Keys.Where(path => Path.GetFileName(path) == "package.json"
-            && !path.Split('/').Contains("node_modules", StringComparer.OrdinalIgnoreCase)).ToArray();
-        foreach (var manifest in manifests.OrderBy(path => path.Length))
+        if (!Directory.Exists(modules)) return true;
+        var options = new EnumerationOptions
         {
-            var folder = Path.GetDirectoryName(manifest) ?? "";
-            var nodeCache = Path.Combine(run.CacheDirectory, "dependency-downloads");
-            var environment = new Dictionary<string, string?>
-            {
-                ["npm_config_cache"] = Path.Combine(nodeCache, "npm"),
-                ["YARN_CACHE_FOLDER"] = Path.Combine(nodeCache, "yarn"),
-                ["YARN_GLOBAL_FOLDER"] = Path.Combine(nodeCache, "yarn-global"),
-                ["YARN_ENABLE_SCRIPTS"] = "false",
-                ["BUN_INSTALL_CACHE_DIR"] = Path.Combine(nodeCache, "bun"),
-                ["COREPACK_HOME"] = Path.Combine(nodeCache, "corepack"),
-            };
-
-            var npmLock = Lock("npm-shrinkwrap.json") ?? Lock("package-lock.json");
-            var pnpmLock = Lock("pnpm-lock.yaml");
-            var yarnLock = Lock("yarn.lock");
-            var bunLock = Lock("bun.lock") ?? Lock("bun.lockb");
-            // A checkout with competing lockfiles does not establish which installer to run.
-            if (new[] { npmLock, pnpmLock, yarnLock, bunLock }.Count(path => path is not null) != 1) continue;
-            var lockFile = (npmLock ?? pnpmLock ?? yarnLock ?? bunLock)!;
-            if (!RunToolScope.IsInside(checkout, Path.Combine(checkout, lockFile))) continue;
-            string command;
-            string[] arguments;
-            string? packageCache = null;
-            if (npmLock is not null)
-            {
-                command = "npm";
-                arguments = ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
-            }
-            else if (pnpmLock is not null)
-            {
-                command = "pnpm";
-                packageCache = Path.Combine(nodeCache, "pnpm", Path.GetFileName(checkout), Hash(folder));
-                arguments = ["install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline", "--package-import-method=copy",
-                    "--store-dir", packageCache];
-            }
-            else if (yarnLock is not null)
-            {
-                command = "yarn";
-                var modern = File.ReadLines(Path.Combine(checkout, yarnLock)).Take(10).Any(line => line == "__metadata:");
-                if (modern)
-                {
-                    packageCache = Path.Combine(nodeCache, "yarn", Path.GetFileName(checkout), Hash(folder));
-                    environment["YARN_ENABLE_GLOBAL_CACHE"] = "false";
-                    environment["YARN_CACHE_FOLDER"] = packageCache;
-                }
-                arguments = modern ? ["install", "--immutable", "--mode=skip-build"]
-                    : ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"];
-            }
-            else
-            {
-                command = "bun";
-                arguments = ["install", "--frozen-lockfile", "--ignore-scripts"];
-            }
-
-            var artifacts = manifests.Select(path => Path.GetDirectoryName(path) ?? "").Where(path => IsUnder(folder, path))
-                .Select(path => new ReadyCopyStore.Artifact(Path.Combine(checkout, path, "node_modules"), checkout,
-                    Path.Combine("node", path, "node_modules"))).ToList();
-            if (packageCache is not null) artifacts.Add(new(packageCache, run.Root, "packages"));
-            yield return new Recipe(command, folder, lockFile, [arguments], environment, artifacts, primary, packageCache);
-
-            string? Lock(string name)
-            {
-                var relative = Path.Combine(folder, name).Replace(Path.DirectorySeparatorChar, '/');
-                return files.ContainsKey(relative) ? relative : null;
-            }
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        foreach (var path in Directory.EnumerateFiles(modules, "*", options))
+        {
+            // The lockfile can omit a script marker, including for npm's implicit node-gyp install.
+            if (Path.GetFileName(path) == "binding.gyp") return false;
+            if (Path.GetFileName(path) != "package.json") continue;
+            using var manifest = JsonDocument.Parse(File.ReadAllText(path));
+            if (manifest.RootElement.ValueKind != JsonValueKind.Object || NeedsLifecycleScripts(manifest.RootElement))
+                return false;
         }
-
-        var locks = files.Keys.Where(IsNuGetLock).ToArray();
-        if (locks.Length == 0) yield break;
-        var projects = files.Keys.Where(IsProject).Where(project => locks.Any(path =>
-            Path.GetFileName(path).Equals("packages." + Path.GetFileNameWithoutExtension(project) + ".lock.json", StringComparison.OrdinalIgnoreCase)
-                && Path.GetDirectoryName(path) == Path.GetDirectoryName(project)
-            || path.Equals(Path.Combine(Path.GetDirectoryName(project) ?? "", "packages.lock.json").Replace(Path.DirectorySeparatorChar, '/'),
-                StringComparison.OrdinalIgnoreCase))).ToArray();
-        if (projects.Length == 0) yield break;
-
-        var packages = primary ? Path.Combine(run.CacheDirectory, "nuget", "packages")
-            : Path.Combine(run.CacheDirectory, "dependency-nuget", Path.GetFileName(checkout));
-        yield return new Recipe("dotnet", "", locks[0],
-            projects.Select(project => new[] { "restore", Path.Combine(".", project), "--locked-mode", "--disable-build-servers",
-                "--packages", packages }).ToArray(), new Dictionary<string, string?>
-                {
-                    ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(run.CacheDirectory, "nuget", "http"),
-                    ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(run.CacheDirectory, "nuget", "plugins"),
-                },
-            [new(packages, run.Root, "packages")], primary, packages);
+        return true;
     }
 
-    private static bool IsUnder(string parent, string path) => parent.Length == 0 || path == parent
-        || path.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    private static bool IsRegistryPackage(JsonElement package, bool root) =>
+        package.ValueKind == JsonValueKind.Object
+        && (!package.TryGetProperty("hasInstallScript", out var script) || script.ValueKind == JsonValueKind.False)
+        && !package.TryGetProperty("link", out _)
+        && HasRegistryDependencySpecs(package)
+        && (root || package.TryGetProperty("resolved", out var resolved) && resolved.ValueKind == JsonValueKind.String
+            && Uri.TryCreate(resolved.GetString(), UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+            && uri.Host == "registry.npmjs.org" && uri.IsDefaultPort && uri.UserInfo.Length == 0
+            && package.TryGetProperty("integrity", out var integrity) && integrity.ValueKind == JsonValueKind.String
+            && HasSha512Integrity(integrity.GetString()!));
 
-    private static bool IsNuGetLock(string path) => Path.GetFileName(path).StartsWith("packages.", StringComparison.OrdinalIgnoreCase)
-        && path.EndsWith(".lock.json", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsProject(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
-
-    private static bool IsDependencyInput(string path, bool dotnet)
+    private static bool HasSha512Integrity(string integrity)
     {
-        var name = Path.GetFileName(path).ToLowerInvariant();
-        if (name == ".gitattributes") return true;
-        var extension = Path.GetExtension(name);
-        return dotnet
-            ? IsProject(path) || IsNuGetLock(path) || extension is ".props" or ".targets" or ".sln" or ".slnx"
-                || name is "nuget.config" or "global.json"
-            : path.Split('/').Contains(".yarn", StringComparer.Ordinal) || extension == ".patch"
-                || name is "package.json" or "package-lock.json" or "npm-shrinkwrap.json" or ".npmrc" or "pnpm-lock.yaml"
-                    or "pnpm-workspace.yaml" or ".pnpmfile.cjs" or "pnpmfile.cjs" or "yarn.lock" or ".yarnrc" or ".yarnrc.yml"
-                    or "bun.lock" or "bun.lockb" or "bunfig.toml";
+        const string prefix = "sha512-";
+        Span<byte> digest = stackalloc byte[64];
+        return integrity.StartsWith(prefix, StringComparison.Ordinal)
+            && Convert.TryFromBase64Chars(integrity.AsSpan(prefix.Length), digest, out var length)
+            && length == digest.Length;
     }
 
-    private static string[] ToolIdentity(string? executable) => executable is null ? [] : [executable,
-        File.GetLastWriteTimeUtc(executable).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)];
+    private static bool HasRegistryDependencySpecs(JsonElement manifest)
+    {
+        foreach (var field in new[] { "dependencies", "devDependencies", "optionalDependencies", "peerDependencies" })
+        {
+            if (!manifest.TryGetProperty(field, out var dependencies)) continue;
+            if (dependencies.ValueKind != JsonValueKind.Object || dependencies.EnumerateObject().Any(dependency =>
+                dependency.Value.ValueKind != JsonValueKind.String || !IsRegistrySpec(dependency.Value.GetString()!)))
+                return false;
+        }
+        return true;
+
+        static bool IsRegistrySpec(string spec) => !spec.TrimStart().StartsWith('.')
+            && spec.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '.' or '*' or '~' or '^' or '<' or '>' or '=' or '|' or '-' or '+');
+    }
+
+    private static bool NeedsLifecycleScripts(JsonElement manifest) =>
+        manifest.TryGetProperty("scripts", out var scripts)
+        && (scripts.ValueKind != JsonValueKind.Object || scripts.EnumerateObject().Any(script =>
+            script.Name is "preinstall" or "install" or "postinstall" or "prepublish" or "preprepare" or "prepare" or "postprepare"));
 
     internal static string Hash(params string[] values) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', values))));
-
-    private sealed record Recipe(string Command, string Folder, string LockFile, IReadOnlyList<string[]> Commands,
-        IReadOnlyDictionary<string, string?> Environment, IReadOnlyList<ReadyCopyStore.Artifact> Artifacts, bool Primary, string? PackageCache);
 }

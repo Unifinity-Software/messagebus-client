@@ -125,22 +125,17 @@ never needs the key.
 
 ## Runner dependency preparation
 
-On a fresh checkout for a role that can edit files, run commands and access the network,
-the runner can prepare dependencies before launching the agent. It uses the checked-in
-lockfile for npm, pnpm, Yarn, Bun or NuGet and the package manager installed on the runner.
-JavaScript dependency preparation uses frozen installs with lifecycle scripts disabled.
-The role's setup command still runs on every task and can run any required build steps.
+On Linux runners using the bubblewrap OS sandbox, the runner can prepare npm
+dependencies on a fresh checkout before setup and agent launch. It requires a
+version 2 or 3 npm lockfile with integrity-pinned public npm registry packages.
+Projects with lifecycle scripts, npm workspaces, custom project npm configuration,
+or competing lockfiles use the task's normal dependency setup. Other package managers
+and isolation modes also use normal setup.
 
-The runner reuses installed dependencies when the lockfile, dependency configuration and
-toolchain match. Git still fetches current code and each task receives its own branch,
-worktree and writable copy of the dependencies. NuGet, Yarn Plug'n'Play and pnpm
-layouts with nonportable links regenerate run-specific files from copied packages.
-
-The runner keeps up to 4 GiB of dependency snapshots under `.ready-copies` in its work
-root. It evicts the least recently used copies when it needs space and cleans up copies
-after 14 days of disuse. A missing package manager or an unsuccessful preparation leaves
-dependency setup to the task. Dependencies that link outside the checkout are installed
-per run.
+Each task receives its own writable copy. Reuse requires matching checkout contents,
+toolchain and task scope within the same runner process. The runner stores snapshots
+under `.ready-copies` in its work root, keeps up to 4 GiB, and sweeps entries after
+14 days of disuse.
 
 ## Environment variables
 

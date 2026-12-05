@@ -1,5 +1,6 @@
 using MessageBus.Attachments.Client;
 using MessageBus.Cli.Runner;
+using MessageBus.Cli.Runner.Sandbox;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Roles;
 using MessageBus.Contracts.Runner;
@@ -15,40 +16,62 @@ public sealed class ReadyCopyTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task Reuses_dependencies_across_fresh_checkouts_until_the_lockfile_changes()
+    public async Task Reuses_only_isolated_script_free_installs_for_matching_checkouts()
     {
         var git = CommandLocator.Find("git", Environment.GetEnvironmentVariable, []);
         Assert.SkipWhen(git is null, "git isn't installed.");
         var installs = 0;
-        using var first = await Prepare("a", "lock-one", "first", "sender", git!);
+        var integrity = Convert.ToBase64String(new byte[64]);
+        var lockfile = $$$$"""
+            {"lockfileVersion":3,"packages":{"":{},"node_modules/example":{
+              "resolved":"https://registry.npmjs.org/example/-/example-1.0.0.tgz","integrity":"sha512-{{{{integrity}}}}"
+            }}}
+            """;
+        var scriptedLock = lockfile.Replace("\"resolved\"", "\"hasInstallScript\":true,\"resolved\"", StringComparison.Ordinal);
+        var sandbox = new LinuxSandbox("bwrap", "/", MacSandbox.RealPath(_root.FullName), [], []);
+
+        using var first = await Prepare("a", "first", lockfile);
+        Assert.Equal("install 1", File.ReadAllText(Package(first)));
         File.WriteAllText(Package(first), "changed by first task");
 
-        using var second = await Prepare("b", "lock-one", "new source", "sender", git!);
-        Assert.Equal("new source", File.ReadAllText(Path.Combine(second.WorkTree, "source.txt")));
+        using var second = await Prepare("b", "first", lockfile);
         Assert.Equal("install 1", File.ReadAllText(Package(second)));
         Assert.Equal("changed by first task", File.ReadAllText(Package(first)));
         Assert.Equal(1, installs);
 
-        using var changed = await Prepare("c", "lock-two", "new source", "sender", git!);
+        using var changed = await Prepare("c", "changed source", lockfile);
         Assert.Equal("install 2", File.ReadAllText(Package(changed)));
 
-        using var otherSender = await Prepare("d", "lock-two", "new source", "other-sender", git!);
-        Assert.Equal("install 3", File.ReadAllText(Package(otherSender)));
+        using var basic = await Prepare("d", "first", lockfile, isolated: false);
+        using var scripts = await Prepare("e", "first", scriptedLock);
+        using var rootScripts = await Prepare("f", "first", lockfile, manifest: """{"scripts":{"prepare":"generate"}}""");
+        using var native = await Prepare("g", "native", lockfile, nativePackage: true);
+        Assert.False(File.Exists(Package(basic)));
+        Assert.False(File.Exists(Package(scripts)));
+        Assert.False(File.Exists(Package(rootScripts)));
+        Assert.False(File.Exists(Package(native)));
+        Assert.Equal(3, installs);
 
         static string Package(RunWorkspace run) => Path.Combine(run.WorkTree, "node_modules", "installed.txt");
 
-        async Task<RunWorkspace> Prepare(string id, string lockfile, string source, string sender, string gitPath)
+        async Task<RunWorkspace> Prepare(string id, string source, string lockContents, bool isolated = true,
+            string manifest = "{}", bool nativePackage = false)
         {
             var run = RunWorkspace.Create(_root.FullName, id, 1);
             run.EnsureWorkTree();
             await Git.RunAsync(run.WorkTree, ["init", "--quiet"], Ct);
-            File.WriteAllText(Path.Combine(run.WorkTree, "package.json"), "{}");
-            File.WriteAllText(Path.Combine(run.WorkTree, "package-lock.json"), lockfile);
+            File.WriteAllText(Path.Combine(run.WorkTree, "package.json"), manifest);
+            File.WriteAllText(Path.Combine(run.WorkTree, "package-lock.json"), lockContents);
             File.WriteAllText(Path.Combine(run.WorkTree, "source.txt"), source);
             await Git.RunAsync(run.WorkTree, ["add", "."], Ct);
-            var delivery = Delivery(id, sender);
-            await run.PrepareDependenciesAsync(delivery, PermissionProfiles.Defaults(PermissionProfiles.Worker), _time,
-                name => name == "git" ? gitPath : name == "npm" ? gitPath : null, launch => launch, (launch, _) =>
+            await Git.RunAsync(run.WorkTree, ["-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Initial checkout"], Ct);
+            await run.PrepareDependenciesAsync(Delivery(id, "sender"), PermissionProfiles.Defaults(PermissionProfiles.Worker), _time,
+                name => name is "git" or "npm" ? git : null, launch =>
+                    isolated && launch.Arguments.Contains("--ignore-scripts")
+                        ? sandbox.Wrap(launch, run.Root)
+                        : launch,
+                (launch, _) =>
                 {
                     Assert.False(launch.TrustedCheckout);
                     Assert.Equal(run.WorkTree, launch.WorkingDirectory);
@@ -56,51 +79,10 @@ public sealed class ReadyCopyTests : IDisposable
                     Assert.Contains("--ignore-scripts", launch.Arguments);
                     Directory.CreateDirectory(Path.Combine(run.WorkTree, "node_modules"));
                     File.WriteAllText(Package(run), $"install {++installs}");
+                    if (nativePackage)
+                        File.WriteAllText(Path.Combine(run.WorkTree, "node_modules", "binding.gyp"), "{}");
                     return Task.FromResult(0);
                 }, Ct);
-            return run;
-        }
-    }
-
-    [Theory]
-    [InlineData("dotnet", "packages.lock.json", "example.csproj", "{}")]
-    [InlineData("yarn", "yarn.lock", "package.json", "__metadata:\n  version: 8")]
-    public async Task Uses_copied_packages_to_regenerate_run_specific_assets(string manager, string lockfile, string manifest, string contents)
-    {
-        string? priorPackages = null;
-        var restores = 0;
-        using var first = await Prepare("a");
-        using var second = await Prepare("b");
-        Assert.Equal(2, restores);
-
-        async Task<RunWorkspace> Prepare(string id)
-        {
-            var run = RunWorkspace.Create(_root.FullName, id, 1);
-            run.EnsureWorkTree();
-            File.WriteAllText(Path.Combine(run.WorkTree, lockfile), contents);
-            var store = new ReadyCopyStore(_root.FullName, _time);
-            var dependencies = new ReadyDependencies(run, store, _ => Environment.ProcessPath!, (launch, _) =>
-            {
-                Assert.Contains(manager == "dotnet" ? "--locked-mode" : "--immutable", launch.Arguments);
-                var packages = manager == "dotnet" ? launch.Arguments[launch.Arguments.ToList().IndexOf("--packages") + 1]
-                    : Assert.IsType<string>(launch.Environment["YARN_CACHE_FOLDER"]);
-                Assert.NotEqual(priorPackages, packages);
-                priorPackages = packages;
-                var file = Path.Combine(packages, "package.txt");
-                if (++restores == 1)
-                {
-                    Directory.CreateDirectory(packages);
-                    File.WriteAllText(file, "downloaded");
-                }
-                else
-                {
-                    Assert.Equal("downloaded", File.ReadAllText(file));
-                }
-                return Task.FromResult(0);
-            }, null);
-            await dependencies.PrepareAsync("repository", run.WorkTree, primary: true,
-                string.Join('\0', $"100644 a 0\t{lockfile}", $"100644 b 0\t{manifest}"), Ct);
-            if (manager == "dotnet") Assert.Equal(priorPackages, run.ReadyNuGetPackages);
             return run;
         }
     }
@@ -153,6 +135,22 @@ public sealed class ReadyCopyTests : IDisposable
         var unsafeKey = ReadyDependencies.Hash("other repository");
         Assert.Throws<IOException>(() => store.Save(unsafeKey, "lock", [artifact], Ct));
         Assert.False(Directory.Exists(Path.Combine(_root.FullName, ".ready-copies", unsafeKey)));
+    }
+
+    [Fact]
+    public void Discards_a_modified_snapshot_before_reusing_it()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_root.FullName, "source"));
+        File.WriteAllText(Path.Combine(source.FullName, "package.txt"), "original");
+        var store = new ReadyCopyStore(_root.FullName, _time);
+        var artifact = new ReadyCopyStore.Artifact(source.FullName, _root.FullName, "node_modules");
+        var key = ReadyDependencies.Hash("repository");
+        store.Save(key, "lock", [artifact], Ct);
+        File.WriteAllText(Path.Combine(_root.FullName, ".ready-copies", key, artifact.Name, "package.txt"), "modified");
+
+        var destination = Path.Combine(_root.FullName, "destination");
+        Assert.False(store.Restore(key, "lock", [artifact with { Path = destination }], Ct));
+        Assert.False(Directory.Exists(destination));
     }
 
     private TaskDelivery Delivery(string id, string sender) => new()
