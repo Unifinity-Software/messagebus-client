@@ -26,6 +26,14 @@ orchestrate it here; the session plans, sends tasks to roles and verifies replie
 `mbus-orchestrate` skill offers a fitting workflow first, and uses session orchestration when
 none fits or workflows are unavailable.
 
+Use `mbus roles --role developer` to see how many tasks the role can start now. The role line
+shows how many agents have room and how many slots are free. Each agent line shows its free slots.
+
+```text
+developer            1 online, 1 free (2 slots free), 0 waiting
+    agt_example  codex on build-machine (2 slots free)
+```
+
 With the service's `workflows` capability enabled:
 
 ```sh
@@ -122,6 +130,21 @@ so the Keychain would ask again after each update.
 credential, the original issue) or when macOS has it in a sandbox (`sandbox_check`; mbus itself never runs sandboxed, and a run
 can't take its sandbox off the way it can clear a variable). A task's `mbus mcp` relays to the runner instead and
 never needs the key.
+
+## Runner dependency preparation
+
+On personal machines, the runner can prepare dependencies before setup and agent
+launch for fresh checkouts with npm, pnpm, Yarn, or NuGet lockfiles. Installs use
+the run's sandbox and network policy, including when they run lifecycle scripts.
+Shared runners use the task's normal dependency setup.
+
+Each task uses private writable dependency directories. Reuse is scoped to the
+sender, workspace, repository, and matching install inputs. For pnpm, modern
+Yarn, and .NET, the runner copies the package cache and runs the package manager
+to regenerate checkout-specific files. If npm or classic Yarn generates extra
+files outside its dependency folders, the runner prepares that checkout each time.
+Snapshots survive runner restarts under
+`.ready-copies` in the work root, with a 4 GiB limit and expiry after 14 days of disuse.
 
 ## Environment variables
 

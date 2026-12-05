@@ -21,6 +21,25 @@ const env = { SHA: sha, VERSION: version, GITHUB_RUN_ATTEMPT: '1',
 };
 const context = { sha, repo: { owner: 'example', repo: 'fixture' } };
 
+test('the release workflow holds the publish lock through indexing verification', () => {
+  const concurrency = workflow.split(/^jobs:/m)[0];
+  assert.match(concurrency, /^concurrency:\n  group: \$\{\{ github\.event_name == 'workflow_dispatch' && 'mbus-publish' \|\| format\('mbus-tag-dispatch-\{0\}', github\.run_id\) \}\}\n  cancel-in-progress: false$/m);
+  assert.doesNotMatch(workflow, /^ +group: mbus-publish$/m);
+});
+
+test('indexing verification can retry independently and gates the GitHub Release', () => {
+  const job = name => workflow.match(new RegExp(`^  ${name}:\\n((?: {4}[^\\n]*\\n|\\n)+)`, 'm'))[1];
+  const publish = job('publish');
+  const verify = job('verify-indexing');
+  assert.match(publish, /NuGet\/login/);
+  assert.doesNotMatch(publish, /"\$VERSION" verify/);
+  assert.match(verify, /needs: \[prepare, publish\]/);
+  assert.match(verify, /artifact-ids: \$\{\{ needs\.prepare\.outputs\.artifact_id \}\}/);
+  assert.match(verify, /"\$VERSION" verify artifacts\/packages/);
+  assert.doesNotMatch(verify, /NuGet\/login|id-token|NUGET_API_KEY/);
+  assert.match(job('github-release'), /needs: \[prepare, verify-indexing\]/);
+});
+
 test('prepare requires the latest Build and the latest disclosure status on the exact commit', async () => {
   const state = { build: 'success', statuses: [] };
   const refs = [];

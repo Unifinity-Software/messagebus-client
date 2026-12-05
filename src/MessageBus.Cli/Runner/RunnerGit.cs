@@ -94,7 +94,7 @@ internal static class RunnerGit
     internal static async Task<(string Commits, string Size)?> DescribeChangesAsync(
         string checkout, string baseBranch, string headBranch, CancellationToken ct)
     {
-        foreach (var baseRef in new[] { "refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch })
+        foreach (var baseRef in BaseRefs(baseBranch))
         {
             var range = baseRef + "..refs/heads/" + headBranch;
             var commits = new StringBuilder();
@@ -104,6 +104,35 @@ internal static class RunnerGit
             if (!await RunAsync(checkout, ["diff", "--no-ext-diff", "--no-textconv", "--shortstat",
                 baseRef + "...refs/heads/" + headBranch, "--"], "", ct, output: size, scanForCredentials: true).ConfigureAwait(false)) continue;
             return (commits.ToString().Trim(), size.Length == 0 ? "0 files changed." : size.ToString().Trim());
+        }
+        return null;
+    }
+
+    private static string[] BaseRefs(string branch) => ["refs/remotes/origin/" + branch, "refs/heads/" + branch];
+
+    internal static async Task<string?> ReadPullRequestTemplateAsync(string checkout, string baseBranch, CancellationToken ct)
+    {
+        const string path = ".github/pull_request_template.md";
+        foreach (var baseRef in BaseRefs(baseBranch))
+        {
+            var commit = await ResolveCommitAsync(checkout, baseRef, ct).ConfigureAwait(false);
+            if (commit is null) continue;
+
+            var entry = new StringBuilder();
+            if (!await RunAsync(checkout, ["--no-replace-objects", "ls-tree", "--full-tree", commit, "--", path],
+                "", ct, output: entry).ConfigureAwait(false))
+                throw new IOException("Git could not read the pull request template entry.");
+            if (entry.Length == 0) return null;
+
+            var fields = entry.ToString().Split([' ', '\t'], 4);
+            if (fields is not ["100644" or "100755", "blob", var blob, _])
+                throw new IOException("The pull request template must be a regular file.");
+
+            var template = new StringBuilder();
+            if (!await RunAsync(checkout, ["--no-replace-objects", "cat-file", "blob", blob], "", ct,
+                output: template, maxOutputCharacters: 65536).ConfigureAwait(false))
+                throw new IOException("Git could not read the pull request template.");
+            return template.ToString();
         }
         return null;
     }
@@ -160,7 +189,8 @@ internal static class RunnerGit
     }
 
     private static async Task<bool> RunAsync(string? directory, string[] args, string protocol, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? credentials = null, StringBuilder? output = null, bool scanForCredentials = false)
+        IReadOnlyDictionary<string, string>? credentials = null, StringBuilder? output = null, bool scanForCredentials = false,
+        int? maxOutputCharacters = null)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -195,6 +225,7 @@ internal static class RunnerGit
             {
                 // Capture only requested local metadata, bounded even for very large commit messages.
                 await Task.WhenAll(output is null ? process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct)
+                        : maxOutputCharacters is { } limit ? ReadBoundedTextAsync(process.StandardOutput, output, limit, ct)
                         : ReadOutputAsync(process.StandardOutput, output, scanForCredentials, ct),
                     process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct),
                     process.WaitForExitAsync(ct)).ConfigureAwait(false);
@@ -212,6 +243,18 @@ internal static class RunnerGit
             // Not a git failure: say why git didn't start, rather than look like "not a repository".
             throw new InvalidOperationException(MessageBus.Attachments.Client.Git.StartFailure(start, e), e);
         }
+    }
+
+    private static async Task ReadBoundedTextAsync(StreamReader reader, StringBuilder output, int limit, CancellationToken ct)
+    {
+        var buffer = new char[limit + 1];
+        var length = await reader.ReadBlockAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
+        if (length > limit)
+        {
+            await reader.BaseStream.CopyToAsync(Stream.Null, ct).ConfigureAwait(false);
+            throw new IOException("The pull request template is too large.");
+        }
+        output.Append(buffer, 0, length);
     }
 
     private static async Task ReadOutputAsync(StreamReader reader, StringBuilder output, bool scanForCredentials, CancellationToken ct)

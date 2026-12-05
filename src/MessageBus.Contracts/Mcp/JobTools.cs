@@ -170,6 +170,31 @@ public sealed record JobStatusResult
 
     /// <summary>The job's workflow path as JSON, when available.</summary>
     public JsonElement? Path { get; init; }
+
+    /// <summary>Eligible runner capacity and current task counts, when available.</summary>
+    public JobSlots? Slots { get; init; }
+
+    /// <summary>Idle capacity guidance after the service's warning time.</summary>
+    public string? IdleWarning { get; init; }
+}
+
+/// <summary>Task counts and eligible runner capacity reported by the job slots endpoint.</summary>
+public sealed record JobSlots
+{
+    /// <summary>Tasks currently running.</summary>
+    public required int Running { get; init; }
+
+    /// <summary>Tasks currently queued.</summary>
+    public required int Queued { get; init; }
+
+    /// <summary>Machines currently running the job's tasks.</summary>
+    public required int Machines { get; init; }
+
+    /// <summary>Free slots on eligible runners, within the job's execution scope.</summary>
+    public required int FreeSlots { get; init; }
+
+    /// <summary>Earliest time to warn about idle slots, if the job qualifies.</summary>
+    public DateTimeOffset? WarnAt { get; init; }
 }
 
 /// <summary>The current state of a single step run.</summary>

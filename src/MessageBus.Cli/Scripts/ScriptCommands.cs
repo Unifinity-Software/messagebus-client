@@ -395,7 +395,15 @@ internal static class ScriptCommands
                 args["projectId"] = id;
             }
             if (parse.GetValue(limit) is { } most) args["limit"] = most;
-            return await script.ReportAsync(await script.Session.CallAsync(McpToolNames.Status, args, ct), value => WriteStatus(script, value));
+            return await script.ReportAsync(await script.Session.CallAsync(McpToolNames.Status, args, ct), value =>
+            {
+                WriteStatus(script, value);
+                if (Script.Child(value, "slots") is { } slots)
+                {
+                    var capacity = slots.Deserialize(MessageBus.Contracts.Json.MessageBusJsonContext.Default.JobSlots)!;
+                    JobCommand.WriteSlots(host.Out, capacity, Script.Text(value, "idleWarning"));
+                }
+            });
         }, ct));
         return command;
     }
@@ -493,11 +501,11 @@ internal static class ScriptCommands
             {
                 foreach (var r in Script.Items(value, "roles"))
                 {
-                    script.Line($"{Script.Text(r, "name"),-20} {Script.Number(r, "agentsOnline")} online, {Script.Number(r, "agentsFree")} free, {Script.Number(r, "queueDepth")} waiting" +
+                    script.Line($"{Script.Text(r, "name"),-20} {Script.Number(r, "agentsOnline")} online, {Script.Number(r, "agentsFree")} free ({Script.Number(r, "freeSlots")} slots free), {Script.Number(r, "queueDepth")} waiting" +
                                 (Script.Text(r, "description") is { Length: > 0 } d ? " - " + d : ""));
                     foreach (var agent in Script.Items(r, "agents"))
                     {
-                        script.Line($"    {Script.Text(agent, "agentId")}  {Script.Text(agent, "kind")} on {Script.Text(agent, "machineName") ?? Script.Text(agent, "machineId")}");
+                        script.Line($"    {Script.Text(agent, "agentId")}  {Script.Text(agent, "kind")} on {Script.Text(agent, "machineName") ?? Script.Text(agent, "machineId")} ({Script.Number(agent, "slotsFree")} slots free)");
                         if (Script.Child(agent, "resources") is { } resources && FormatResources(resources) is { } text)
                             script.Line($"      {text}");
                     }

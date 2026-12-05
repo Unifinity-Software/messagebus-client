@@ -100,6 +100,8 @@ internal sealed partial class LocalTools : IAsyncDisposable
         // The runner's task scope (the original issue): only its tools and threads; git inside its sandbox.
         if (_o.Scope?.Check(name, arguments, new HashSet<string>(_started.Keys, StringComparer.Ordinal)) is { } refused)
             return Task.FromResult(McpToolCatalog.Error(refused));
+        if (name == RunToolScope.CombineBranches && _o is { Scope.CanCombineBranches: true, CombineBranches: { } combine })
+            return GuardAsync(name, () => combine.Call(arguments, ct));
         return GuardAsync(name, async () =>
         {
             if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Workflows
@@ -948,6 +950,14 @@ internal sealed partial class LocalTools : IAsyncDisposable
         if (input.FactoryId is not null && !await TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.WorkspaceStatus, ct))
             throw McpToolException.Invalid("factoryId", "This server does not support factory status.");
         var result = await ForwardAsync<StatusInput, StatusResult>(McpToolNames.Status, input, ct);
+        var slotsProject = result.Project?.ProjectId;
+        if (input.ProjectId is null && input.FactoryId is null && input.ThreadIds is not { Count: > 0 })
+            slotsProject ??= DefaultProject();
+        if (slotsProject is { Length: > 0 } && slotsProject is not ("." or ".."))
+        {
+            var slots = await ReadJobSlotsAsync(_o.Http, WorkflowRoute($"jobs/{Uri.EscapeDataString(slotsProject)}"), ct);
+            result = result with { Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time) };
+        }
         if (input.Compact ?? (input.ThreadIds is not { Count: > 0 }))
         {
             result.Replies = [];

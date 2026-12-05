@@ -38,14 +38,12 @@ internal static class AgentConnector
                 changes.Add(new PlannedChange(agent, claudeConfig,
                     JsonConfigFile.HasEntry(claudeConfig, "mcpServers") ? "update the mbus MCP server" : "add the mbus MCP server",
                     () => JsonConfigFile.SetEntry(claudeConfig, "mcpServers", ClaudeEntry(command))));
-                AddSkill(changes, agent, locations.ClaudeSkills, host.Skills.Name, skill);
                 break;
             case AgentKind.Codex:
                 var codexConfig = locations.CodexConfig;
                 changes.Add(new PlannedChange(agent, codexConfig,
                     CodexTomlConfig.HasMbus(codexConfig) ? "update [mcp_servers.mbus]" : "add [mcp_servers.mbus]",
                     () => CodexTomlConfig.SetMbus(codexConfig, command)));
-                AddSkill(changes, agent, locations.CodexSkills, host.Skills.Name, skill);
                 break;
             case AgentKind.Copilot:
                 // the original issue: ~/.copilot/mcp-config.json, the file `copilot mcp add` writes.
@@ -53,7 +51,6 @@ internal static class AgentConnector
                 changes.Add(new PlannedChange(agent, copilotConfig,
                     JsonConfigFile.HasEntry(copilotConfig, "mcpServers") ? "update the mbus MCP server" : "add the mbus MCP server",
                     () => JsonConfigFile.SetEntry(copilotConfig, "mcpServers", CopilotEntry(command))));
-                AddSkill(changes, agent, locations.CopilotSkills, host.Skills.Name, skill);
                 break;
             case AgentKind.OpenCode:
                 var openCodeConfig = locations.OpenCodeConfig;
@@ -61,18 +58,17 @@ internal static class AgentConnector
                 changes.Add(new PlannedChange(agent, openCodeConfig,
                     OpenCodeConfig.HasComments(openCodeConfig) ? what + " (the comments in this file are removed)" : what,
                     () => OpenCodeConfig.SetMbus(openCodeConfig, command)));
-                AddSkill(changes, agent, locations.OpenCodeSkills, host.Skills.Name, skill);
                 break;
             case AgentKind.Antigravity:
                 var antigravityConfig = locations.AntigravityMcpConfig;
                 changes.Add(new PlannedChange(agent, antigravityConfig,
                     JsonConfigFile.HasEntry(antigravityConfig, "mcpServers") ? "update the mbus MCP server" : "add the mbus MCP server",
                     () => JsonConfigFile.SetEntry(antigravityConfig, "mcpServers", AntigravityEntry(command))));
-                AddSkill(changes, agent, locations.AntigravitySkills, host.Skills.Name, skill);
                 break;
             default:
                 throw new CliException($"mbus connect can't set up {AgentScanner.DisplayName(agent)} yet. Add the MCP server '{string.Join(' ', [command.Command, .. command.Args])}' to it by hand.");
         }
+        AddSkill(changes, agent, SkillsRoot(locations, agent), host.Skills.Name, skill);
         return changes;
     }
 
@@ -111,23 +107,72 @@ internal static class AgentConnector
         changes.Add(new PlannedChange(agent, folder, $"install the {name} skill ({files.Count} file{(files.Count == 1 ? "" : "s")})", () => WriteSkill(folder, files)));
     }
 
-    private static void WriteSkill(string folder, IReadOnlyList<SkillFile> files)
+    internal static string SkillsRoot(AgentLocations locations, AgentKind agent) => agent switch
     {
-        // Replace the folder, so a file dropped from a newer skill doesn't linger.
-        if (Directory.Exists(folder))
+        AgentKind.ClaudeCode => locations.ClaudeSkills,
+        AgentKind.Codex => locations.CodexSkills,
+        AgentKind.Copilot => locations.CopilotSkills,
+        AgentKind.OpenCode => locations.OpenCodeSkills,
+        AgentKind.Antigravity => locations.AntigravitySkills,
+        _ => throw new ArgumentOutOfRangeException(nameof(agent)),
+    };
+
+    internal static bool HasInstalledSkill(string folder) =>
+        HasSkillFile(folder) || (!Directory.Exists(folder) && HasSkillFile(SwapPath(folder) + ".previous"));
+
+    private static bool HasSkillFile(string folder) =>
+        File.Exists(Path.Combine(folder, "SKILL.md")) &&
+        (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0;
+
+    // Keep the staging and backup folders outside the skills root, on the same filesystem.
+    private static string SwapPath(string folder) =>
+        Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(folder))!, "." + Path.GetFileName(folder));
+
+    internal static void WriteSkill(string folder, IReadOnlyList<SkillFile> files)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(folder)!);
+        var swap = SwapPath(folder);
+        using var held = new FileStream(swap + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var pending = swap + ".tmp";
+        var previous = swap + ".previous";
+
+        // Recover a swap interrupted between moving the old skill away and publishing the new one.
+        if (Directory.Exists(previous))
         {
-            Directory.Delete(folder, recursive: true);
+            if (Directory.Exists(folder)) Directory.Delete(previous, recursive: true);
+            else Directory.Move(previous, folder);
         }
-        var root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
-        foreach (var file in files)
+        if (Directory.Exists(pending)) Directory.Delete(pending, recursive: true);
+
+        try
         {
-            var target = Path.GetFullPath(Path.Combine(folder, file.RelativePath));
-            if (!target.StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            var root = Path.GetFullPath(pending) + Path.DirectorySeparatorChar;
+            foreach (var file in files)
             {
-                continue;
+                var target = Path.GetFullPath(Path.Combine(pending, file.RelativePath));
+                if (!target.StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllBytes(target, file.Content);
             }
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllBytes(target, file.Content);
+            if (!Directory.Exists(pending)) return;
+            if (Directory.Exists(folder)) Directory.Move(folder, previous);
+            try
+            {
+                Directory.Move(pending, folder);
+            }
+            catch
+            {
+                if (Directory.Exists(previous) && !Directory.Exists(folder)) Directory.Move(previous, folder);
+                throw;
+            }
+            if (Directory.Exists(previous)) Directory.Delete(previous, recursive: true);
+        }
+        finally
+        {
+            if (Directory.Exists(pending)) Directory.Delete(pending, recursive: true);
         }
     }
 }

@@ -1292,19 +1292,28 @@ If the service does not advertise `workflows`, the inventory omits all
   For an unsupported kind, the runner accepts the delivery and settles it as
   failed with `failureCategory: "refused"`, without starting an agent.
 - The `open-pull-request` runner action uses the repository named by the task.
+  When the branch step returns `repositoryBranches`, it opens or reuses a pull
+  request for each returned repository authorized by the task and returns the
+  pull request refs together. Each follows the same description, work item,
+  and auto-merge rules.
   The optional text fields `docsImpact` and `howTested` carry the Code step's
   reported documentation impact and test summary. For each field the service
   omits, the runner looks for the corresponding `how-tested` or `docs-impact`
   value in the decrypted branch step reply. Report text introduced by a heading
-  ends at the first blank line.
+  skips blank lines after the heading and ends after the first paragraph or
+  leading fenced block.
   New pull request descriptions include, in order, the branch step summary,
   a workflow job link resolved against the runner's server URL when available,
   other step summaries, explicitly publishable step notes, the commit messages
   and change size under **What changed and why**, **How tested** when reported,
   exhibit evidence when available, a work item reference when available, and
   a `Docs impact: <value>` line. The docs impact defaults to `not reported`.
-  The repository's `.github/pull_request_template.md`, when present, follows
-  the docs impact line. Steps can opt in to publishing notes with a string
+  A readable, regular `.github/pull_request_template.md` on the base branch
+  follows the docs impact line when it is at most 65,536 characters. The runner
+  omits missing or unusable templates and continues opening the pull request.
+  The runner prefers `refs/remotes/origin/<base>`
+  and falls back to `refs/heads/<base>` when the remote-tracking ref is missing.
+  Steps can opt in to publishing notes with a string
   `prNotes` property in the reply's structured `data`. The general reply
   details stay private apart from explicitly labelled report values. The runner
   scans description sources for secrets, strips mention prefixes from agent-written
@@ -1315,7 +1324,8 @@ If the service does not advertise `workflows`, the inventory omits all
   the pull request directly. If queue detection fails, the runner requests
   squash auto-merge. After a refusal, the runner checks the PR's queue status
   and attempts to enqueue only if GitHub confirms the queue is enabled. A
-  queue entry for the pushed head satisfies a repeated delivery.
+  queue entry for the pushed head satisfies a repeated delivery, including
+  when the initial lookup fails and the enqueue request is refused.
   If the runner cannot enable auto-merge, enqueue, or complete the applicable
   immediate squash merge fallback, it settles as failed with the open
   `github.pr` ref.
@@ -1378,7 +1388,7 @@ The factory and rule-book tools use the same helper.
   The service runs the job after the calling session closes.
   The optional `repository` is sent only when the service advertises `jobRepositorySelectionV1`.
 - `job_status {jobId}` reads `GET jobs/{id}` and returns `{jobId, url, title?, description?, state,
-  spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?}`.
+  spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?, slots?, idleWarning?}`.
   The tool passes through the service's display title and description when present.
   When sent by the service, `drivenBy` is `workflow` or `session`, and
   `takenOver` has shape `{who: {id, name}, at}`. The tool passes `workItem`
@@ -1386,6 +1396,17 @@ The factory and rule-book tools use the same helper.
   `state`, and optional `outcome`, `agent`, `machineId`, `waitingOn`,
   `threadId`, `error`, and `costUsd`. Both job tools use `<server base URL>/jobs/<job id>` for
   the dashboard link.
+- The local client also reads `GET /api/w/{workspaceId}/jobs/{jobId}/slots` for
+  `job_status`, `mbus job show`, and `mbus status` when an explicit or current job is known.
+  The response is `{running, queued, machines, freeSlots, warnAt?}`. The service
+  computes eligibility using the job's execution scope. `machines` counts
+  machines currently running the job's tasks, and `freeSlots` counts free slots
+  across all eligible runners. The service sets `warnAt` for
+  hands-on jobs eligible for an idle-capacity warning. The client returns this
+  snapshot as `slots` and sets `idleWarning` when there are free slots and its
+  clock has reached `warnAt`. Any failed snapshot request or invalid response
+  omits both fields. Cancellation propagates. Service notices about
+  idle capacity already flow through `send`, `send_many`, and `wait` in `notice`.
 - On servers advertising `signedJobRestartV1`, `mbus job restart <job> --step <step>`
   and the local `restart_job {jobId, stepId}` tool send a signed
   `POST /api/w/{workspaceId}/jobs/{jobId}/steps/{stepId}/restart`. The empty
@@ -1397,6 +1418,8 @@ The factory and rule-book tools use the same helper.
   results and handlers as `find_project`, `ensure_project`, and
   `complete_project`, respectively. The project names stay available as
   aliases for one release, including on servers without the capability.
+- Coordinator plan storage is deferred until there is an end-to-end key with
+  the intended job-reader access. The client does not send a plan to the service.
 
 ### Rule book tools
 
@@ -1425,6 +1448,31 @@ In a runner task, the id comes from the task delivery.
   applies agent proposals at once, `approved`.
 - `SettleResult.rulesApplied` is an optional list of the rule ids the agent
   followed. The runner's final `SettleResult` keeps it whatever the status.
+
+### Combining branches in a run
+
+The runner offers `combine_branches { branches, name? }` in a Git run to orchestrators and roles that
+can edit files and run commands. Give a nonempty list of full local branch refs in dependency
+order, for example `refs/remotes/mbus/part-one` from `fetch_attachment`. The tool uses the
+run's checkout and starts at its current `HEAD`. It does not fetch, push or call the service.
+Merging divergent branches requires Git with `merge-tree --write-tree --stdin` support (Git 2.39 or later).
+
+Success returns `{status: "combined", branch, commit}`, where `branch` is a local
+`refs/heads/` ref and `commit` is its full SHA. Omit `name` to create a fresh
+`refs/heads/mbus-combined/…` ref, or give a short branch name such as `work/issue-42`
+to create or update that branch. Reuse the name across send-backs to keep the same pull
+request head branch. Git validates it with `check-ref-format`. The named branch must be
+direct and must not be checked out. The update succeeds only if the ref still has the
+value observed before combining, or is still absent if it was absent then. If an input conflicts,
+the tool returns `{status: "conflict", branch, mergedBranches, files}` with the conflicting
+input ref, the refs processed before it and the conflicting file paths. Both outcomes leave
+the current branch, index and working files untouched. The tool publishes the result branch
+only after all inputs merge successfully.
+
+The runner leaves the Claude Code Skill tool out of runs and does not install or supply skills
+to run agents. Some agents may still see skills installed on the machine. Workflow agents
+should use the service's step text and the role and step instructions for Orchestrate guidance
+regardless of which skills they can see.
 
 ### Exhibits from workflow steps
 

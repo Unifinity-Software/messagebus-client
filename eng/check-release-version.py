@@ -1,4 +1,4 @@
-"""Check and publish a coordinated release on nuget.org."""
+"""Check, publish and verify a coordinated release on nuget.org."""
 from importlib import import_module
 import json
 from pathlib import Path
@@ -55,7 +55,8 @@ PUBLISH_ORDER = tuple("MessageBus.Ai." + suffix for suffix in (
 ))
 FEED = "https://api.nuget.org"
 SIGNATURE = ".signature.p7s"
-INDEX_TIMEOUT_SECONDS = 40 * 60
+RESUME_TIMEOUT_SECONDS = 60
+INDEX_TIMEOUT_SECONDS = 2 * 60 * 60
 
 
 def check_versions(version, candidate, resume):
@@ -91,7 +92,7 @@ def compare_payload(candidate, published):
                         break
 
 
-def verify_published(package, version, path, download, deadline=None):
+def verify_published(package, version, path, download, deadline):
     name = package.lower()
     url = f"{FEED}/v3-flatcontainer/{name}/{version}/{name}.{version}.nupkg"
     while True:
@@ -104,7 +105,7 @@ def verify_published(package, version, path, download, deadline=None):
         except HTTPError as error:
             if error.code != 404:
                 raise
-            remaining = deadline - time.monotonic() if deadline is not None else 0
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ValueError(f"Could not verify {path.name} on nuget.org. Retry this run after indexing.") from error
             time.sleep(min(10, remaining))
@@ -119,31 +120,26 @@ def publish(folder, version, candidate, resume, download):
         raise ValueError("The publication order must cover all package IDs exactly once.")
     existing = check_versions(version, candidate, resume)
     # Verify every existing package before making any writes.
+    deadline = time.monotonic() + RESUME_TIMEOUT_SECONDS
     for package in PUBLISH_ORDER:
         if package in existing:
-            verify_published(package, version, folder / f"{package}.{version}.nupkg", download)
+            verify_published(package, version, folder / f"{package}.{version}.nupkg", download, deadline)
 
-    libraries, tool = PUBLISH_ORDER[:-1], PUBLISH_ORDER[-1]
-    # Submit dependencies in order, then let NuGet index them in the same window.
-    for package in libraries:
+    for package in PUBLISH_ORDER:
         if package not in existing:
             push(folder / f"{package}.{version}.nupkg", "--no-symbols", require_upload=not resume)
 
-    deadline = time.monotonic() + INDEX_TIMEOUT_SECONDS
-    for package in libraries:
-        path = folder / f"{package}.{version}.nupkg"
-        if package not in existing:
-            verify_published(package, version, path, download, deadline)
-        symbols = path.with_suffix(".snupkg")
+    # Retry symbols even when NuGet already accepted the corresponding package.
+    for package in PUBLISH_ORDER[:-1]:
+        symbols = folder / f"{package}.{version}.snupkg"
         if symbols.is_file():
-            # Retry the same symbols even when NuGet already accepted the .nupkg.
             push(symbols)
 
-    # Only make the CLI available after all of its libraries are downloadable.
-    if tool not in existing:
-        path = folder / f"{tool}.{version}.nupkg"
-        push(path, "--no-symbols", require_upload=not resume)
-        verify_published(tool, version, path, download, time.monotonic() + INDEX_TIMEOUT_SECONDS)
+
+def verify_release(folder, version, download):
+    deadline = time.monotonic() + INDEX_TIMEOUT_SECONDS
+    for package in PUBLISH_ORDER:
+        verify_published(package, version, folder / f"{package}.{version}.nupkg", download, deadline)
 
 
 def push(path, *args, require_upload=False):
@@ -162,12 +158,18 @@ def push(path, *args, require_upload=False):
 
 if __name__ == "__main__":
     try:
-        props = Path(__file__).resolve().parents[1] / "Directory.Build.props"
         version = sys.argv[1]
-        candidate = release_version(version, ElementTree.parse(props).findtext(".//MbusSourceVersion"))
         if len(sys.argv) == 2:
+            props = Path(__file__).resolve().parents[1] / "Directory.Build.props"
+            candidate = release_version(version, ElementTree.parse(props).findtext(".//MbusSourceVersion"))
             check_versions(version, candidate, resume=False)
+        elif sys.argv[2] == "verify":
+            folder, download = sys.argv[3:]
+            verify_release(Path(folder), version, Path(download))
         else:
+            # Prepare uses the selected source commit's script and source version
+            # baseline. Publish only needs precedence for the feed recheck.
+            candidate = precedence(version)
             folder, prepared_attempt, current_attempt, download = sys.argv[2:]
             if not 0 < int(prepared_attempt) <= int(current_attempt):
                 raise ValueError("Invalid workflow attempt.")

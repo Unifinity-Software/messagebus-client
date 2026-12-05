@@ -78,6 +78,8 @@ public interface IRunnerHostContext
     /// </summary>
     IReadOnlyDictionary<string, string> AgentEnvironment() => new Dictionary<string, string>();
 
+    internal bool IsPersonalMachine => false;
+
     internal IReadOnlyDictionary<string, string>? ReadRunnerSecrets() => null;
 
     /// <summary>The extra Claude Code and Codex accounts this machine runs as (<c>mbus account add</c>).</summary>

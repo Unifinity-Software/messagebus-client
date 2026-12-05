@@ -59,6 +59,25 @@ public sealed class AciSandboxTests
         Assert.Equal(allowed, AciEgress.IsPublic(IPAddress.Parse(address)));
 
     [Theory]
+    [InlineData("claude")]
+    [InlineData("opencode")]
+    [InlineData("copilot")]
+    public void Native_harnesses_require_private_procfs(string name)
+    {
+        Assert.Equal(AciSandbox.ProcBackend.Bubblewrap, AciSandbox.SelectProcBackend(name, mountProc: true, hasUserspace: true));
+        Assert.Equal(AciSandbox.ProcBackend.Userspace, AciSandbox.SelectProcBackend(name, mountProc: false, hasUserspace: true));
+        Assert.Equal(AciSandbox.ProcBackend.Unavailable, AciSandbox.SelectProcBackend(name, mountProc: false, hasUserspace: false));
+    }
+
+    [Fact]
+    public void Procfs_selection_preserves_the_codex_and_generic_fallbacks()
+    {
+        Assert.Equal(AciSandbox.ProcBackend.Userspace, AciSandbox.SelectProcBackend("codex", mountProc: false, hasUserspace: true));
+        Assert.Equal(AciSandbox.ProcBackend.Bubblewrap, AciSandbox.SelectProcBackend("codex", mountProc: false, hasUserspace: false));
+        Assert.Equal(AciSandbox.ProcBackend.Bubblewrap, AciSandbox.SelectProcBackend("fixture", mountProc: false, hasUserspace: true));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Protected_launch_passes_the_same_offline_probe_used_at_startup(bool kernelDeniesProcMount)
@@ -100,6 +119,53 @@ public sealed class AciSandboxTests
         {
             if (sandbox is not null && run is not null) await sandbox.EndAsync(run);
             if (sockets is not null) Directory.Delete(sockets, recursive: true);
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Claude_review_resolves_its_empty_working_directory_when_aci_denies_kernel_procfs()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("MBUS_TEST_ACI_SANDBOX") == "1"
+            && File.Exists("/usr/local/lib/mbus/gvisor/runsc"), "Requires the protected amd64 Linux runner image.");
+        var folder = Directory.CreateTempSubdirectory("mbus-aci-review-");
+        var sockets = AciSandbox.CreateSocketDirectory();
+        AciSandbox? sandbox = null;
+        RunWorkspace? workspace = null;
+        try
+        {
+            var options = Options(folder.FullName) with { ProbeAgents = [new("claude", "/usr/local/bin/claude")] };
+            var probe = new RecordedProbe(denyFirst: true);
+            sandbox = AciSandbox.TryCreate(options, out var why, probe);
+            Assert.True(sandbox is not null, why + "\n" + probe.Failures);
+            Assert.Null(sandbox!.AgentProblem(AgentKind.ClaudeCode));
+
+            workspace = RunWorkspace.Create(options.WorkRoot, "review", 1);
+            workspace.AgentKind = AgentKind.ClaudeCode;
+            Directory.CreateDirectory(Path.Combine(workspace.Root, "home"));
+            sandbox.Prepare(workspace.Root, workspace.AgentKind);
+            Assert.False(Directory.Exists(workspace.WorkTree));
+
+            // Exercise the Linux fd-based path lookup from the review's actual cwd.
+            var command = new ProcessLaunch
+            {
+                FileName = "/usr/local/bin/node",
+                WorkingDirectory = workspace.WorkTree,
+                Arguments = ["-e", """
+                    const fs = require('node:fs');
+                    const fd = fs.openSync('.', 'r');
+                    if (fs.readlinkSync('/proc/self/fd/' + fd) !== process.argv[1]) process.exit(1);
+                    """, "--", workspace.WorkTree],
+            };
+            var launch = sandbox.Wrap(command, workspace, sockets, canEditFiles: false);
+            var result = new ProcessProbeRunner().Run(new("Claude review working directory", launch, command, Sandboxed: true));
+            Assert.True(result.ExitCode == 0, result.Output);
+        }
+        finally
+        {
+            if (sandbox is not null && workspace is not null) await sandbox.EndAsync(workspace.Root);
+            workspace?.Dispose();
+            Directory.Delete(sockets, recursive: true);
             folder.Delete(recursive: true);
         }
     }

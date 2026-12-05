@@ -547,7 +547,7 @@ public sealed class RunIsolation : IRunSandbox
         var wrapped = _jobs.Wrap(launch with { Environment = environment }, workspace.Root);
         if (_aci is not null && workspace.PrivateSocketDirectory is { } sockets)
         {
-            return _aci.Wrap(wrapped, workspace.Root, sockets, profile.CanEditFiles, useUserspace: workspace.AgentKind == AgentKind.Codex);
+            return _aci.Wrap(wrapped, workspace, sockets, profile.CanEditFiles);
         }
         if (_options.RequireAciSandbox) throw new IOException("The protected ACI task has no network socket.");
         if (_mac is not null && (_mac.NestingAllowed || !MacSandbox.StartsItsOwnSandbox(launch)))
