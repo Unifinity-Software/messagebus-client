@@ -8,6 +8,7 @@ namespace MessageBus.Cli.Runner;
 internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long capacity = 4L * 1024 * 1024 * 1024)
 {
     // A fixed number of gates bounds memory even when many different lockfiles pass through.
+    // Different keys on the same gate wait for the full preparation, including install.
     private static readonly SemaphoreSlim[] Preparations = Enumerable.Range(0, 256).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     internal async Task<IDisposable> LockPreparationAsync(string key, CancellationToken ct)
@@ -25,9 +26,22 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
     private static readonly TimeSpan KeepFor = TimeSpan.FromDays(14);
     private readonly string _root = Path.Combine(workRoot, ".ready-copies");
 
+    // Runs in the same runner wait for copies in progress before attempting the cross-process lock.
+    private static readonly object[] StoreGates = Enumerable.Range(0, 256).Select(_ => new object()).ToArray();
+    private object StoreGate => StoreGates[(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(_root) % StoreGates.Length];
+
     internal sealed record Artifact(string Path, string Boundary, string Name);
 
     internal bool Restore(string key, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
+    {
+        lock (StoreGate)
+        {
+            ct.ThrowIfCancellationRequested();
+            return RestoreUnderLock(key, artifacts, ct);
+        }
+    }
+
+    private bool RestoreUnderLock(string key, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
     {
         using var gate = Open(create: false);
         if (gate is null) return false;
@@ -80,6 +94,15 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
 
     internal void Save(string key, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
     {
+        lock (StoreGate)
+        {
+            ct.ThrowIfCancellationRequested();
+            SaveUnderLock(key, artifacts, ct);
+        }
+    }
+
+    private void SaveUnderLock(string key, IReadOnlyList<Artifact> artifacts, CancellationToken ct)
+    {
         using var gate = Open(create: true);
         if (gate is null) return;
         var sources = artifacts.Where(item => Directory.Exists(item.Path)).ToArray();
@@ -117,6 +140,10 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
             File.SetLastWriteTimeUtc(stamp, time.GetUtcNow().UtcDateTime);
             Directory.Move(staging, snapshot);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A cache with unsupported links or unreadable files is disposable.
+        }
         finally
         {
             RunWorkspace.TryDelete(staging);
@@ -126,13 +153,19 @@ internal sealed class ReadyCopyStore(string workRoot, TimeProvider time, long ca
     internal static void Sweep(string workRoot, DateTimeOffset now)
     {
         var store = new ReadyCopyStore(workRoot, TimeProvider.System);
-        using var gate = store.Open(create: false);
+        lock (store.StoreGate)
+            store.SweepUnderLock(now);
+    }
+
+    private void SweepUnderLock(DateTimeOffset now)
+    {
+        using var gate = Open(create: false);
         if (gate is null) return;
         try
         {
-            RunWorkspace.TryDelete(Path.Combine(store._root, "staging"));
+            RunWorkspace.TryDelete(Path.Combine(_root, "staging"));
             var cutoff = now - KeepFor;
-            foreach (var entry in store.Entries())
+            foreach (var entry in Entries())
                 if (LastUsed(entry) <= cutoff)
                     RunWorkspace.TryDelete(entry.FullName);
         }

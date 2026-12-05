@@ -1,3 +1,7 @@
+using System.CommandLine;
+using MessageBus.Cli.Commands;
+using MessageBus.Cli.Configuration;
+using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Attachments.Client;
 using MessageBus.Cli.Runner;
 using MessageBus.Contracts.Messaging;
@@ -14,59 +18,79 @@ public sealed class ReadyCopyTests : IDisposable
     private readonly FakeTimeProvider _time = new();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    [Fact]
-    public async Task Personal_runs_reuse_private_copies_only_for_the_same_sender_workspace_and_inputs()
+    [Theory]
+    [InlineData("npm", "package-lock.json")]
+    [InlineData("yarn", "yarn.lock")]
+    public async Task Personal_runs_replay_installs_with_downloads_scoped_to_sender_workspace_and_inputs(
+        string manager, string lockName)
     {
-        using var first = await NewCheckout("a");
-        await Prepare(first, execute: Install);
+        using var first = await NewCheckout("a", lockName: lockName);
+        await Prepare(first, manager: manager, execute: Install(expectHit: false));
         File.WriteAllText(Package(first), "changed by first task");
 
-        using var second = await NewCheckout("b", source: "changed source");
-        await Prepare(second, execute: Install);
-        Assert.Equal("install 1", File.ReadAllText(Package(second)));
+        using var second = await NewCheckout("b", source: "changed source", lockName: lockName);
+        await Prepare(second, manager: manager, execute: Install(expectHit: true));
+        Assert.Equal("changed source", File.ReadAllText(Package(second)));
         Assert.Equal("changed by first task", File.ReadAllText(Package(first)));
 
-        using var otherSender = await NewCheckout("c");
-        await Prepare(otherSender, sender: "other", execute: Install);
-        Assert.Equal("install 2", File.ReadAllText(Package(otherSender)));
+        using var otherSender = await NewCheckout("c", lockName: lockName);
+        await Prepare(otherSender, sender: "other", manager: manager, execute: Install(expectHit: false));
 
-        using var otherWorkspace = await NewCheckout("d");
-        await Prepare(otherWorkspace, workspace: "ws_other", execute: Install);
-        Assert.Equal("install 3", File.ReadAllText(Package(otherWorkspace)));
+        using var otherWorkspace = await NewCheckout("d", lockName: lockName);
+        await Prepare(otherWorkspace, workspace: "ws_other", manager: manager, execute: Install(expectHit: false));
 
-        using var changed = await NewCheckout("e", lockContents: "changed lock");
-        await Prepare(changed, execute: Install);
-        Assert.Equal("install 4", File.ReadAllText(Package(changed)));
+        using var changed = await NewCheckout("e", lockContents: "changed lock", lockName: lockName);
+        await Prepare(changed, manager: manager, execute: Install(expectHit: false));
 
-        using var changedConfig = await NewCheckout("f", npmrc: "install-strategy=nested");
-        await Prepare(changedConfig, execute: Install);
-        Assert.Equal("install 5", File.ReadAllText(Package(changedConfig)));
+        using var changedConfig = await NewCheckout("f", npmrc: "install-strategy=nested", lockName: lockName);
+        await Prepare(changedConfig, manager: manager, execute: Install(expectHit: false));
 
-        Task<int> Install(ProcessLaunch launch, CancellationToken _)
+        Func<ProcessLaunch, CancellationToken, Task<int>> Install(bool expectHit) => (launch, _) =>
         {
             Assert.False(launch.TrustedCheckout);
-            Assert.Equal(["ci", "--no-audit", "--no-fund"], launch.Arguments);
-            var modules = Directory.CreateDirectory(Path.Combine(launch.WorkingDirectory, "node_modules"));
-            File.WriteAllText(Path.Combine(modules.FullName, "installed.txt"), $"install {++_installs}");
-            return Task.FromResult(0);
-        }
+            Assert.Equal(manager == "npm" ? "ci" : "install", launch.Arguments[0]);
+            Assert.Contains("--prefer-offline", launch.Arguments);
+            if (manager == "yarn") Assert.Contains("--frozen-lockfile", launch.Arguments);
+            var cache = launch.Environment[manager == "npm" ? "npm_config_cache" : "YARN_CACHE_FOLDER"]!;
+            var downloaded = Path.Combine(cache, "downloaded");
+            Assert.Equal(expectHit, File.Exists(downloaded));
+            Assert.False(File.Exists(Path.Combine(launch.WorkingDirectory, "node_modules", "installed.txt")));
+            Directory.CreateDirectory(cache);
+            File.WriteAllText(downloaded, "package");
+            return WritePackage(launch, File.ReadAllText(Path.Combine(launch.WorkingDirectory, "source.txt")));
+        };
     }
 
     [Fact]
-    public async Task Shared_runners_neither_prepare_nor_restore_dependencies()
+    public async Task Enrollment_with_unknown_machine_kind_neither_prepares_nor_restores_dependencies()
     {
-        using var shared = await NewCheckout("shared");
-        await Prepare(shared, personalMachine: false);
-        Assert.False(Directory.Exists(Path.Combine(_root.FullName, ".ready-copies")));
+        using var machine = new TestMachine();
+        var store = new ConfigStore(machine.MbusFolder, "file");
+        store.Save(new CliConfig { Server = "https://runner.example.test", MachineId = "mch_example", WorkspaceId = "ws_example" });
+        var common = new CommonOptions();
+        var root = new RootCommand();
+        root.Options.Add(common.Server);
+        IRunnerHostContext host = new CliRunnerHostContext(
+            CommandContext.Load(machine.CreateHost(), root.Parse([]), common));
+        Assert.NotNull(host.AgentKeys);
+        Assert.Null(host.AgentKeys.Current);
+        Assert.False(host.IsPersonalMachine);
 
-        using var personal = await NewCheckout("personal");
-        await Prepare(personal, execute: (launch, _) => WritePackage(launch, "prepared"));
-        await Prepare(shared, personalMachine: false);
-        Assert.False(File.Exists(Package(shared)));
+        using var unclassified = await NewCheckout("unclassified");
+        await Prepare(unclassified, personalMachine: host.IsPersonalMachine);
+        Assert.False(Directory.Exists(Path.Combine(_root.FullName, ".ready-copies")));
     }
 
     [Fact]
-    public async Task Concurrent_prepares_for_one_key_install_once()
+    public async Task System_senders_cannot_prepare_dependencies_on_personal_runners()
+    {
+        using var run = await NewCheckout("system");
+        await Prepare(run, senderKind: SenderKind.System);
+        Assert.False(Directory.Exists(Path.Combine(_root.FullName, ".ready-copies")));
+    }
+
+    [Fact]
+    public async Task Concurrent_prepares_for_one_key_share_downloads_and_replay_install()
     {
         using var first = await NewCheckout("a");
         using var second = await NewCheckout("b");
@@ -76,30 +100,20 @@ public sealed class ReadyCopyTests : IDisposable
         {
             installing.SetResult();
             await release.Task.WaitAsync(ct);
-            return await WritePackage(launch, "prepared");
+            var cache = Directory.CreateDirectory(launch.Environment["npm_config_cache"]!);
+            File.WriteAllText(Path.Combine(cache.FullName, "downloaded"), "package");
+            return await WritePackage(launch, "first install");
         });
         await installing.Task.WaitAsync(Ct);
-        var secondPrepare = Prepare(second);
+        var secondPrepare = Prepare(second, execute: (launch, _) =>
+        {
+            Assert.Equal("package", File.ReadAllText(Path.Combine(launch.Environment["npm_config_cache"]!, "downloaded")));
+            return WritePackage(launch, "second install");
+        });
         release.SetResult();
         await Task.WhenAll(firstPrepare, secondPrepare);
-        Assert.Equal("prepared", File.ReadAllText(Package(first)));
-        Assert.Equal("prepared", File.ReadAllText(Package(second)));
-    }
-
-    [Fact]
-    public async Task Scripts_that_generate_other_checkout_files_run_in_each_checkout()
-    {
-        using var first = await NewCheckout("a");
-        using var second = await NewCheckout("b");
-        await Prepare(first, execute: Install);
-        await Prepare(second, execute: Install);
-        Assert.Equal("generated", File.ReadAllText(Path.Combine(second.WorkTree, "generated.txt")));
-
-        static Task<int> Install(ProcessLaunch launch, CancellationToken _)
-        {
-            File.WriteAllText(Path.Combine(launch.WorkingDirectory, "generated.txt"), "generated");
-            return WritePackage(launch, "prepared");
-        }
+        Assert.Equal("first install", File.ReadAllText(Package(first)));
+        Assert.Equal("second install", File.ReadAllText(Package(second)));
     }
 
     [Theory]
@@ -109,8 +123,8 @@ public sealed class ReadyCopyTests : IDisposable
     public async Task Replays_checkout_specific_install_using_a_private_copy_of_the_package_cache(
         string manager, string lockfile, string command, string lockedOption)
     {
-        using var first = await NewCheckout("a", lockName: lockfile);
-        using var second = await NewCheckout("b", lockName: lockfile);
+        using var first = await NewCheckout("a", lockName: lockfile, lockContents: "__metadata:");
+        using var second = await NewCheckout("b", lockName: lockfile, lockContents: "__metadata:");
         string? firstCache = null;
         await Prepare(first, manager: manager, execute: (launch, _) =>
         {
@@ -147,8 +161,6 @@ public sealed class ReadyCopyTests : IDisposable
         };
     }
 
-    private int _installs;
-
     private static string Package(RunWorkspace run) => Path.Combine(run.WorkTree, "node_modules", "installed.txt");
 
     private static Task<int> WritePackage(ProcessLaunch launch, string content)
@@ -168,7 +180,7 @@ public sealed class ReadyCopyTests : IDisposable
         run.EnsureWorkTree();
         await Git.RunAsync(run.WorkTree, ["init", "--quiet"], Ct);
         File.WriteAllText(Path.Combine(run.WorkTree, "package.json"), """{"scripts":{"prepare":"generate"}}""");
-        File.WriteAllText(Path.Combine(run.WorkTree, lockName), lockName == "yarn.lock" ? "__metadata:" : lockContents);
+        File.WriteAllText(Path.Combine(run.WorkTree, lockName), lockContents);
         if (lockName == "packages.lock.json")
             File.WriteAllText(Path.Combine(run.WorkTree, "App.csproj"), """<Project Sdk="Microsoft.NET.Sdk" />""");
         File.WriteAllText(Path.Combine(run.WorkTree, "source.txt"), source);
@@ -180,8 +192,8 @@ public sealed class ReadyCopyTests : IDisposable
     }
 
     private Task Prepare(RunWorkspace run, bool personalMachine = true, string sender = "sender", string workspace = "ws_test",
-        Func<ProcessLaunch, CancellationToken, Task<int>>? execute = null, string manager = "npm") =>
-        run.PrepareDependenciesAsync(Delivery(Path.GetFileName(run.Root), sender, workspace), personalMachine,
+        Func<ProcessLaunch, CancellationToken, Task<int>>? execute = null, string manager = "npm", SenderKind senderKind = SenderKind.Person) =>
+        run.PrepareDependenciesAsync(Delivery(Path.GetFileName(run.Root), sender, workspace, senderKind), personalMachine,
             PermissionProfiles.Defaults(PermissionProfiles.Worker), _time,
             name => name == "git" || name == manager ? GitExecutable : null, launch => launch,
             execute ?? ((_, _) => throw new InvalidOperationException("Unexpected install.")), Ct);
@@ -232,7 +244,7 @@ public sealed class ReadyCopyTests : IDisposable
 
         File.CreateSymbolicLink(Path.Combine(modules.FullName, "external"), "../../outside");
         var unsafeKey = ReadyDependencies.Hash("other repository");
-        Assert.Throws<IOException>(() => store.Save(unsafeKey, [artifact], Ct));
+        store.Save(unsafeKey, [artifact], Ct);
         Assert.False(Directory.Exists(Path.Combine(_root.FullName, ".ready-copies", unsafeKey)));
     }
 
@@ -252,7 +264,7 @@ public sealed class ReadyCopyTests : IDisposable
         Assert.False(Directory.Exists(destination));
     }
 
-    private TaskDelivery Delivery(string id, string sender, string workspace) => new()
+    private TaskDelivery Delivery(string id, string sender, string workspace, SenderKind senderKind) => new()
     {
         DeliveryId = id, Attempt = 1, LeaseExpiresAt = _time.GetUtcNow().AddMinutes(30),
         AgentId = "test-agent", HeartbeatSeconds = 30, RunEnvironment = new RunEnvironment { Checkout = CheckoutMode.Clone },
@@ -260,7 +272,7 @@ public sealed class ReadyCopyTests : IDisposable
         {
             Id = "msg_" + id, Type = "task.implement", Source = "person://ws_test/" + sender, Time = _time.GetUtcNow(),
             WorkspaceId = workspace, Target = new RoleTarget { Role = "developer" }, ThreadId = "thr_" + id,
-            Sender = new SenderIdentity { Kind = SenderKind.Person, SubjectId = sender },
+            Sender = new SenderIdentity { Kind = senderKind, SubjectId = sender },
             Body = new BodyRef { SizeBytes = 1, Sha256 = "00" },
             Refs = [new Ref { Kind = RefKinds.Repository, Url = "https://example.invalid/example/repo.git" }],
         },

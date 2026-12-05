@@ -7,16 +7,11 @@ namespace MessageBus.Cli.Runner;
 internal static class ReadyDependencies
 {
     internal sealed record Install(string Manager, string[] Arguments, Dictionary<string, string?> Environment,
-        ReadyCopyStore.Artifact[] Artifacts, bool Replay = false);
+        ReadyCopyStore.Artifact[] Artifacts, string[] CheckoutOutputs);
 
     internal static IEnumerable<Install> Detect(string checkout, string runRoot, string cache, string[] files)
     {
         bool Has(string name) => files.Contains(name, StringComparer.Ordinal);
-        var modules = files.Where(file => Path.GetFileName(file) == "package.json")
-            .Select(file => Path.Combine(Path.GetDirectoryName(file) ?? "", "node_modules"))
-            .Select(path => new ReadyCopyStore.Artifact(Path.Combine(checkout, path), checkout, Path.Combine("node", path)))
-            .ToArray();
-
         if (Has("package.json"))
         {
             if (Has("pnpm-lock.yaml"))
@@ -37,13 +32,13 @@ internal static class ReadyDependencies
                 }
                 else
                 {
-                    yield return new("yarn", ["install", "--frozen-lockfile", "--non-interactive"], environment, modules);
+                    yield return PackageCache("yarn", ["install", "--frozen-lockfile", "--prefer-offline", "--non-interactive"], environment, NodeModules());
                 }
             }
             else if (Has("package-lock.json") || Has("npm-shrinkwrap.json"))
             {
-                yield return new("npm", ["ci", "--no-audit", "--no-fund"],
-                    new() { ["npm_config_cache"] = Path.Combine(cache, "npm") }, modules);
+                yield return PackageCache("npm", ["ci", "--prefer-offline", "--no-audit", "--no-fund"],
+                    new() { ["npm_config_cache"] = Path.Combine(cache, "npm") }, NodeModules());
             }
         }
 
@@ -66,8 +61,13 @@ internal static class ReadyDependencies
             }
         }
 
-        Install PackageCache(string manager, string[] arguments, Dictionary<string, string?> environment) =>
-            new(manager, arguments, environment, [new(Path.Combine(cache, manager), runRoot, manager)], Replay: true);
+        Install PackageCache(string manager, string[] arguments, Dictionary<string, string?> environment,
+            string[]? checkoutOutputs = null) =>
+            new(manager, arguments, environment, [new(Path.Combine(cache, manager), runRoot, manager)], checkoutOutputs ?? []);
+
+        string[] NodeModules() => files.Where(file => Path.GetFileName(file) == "package.json")
+            .Select(file => Path.Combine(checkout, Path.GetDirectoryName(file) ?? "", "node_modules"))
+            .ToArray();
     }
 
     internal static string? Fingerprint(string checkout, string[] files, string manager)

@@ -308,7 +308,7 @@ namespace MessageBus.Cli.Runner
         bool IRunnerHostContext.IsPersonalMachine => context.Settings.Stored.MachineId is not null
             && context.Settings.ApiKey is null
             && context.Settings.Stored is { EnrolledWithApiKey: null, RunnerEnrollmentBinding: null, PendingRunnerEnrollment: null }
-            && _agentKeys?.Current is not { Shared: true };
+            && _agentKeys?.Current is { Shared: false };
 
         public string MachineName => context.Settings.MachineName;
 

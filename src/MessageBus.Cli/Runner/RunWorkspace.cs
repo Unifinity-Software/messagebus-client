@@ -435,11 +435,12 @@ public sealed partial class RunWorkspace : IDisposable
     {
         if (!personalMachine || SessionFolder is not null || delivery.RunEnvironment.Checkout == CheckoutMode.Empty
             || !profile.CanEditFiles || !profile.CanRunCommands || profile.Network == NetworkAccess.None
+            || delivery.Envelope.Sender.Kind is not (SenderKind.Person or SenderKind.Agent)
             || delivery.Envelope.Sender.SubjectId is not { Length: > 0 } sender
             || locate("git") is not { } git)
             return;
 
-        var scope = ReadyDependencies.Hash(delivery.Envelope.WorkspaceId, sender);
+        var scope = ReadyDependencies.Hash(delivery.Envelope.WorkspaceId, delivery.Envelope.Sender.Kind.ToString(), sender);
         var store = new ReadyCopyStore(Path.GetDirectoryName(Root)!, time);
         var primary = RunnerGit.RepositoryRef(delivery.Envelope.Refs) is { } reference ? RepositoryUrl(reference) : null;
         await PrepareAsync(WorkTree, primary).ConfigureAwait(false);
@@ -472,18 +473,18 @@ public sealed partial class RunWorkspace : IDisposable
         async Task PrepareInstallAsync(string checkout, string repository, string[] files, ReadyDependencies.Install install)
         {
             if (locate(install.Manager) is not { } command || install.Artifacts.Any(item => Path.Exists(item.Path) || !RunToolScope.IsInside(item.Boundary, item.Path))
+                || install.CheckoutOutputs.Any(path => Path.Exists(path) || !RunToolScope.IsInside(checkout, path))
                 || ReadyDependencies.Fingerprint(checkout, files, install.Manager) is not { } inputs)
                 return;
 
             var node = install.Manager == "dotnet" ? null : locate("node");
-            var key = ReadyDependencies.Hash("ready-v2", scope, repository, install.Manager, inputs, command,
+            var key = ReadyDependencies.Hash("ready-v3", scope, repository, install.Manager, inputs, command,
                 File.GetLastWriteTimeUtc(command).ToString("O"), node ?? "", node is null ? "" : File.GetLastWriteTimeUtc(node).ToString("O"),
                 profile.Network.ToString(), string.Join('\n', (profile.AllowedHosts ?? []).Order(StringComparer.Ordinal)));
             using var gate = await store.LockPreparationAsync(key, ct).ConfigureAwait(false);
             var hit = store.Restore(key, install.Artifacts, ct);
             if (hit)
-                GitLog?.Invoke($"Reused prepared {install.Manager} dependencies.");
-            if (hit && !install.Replay) return;
+                GitLog?.Invoke($"Restored the {install.Manager} package cache.");
 
             if (!hit) GitLog?.Invoke($"Preparing {install.Manager} dependencies.");
             var prepared = false;
@@ -501,33 +502,18 @@ public sealed partial class RunWorkspace : IDisposable
             finally
             {
                 if (!prepared)
+                {
                     foreach (var artifact in install.Artifacts)
                         if (RunToolScope.IsInside(artifact.Boundary, artifact.Path)) TryDelete(artifact.Path);
+                    foreach (var path in install.CheckoutOutputs)
+                        if (RunToolScope.IsInside(checkout, path)) TryDelete(path);
+                }
             }
 
             if (!prepared || !RunToolScope.IsInside(Root, checkout)) return;
             if (install.Manager == "dotnet" && checkout == WorkTree)
                 ReadyNuGetPackages = install.Artifacts[0].Path;
-            if (!hit && (install.Replay || await OnlyDependencyOutputsAsync(checkout, install.Artifacts).ConfigureAwait(false)))
-                store.Save(key, install.Artifacts, ct);
-        }
-
-        async Task<bool> OnlyDependencyOutputsAsync(string checkout, IReadOnlyList<ReadyCopyStore.Artifact> artifacts)
-        {
-            // A lifecycle script can generate files outside node_modules. A snapshot would silently
-            // omit those files on the next run, so only reuse installs whose checkout changes fit in it.
-            var (status, error) = await RunGitAsync(git,
-                ["-C", checkout, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames"],
-                wrap, ct).ConfigureAwait(false);
-            if (error is not null) return false;
-
-            return status.Split('\0', StringSplitOptions.RemoveEmptyEntries).All(entry =>
-                (entry.StartsWith("?? ", StringComparison.Ordinal) || entry.StartsWith("!! ", StringComparison.Ordinal))
-                && artifacts.Any(artifact =>
-                {
-                    var directory = Path.GetRelativePath(checkout, artifact.Path).Replace(Path.DirectorySeparatorChar, '/') + "/";
-                    return entry.AsSpan(3).StartsWith(directory, StringComparison.Ordinal);
-                }));
+            if (!hit) store.Save(key, install.Artifacts, ct);
         }
     }
 
