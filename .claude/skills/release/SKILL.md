@@ -18,8 +18,12 @@ Read [the client release runbook](../../../docs/client-release.md) first.
    `release-mbus.yml` on main with the version. It uses the commit at dispatch.
    To pin a particular commit, pass its full SHA as `tagged_commit` or use
    the `mbus-v<version>` tag trigger at that SHA.
-4. Report the selected commit and monitor the release.
-5. Verify eight package versions on nuget.org and all 15 GitHub Release
-   assets. For a partial result, preserve the verified artifact. After
-   confirming current authorization for the same version and commit, rerun
-   only the failed jobs in the original workflow run.
+4. Report the selected commit and monitor the publish job. It uploads the
+   seven libraries, the mbus tool, and then the symbols. Confirm the tool
+   upload before starting a newer release.
+5. Monitor the separate indexing verification job, then verify all 15
+   GitHub Release assets. For a partial result, preserve the verified
+   artifact. After confirming current authorization for the same version
+   and commit, rerun only the failed jobs in the original workflow run.
+   If publication succeeded, retry failed indexing verification there
+   using the same candidate.

@@ -66,6 +66,10 @@ and whose precedence is newer than every published version of all eight
 packages. For example, `0.2.0-preview.1` is compatible with a `0.2.0` source
 baseline and sorts after `0.1.2-preview.2`.
 
+Before starting a newer release, confirm that the previous release's publish
+job uploaded its mbus tool package (`MessageBus.Ai.Cli`). If the tool upload
+failed, recover that release first.
+
 Run **Release mbus** from main with the version. The workflow captures the
 main commit at dispatch, checks it, and releases that commit. To select an
 earlier merged commit, pass its full SHA as `tagged_commit` or push
@@ -85,11 +89,13 @@ For controlled upgrades, use the digest from the newer release notes and keep
 the existing runner name and identity storage.
 
 The publish job rechecks Build and the disclosure status before publishing. It
-submits the libraries in dependency order so NuGet can index them together.
-It verifies their signatures and payloads before uploading the mbus tool.
-GitHub stages a draft, verifies the eight `.nupkg` and seven `.snupkg` assets by SHA-256,
-and publishes the completed release with the image digest, source commit and
-bundled CLI versions in the notes. A prerelease version produces a GitHub
+submits all eight packages in dependency order, with the mbus tool last, then
+submits the seven symbol packages. A separate job waits up to two hours for
+NuGet indexing and verifies every package's signature and payload against the
+original candidate. After verification passes, GitHub stages a draft, verifies
+the eight `.nupkg` and seven `.snupkg` assets by SHA-256, and publishes the
+completed release with the image digest, source commit and bundled CLI
+versions in the notes. A prerelease version produces a GitHub
 prerelease.
 
 ## Recover a partial release
@@ -107,8 +113,18 @@ with the owner.
 For each already-published package, the job verifies its NuGet signature and
 compares every uncompressed archive entry against the original candidate,
 excluding only NuGet’s root `.signature.p7s` entry. It stops before any uploads
-on a mismatch. It uploads missing packages, verifies the indexed payloads,
-and retries their corresponding symbols from the same artifact.
+on a mismatch. It uploads missing packages in dependency order and retries
+symbols from the same artifact. If an accepted package has yet to appear in
+the index, a duplicate push can occur during retry. The verification job still
+compares all eight indexed payloads with the original candidate.
+
+If only indexing verification failed, use **Re-run failed jobs** on the
+original run after NuGet has had more time to index the packages. The
+successful publish job stays complete and the verification job downloads
+the same candidate for comparison. If a newer version has already reached
+NuGet, the publish job refuses to resume the older version. Ask the
+release owner to review the partial version and coordinate whether to
+unlist its uploaded packages.
 
 If the GitHub Release job is retried, it verifies the tag’s commit, reuses
 the draft, and uploads missing assets. A complete published release is

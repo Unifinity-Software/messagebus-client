@@ -76,29 +76,37 @@ class ReleaseVersionTests(unittest.TestCase):
               patch.object(release, "verify_published") as verify,
               patch.object(release, "push") as push):
             release.publish(self.folder, VERSION, CANDIDATE, True, download)
-            self.assertEqual([call.args[0] for call in verify.call_args_list], list(release.PUBLISH_ORDER))
-            libraries, tool = release.PUBLISH_ORDER[2:-1], release.PUBLISH_ORDER[-1]
+            self.assertEqual([call.args[0] for call in verify.call_args_list], [first, second])
             self.assertEqual([call.args[0].name for call in push.call_args_list],
-                             [*(f"{p}.{VERSION}.nupkg" for p in libraries),
-                              f"{first}.{VERSION}.snupkg", f"{tool}.{VERSION}.nupkg"])
+                             [*(f"{p}.{VERSION}.nupkg" for p in release.PUBLISH_ORDER[2:]),
+                              f"{first}.{VERSION}.snupkg"])
 
-    def test_libraries_are_submitted_before_waiting_and_a_mismatch_keeps_cli_off_feed(self):
-        libraries = release.PUBLISH_ORDER[:-1]
-        events = []
-
-        def verify(package, *_):
-            events.append(("verify", package))
-            if package == libraries[-1]:
-                raise ValueError("different")
-
+    def test_fresh_publish_submits_all_packages_in_dependency_order_without_waiting(self):
+        first = release.PUBLISH_ORDER[0]
+        symbols = self.folder / f"{first}.{VERSION}.snupkg"
+        symbols.touch()
         with (patch.object(release, "published_versions", return_value=[]),
-              patch.object(release, "verify_published", side_effect=verify),
-              patch.object(release, "push", side_effect=lambda path, *_, **kwargs: events.append(("push", path.name)))):
-            with self.assertRaisesRegex(ValueError, "different"):
-                release.publish(self.folder, VERSION, CANDIDATE, False, self.folder / "published.nupkg")
+              patch.object(release, "verify_published") as verify,
+              patch.object(release, "push") as push):
+            release.publish(self.folder, VERSION, CANDIDATE, False, self.folder / "published.nupkg")
 
-        self.assertEqual(events, [*(("push", f"{p}.{VERSION}.nupkg") for p in libraries),
-                                  *(("verify", p) for p in libraries)])
+        verify.assert_not_called()
+        self.assertEqual([call.args[0].name for call in push.call_args_list],
+                         [*(f"{p}.{VERSION}.nupkg" for p in release.PUBLISH_ORDER), symbols.name])
+        for call in push.call_args_list[:-1]:
+            self.assertTrue(call.kwargs["require_upload"])
+
+    def test_verification_checks_every_package_with_one_indexing_window(self):
+        download = self.folder / "published.nupkg"
+        with (patch.object(release.time, "monotonic", return_value=100),
+              patch.object(release, "verify_published") as verify,
+              patch.object(release, "push") as push):
+            release.verify_release(self.folder, VERSION, download)
+
+        push.assert_not_called()
+        self.assertEqual([call.args for call in verify.call_args_list],
+                         [(p, VERSION, self.folder / f"{p}.{VERSION}.nupkg", download, 100 + 7200)
+                          for p in release.PUBLISH_ORDER])
 
 
 if __name__ == "__main__":
