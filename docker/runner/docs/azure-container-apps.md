@@ -46,8 +46,8 @@ by UID 10001 that preserves the runner settings and machine key. Use one writer 
 verify storage permissions and restart behavior before relying on it. The supplied template uses
 ephemeral storage.
 
-The image runs as UID 10001. On Container Apps, check the runner's reported isolation
-before adding work. If the host cannot start the standard Linux sandbox, basic isolation
+The image runs as UID 10001 and includes bubblewrap. On Container Apps, check the runner's
+`Run isolation:` startup log before adding work. If bubblewrap fails the startup sandbox probe, basic isolation
 gives each task its own worktree, temporary files, Git settings and filtered environment.
 The container is then the OS boundary. Use a dedicated runner for workloads that can
 share that boundary. Apply network controls outside the task process if you need to
@@ -66,7 +66,8 @@ the image is in a separate build stage.
 For the GitHub App mode, enable the workspace integration on the task repository and grant the
 task role push access if it needs to push. The runner supplies a short-lived, repository-scoped
 credential through the run's Git credential helper. Leave `GH_TOKEN`, `GITHUB_TOKEN` and owner Git
-credentials out of the deployment. The Copilot token authenticates the agent itself. For the
+credentials out of the deployment. Use the group's Copilot agent key to authenticate Copilot itself.
+On a service without agent keys, map `COPILOT_GITHUB_TOKEN` to its Key Vault secret. For the
 bundle mode, supply a Git bundle and have the task return a bundle with its commit.
 
 ## Opt-in staging checklist
