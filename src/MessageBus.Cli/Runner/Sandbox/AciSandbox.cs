@@ -25,20 +25,28 @@ internal sealed class AciSandbox
     private readonly AciEgress _egress;
     private bool _mountProc = true;
     private AciUserspaceSandbox? _userspace;
-    private bool _userspaceForCodex;
 
     private AciSandbox(string identityHost) => _egress = new(identityHost);
 
     internal string? AgentProblem(AgentKind kind) => _userspace?.Problem ?? (_agents.TryGetValue(AgentKinds.Command(kind), out var problem)
         ? problem : "The harness has not passed the protected ACI launch check. Restart the runner after installing it.");
 
-    internal bool EnforcesFilePolicy(string run) => _userspaceForCodex && _userspace?.EnforcesFilePolicy(run) == true;
+    internal bool EnforcesFilePolicy(string run) => !_mountProc && _userspace?.EnforcesFilePolicy(run) == true;
+
+    // Claude Code's Linux runtime resolves directories via /proc/self/fd.
+    // An empty /proc can make an existing working directory look missing.
+    private static bool NeedsPrivateProc(string name) => name is "claude" or "codex";
+
+    private bool UsesUserspace(string name) => !_mountProc && _userspace is not null && NeedsPrivateProc(name);
+
+    private bool UsesUserspace(AgentKind? kind) =>
+        kind is AgentKind.ClaudeCode or AgentKind.Codex && UsesUserspace(AgentKinds.Command(kind.Value));
 
     internal string? QuarantineProblem => _userspace?.Problem;
 
     internal void Prepare(string run, AgentKind? kind)
     {
-        if (_userspaceForCodex && kind == AgentKind.Codex) _userspace?.Prepare(run);
+        if (UsesUserspace(kind)) _userspace?.Prepare(run);
     }
 
     internal Task EndAsync(string run) => _userspace?.EndAsync(run) ?? Task.CompletedTask;
@@ -102,6 +110,14 @@ internal sealed class AciSandbox
     internal RunNetwork StartNetwork(string directory, HostAllowList allow, TextWriter log, string runName) =>
         RunNetwork.StartAci(Path.Combine(directory, SocketName), allow, log, runName, _egress.ConnectAsync);
 
+    internal ProcessLaunch Wrap(ProcessLaunch launch, RunWorkspace workspace, string sockets, bool canEditFiles)
+    {
+        if (launch.WorkingDirectory == workspace.WorkTree) workspace.EnsureWorkTree();
+
+        return Wrap(launch, workspace.Root, sockets, canEditFiles,
+            useUserspace: UsesUserspace(workspace.AgentKind));
+    }
+
     internal ProcessLaunch Wrap(ProcessLaunch launch, string run, string sockets, bool canEditFiles = true, bool useUserspace = false)
     {
         var home = Path.Combine(run, "home");
@@ -116,7 +132,7 @@ internal sealed class AciSandbox
             ["XDG_STATE_HOME"] = null,
             ["XDG_RUNTIME_DIR"] = null,
         };
-        if (useUserspace && _userspaceForCodex && _userspace is not null)
+        if (useUserspace && !_mountProc && _userspace is not null)
             return _userspace.Wrap(launch with { Environment = environment }, run, sockets, Path.Combine(run, "work"), canEditFiles);
         return launch with
         {
@@ -181,7 +197,7 @@ internal sealed class AciSandbox
 
             outside.Start();
             var port = ((IPEndPoint)outside.LocalEndpoint).Port;
-            response = ReplyAsync(outside, 1 + options.ProbeAgents.Count(agent => agent.Name == "codex"), stop.Token);
+            response = ReplyAsync(outside, 1 + options.ProbeAgents.Count(agent => NeedsPrivateProc(agent.Name)), stop.Token);
             using var network = RunNetwork.StartAci(Path.Combine(sockets, SocketName), new HostAllowList([FixtureHost]), TextWriter.Null, "probe",
                 async (_, _, ct) =>
                 {
@@ -214,7 +230,7 @@ internal sealed class AciSandbox
             }
             ProbeOutcome Run(string file, params string[] args) => RunUsing(file, args);
             ProbeOutcome RunAgent(SandboxProbeAgent agent, params string[] args) => RunUsing(agent.Executable, args,
-                userspace: agent.Name == "codex" && _userspaceForCodex);
+                userspace: UsesUserspace(agent.Name));
 
             ProbeOutcome Check(string pid, string net, string markerPid, bool userspace = false) =>
                 RunUsing(Node, ["-e", Fixture, "--", machineKey, otherFile, pid, net, markerPid,
@@ -225,7 +241,6 @@ internal sealed class AciSandbox
                 // Some ACI hosts allow namespaces but deny a fresh procfs mount.
                 // Keep all namespaces and give the task a private, empty /proc.
                 _mountProc = false;
-                _userspaceForCodex = _userspace is not null;
                 check = CheckWithOutsideProcess(pid => Check("", "", pid));
             }
             if (check.ExitCode != 0 || !check.Output.Contains("aci-fixture-ok", StringComparison.Ordinal))
@@ -234,7 +249,7 @@ internal sealed class AciSandbox
             foreach (var agent in options.ProbeAgents)
             {
                 string? reason = null;
-                if (_userspaceForCodex && agent.Name == "codex")
+                if (UsesUserspace(agent.Name))
                 {
                     var userspaceCheck = CheckWithOutsideProcess(marker =>
                     {
@@ -242,13 +257,15 @@ internal sealed class AciSandbox
                         return Check("userspace", "", "", userspace: true);
                     }, namedMarker: true);
                     if (userspaceCheck.ExitCode != 0 || !userspaceCheck.Output.Contains("aci-fixture-ok", StringComparison.Ordinal))
-                        reason = "Codex did not pass the protected private-procfs boundary check.";
+                        reason = "The harness did not pass the protected private-procfs boundary check.";
                 }
+                else if (!_mountProc && agent.Name == "claude")
+                    reason = "Claude Code requires the protected userspace runtime when ACI denies a private procfs mount.";
                 if (reason is null && RunAgent(agent, "--version").ExitCode != 0)
                     reason = "The harness did not start inside the protected ACI sandbox.";
                 if (reason is null && !_mountProc && RunAgent(agent, "--help").ExitCode != 0)
-                    reason = "The harness did not start with an empty /proc inside the protected ACI sandbox.";
-                if (reason is null && _userspaceForCodex && agent.Name == "codex")
+                    reason = "The harness help command failed inside the protected ACI sandbox.";
+                if (reason is null && agent.Name == "codex" && UsesUserspace(agent.Name))
                 {
                     File.WriteAllText(Path.Combine(run, "work", "aci-probe-source"), "original");
                     foreach (var canEdit in new[] { true, false })
