@@ -9,6 +9,12 @@ public static class MbusProgram
         using var runtime = Update.DotnetMcpLauncher.LeaseCurrentRuntime();
         if (args is [Update.DotnetMcpLauncher.Command, var tools, "mcp"])
             return await Update.DotnetMcpLauncher.RunAsync(tools);
+        if (args is [Connect.InstalledSkillRefresh.ExportCommand])
+        {
+            Connect.InstalledSkillRefresh.Export(Console.Out);
+            return 0;
+        }
+
         var imageManaged = Hosting.CliHost.IsRunnerImage;
         if (!imageManaged && OperatingSystem.IsWindows() && args is [var serviceCommand]
             && serviceCommand is Runner.Service.WindowsRunnerService.HostCommand or Runner.Service.WindowsRunnerService.WorkerCommand or Runner.Service.WindowsRunnerService.ApplyCommand)

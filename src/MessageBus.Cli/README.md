@@ -26,6 +26,14 @@ orchestrate it here; the session plans, sends tasks to roles and verifies replie
 `mbus-orchestrate` skill offers a fitting workflow first, and uses session orchestration when
 none fits or workflows are unavailable.
 
+Use `mbus roles --role developer` to see how many tasks the role can start now. The role line
+shows how many agents have room and how many slots are free. Each agent line shows its free slots.
+
+```text
+developer            1 online, 1 free (2 slots free), 0 waiting
+    agt_example  codex on build-machine (2 slots free)
+```
+
 With the service's `workflows` capability enabled:
 
 ```sh

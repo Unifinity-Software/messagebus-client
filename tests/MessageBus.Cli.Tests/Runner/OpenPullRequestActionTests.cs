@@ -35,6 +35,8 @@ public sealed class OpenPullRequestActionTests
     [InlineData(null, "## How tested\nBuild passed.\nprivate-review: internal notes", "", "Build passed.", null)]
     [InlineData(null, "## How tested\n\n```sh\ndotnet build\n\ndotnet test\n```\n\nPrivate paragraph.",
         "", "```sh\ndotnet build\n\ndotnet test\n```", null)]
+    [InlineData(null, "## How tested\n\n~~~sh\ndotnet test\n~~~\nPrivate paragraph.\n## Docs impact\nNone",
+        "", "~~~sh\ndotnet test\n~~~", "None")]
     [InlineData(null, "Unrelated prose mentions how-tested: ignored.", "## Docs impact\n  ", null, null)]
     public void Reads_reported_values_from_the_reply(string? data, string details, string summary,
         string? howTested, string? docsImpact)
@@ -63,9 +65,12 @@ public sealed class OpenPullRequestActionTests
     [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true, true, HttpStatusCode.Forbidden)]
     [InlineData(false, true, "Merge method is not allowed for this branch.", HttpStatusCode.OK, 0, false, false, HttpStatusCode.Forbidden)]
     [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true, true, null, true)]
+    [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true, true, null, true, HttpStatusCode.Conflict)]
+    [InlineData(false, true, "Auto-merge denied for this queue.", HttpStatusCode.OK, 0, true, true, null, true, HttpStatusCode.Conflict, false)]
     public async Task Pushes_source_and_opens_or_reuses_pull_request(bool existing, bool autoMerge,
         string? refusal = null, HttpStatusCode squashStatus = HttpStatusCode.OK, int nullReads = 0, bool usesQueue = false,
-        bool enqueueSucceeds = false, HttpStatusCode? queueFailure = null, bool failRedeliveryLookup = false)
+        bool enqueueSucceeds = false, HttpStatusCode? queueFailure = null, bool failRedeliveryLookup = false,
+        HttpStatusCode redeliveryEnqueueStatus = HttpStatusCode.OK, bool matchingQueuedHead = true)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
@@ -171,14 +176,18 @@ public sealed class OpenPullRequestActionTests
         }
         if (usesQueue && enqueueSucceeds)
         {
-            api.QueuedHead = pushedHead;
+            api.QueuedHead = matchingQueuedHead ? pushedHead : new string('a', pushedHead.Length);
+            api.QueuedEnqueueStatus = redeliveryEnqueueStatus;
             api.Methods.Clear();
             api.FailNextPullQueueLookup = failRedeliveryLookup;
 
             var repeated = await action.RunAsync(context, ct);
 
-            Assert.Equal(SettleStatus.Succeeded, repeated.Status);
-            Assert.Equal("opened", repeated.Outcome);
+            Assert.Equal(matchingQueuedHead ? SettleStatus.Succeeded : SettleStatus.Failed, repeated.Status);
+            Assert.Equal(matchingQueuedHead ? "opened" : "failed", repeated.Outcome);
+            Assert.Equal(reference, Assert.Single(repeated.Refs));
+            if (!matchingQueuedHead)
+                Assert.EndsWith("Enqueue the pull request failed (HTTP 409).", repeated.Summary);
             Assert.Equal(failRedeliveryLookup
                 ? ["GET", "QUEUE", "PR_QUEUE", "POST", "ENQUEUE", "PR_QUEUE"]
                 : ["GET", "QUEUE", "PR_QUEUE"], api.Methods);
@@ -205,9 +214,13 @@ public sealed class OpenPullRequestActionTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Description_orders_workflow_results_and_appends_repository_template(bool withTemplate)
+    [InlineData(null, false)]
+    [InlineData("local", false)]
+    [InlineData("remote", false)]
+    [InlineData("symlink", false)]
+    [InlineData("oversized", false)]
+    [InlineData(null, true)]
+    public async Task Description_orders_workflow_results_and_appends_base_template(string? templateSource, bool missingBase)
     {
         await using var harness = new RunnerHarness();
         using var directory = new ScratchDirectory();
@@ -251,17 +264,32 @@ public sealed class OpenPullRequestActionTests
         context = context with { PullRequestNotes = prepared.PullRequestNotes };
 
         const string template = "<!-- Release checklist -->\n- [ ] Docs impact reviewed";
-        if (withTemplate)
+        if (!missingBase)
         {
-            var github = Directory.CreateDirectory(Path.Combine(context.WorkDirectory, ".github")).FullName;
-            await File.WriteAllTextAsync(Path.Combine(github, "pull_request_template.md"), template + "\n", ct);
+            await GitAsync(context.WorkDirectory, "switch", "main");
+            if (templateSource is "remote" or "oversized")
+            {
+                await CommitTemplateAsync(templateSource == "remote" ? template : new string('x', 65537));
+                await GitAsync(context.WorkDirectory, "update-ref", "refs/remotes/origin/main", "HEAD");
+            }
+            else if (templateSource is null)
+            {
+                await GitAsync(context.WorkDirectory, "update-ref", "refs/remotes/origin/main", "HEAD");
+            }
+            if (templateSource == "symlink")
+                await CommitTemplateAsync("other-template.md", symlink: true);
+            else
+                await CommitTemplateAsync(templateSource == "local" ? template : "Local template @local");
         }
+        await GitAsync(context.WorkDirectory, "switch", "topic/reviewed");
+        await CommitTemplateAsync("Topic template @injected");
+        if (missingBase) await GitAsync(context.WorkDirectory, "branch", "-D", "main");
         var api = new FakeGitHub(false);
         using var http = new HttpClient(api);
 
         var result = await new OpenPullRequestAction(new Credentials(), http, remote).RunAsync(context, ct);
 
-        Assert.Equal(SettleStatus.Succeeded, result.Status);
+        Assert.True(result.Status == SettleStatus.Succeeded, result.Summary);
         Assert.StartsWith("""
             ## Summary
 
@@ -300,7 +328,33 @@ public sealed class OpenPullRequestActionTests
         Assert.DoesNotContain(privateValue, api.Description);
         Assert.DoesNotContain("beyond the description budget", api.Description);
         Assert.DoesNotContain("beyond the summary budget", api.Description);
-        Assert.EndsWith(withTemplate ? "Docs impact: not reported\n\n" + template : "Docs impact: not reported", api.Description);
+        Assert.DoesNotContain("Local template", api.Description);
+        Assert.DoesNotContain("Topic template", api.Description);
+        var expectedEnding = templateSource is "local" or "remote"
+            ? "Docs impact: not reported\n\n" + template
+            : "Docs impact: not reported";
+        Assert.EndsWith(expectedEnding, api.Description);
+
+        async Task CommitTemplateAsync(string contents, bool symlink = false)
+        {
+            const string path = ".github/pull_request_template.md";
+            Directory.CreateDirectory(Path.Combine(context.WorkDirectory, ".github"));
+            await File.WriteAllTextAsync(Path.Combine(context.WorkDirectory, path), symlink ? contents : contents + "\n", ct);
+            if (symlink)
+            {
+                // Store a Git symlink without requiring permission to create a filesystem symlink.
+                await GitAsync(context.WorkDirectory, "config", "core.symlinks", "false");
+                var blob = await GitAsync(context.WorkDirectory, "hash-object", "-w", "--", path);
+                await GitAsync(context.WorkDirectory, "update-index", "--add", "--cacheinfo", $"120000,{blob},{path}");
+            }
+            else
+            {
+                await GitAsync(context.WorkDirectory, "add", path);
+            }
+            await GitAsync(context.WorkDirectory, "-c", "user.name=Example", "-c", "user.email=dev@example.test",
+                "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
+                "commit", "-m", "Update pull request template");
+        }
     }
 
     [Theory]
@@ -349,6 +403,10 @@ public sealed class OpenPullRequestActionTests
         await PreparePushAsync(context, remote,
             "Réglage 🚀 requested by @example and @example/team.\n\nCo-Authored-By: Example <dev@example.test>\nSigned-off-by: Example <dev@example.test>");
         await GitAsync(context.WorkDirectory, "config", "i18n.logOutputEncoding", "ISO-8859-1");
+        var input = Directory.CreateDirectory(Path.Combine(context.InputsDirectory, "implement")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(input, "summary.txt"),
+            "Thanks @&#117;ser, café@user, K@user, &commat;&#117;ser, and @-user. Email dev+tag@example.test. Stray @.",
+            TestContext.Current.CancellationToken);
         var api = new FakeGitHub(false);
         using var http = new HttpClient(api);
 
@@ -359,6 +417,7 @@ public sealed class OpenPullRequestActionTests
         Assert.Contains("Réglage 🚀 requested by example and example/team.", api.Description);
         Assert.DoesNotContain("Co-Authored-By:", api.Description);
         Assert.DoesNotContain("Signed-off-by:", api.Description);
+        Assert.Contains("Thanks &#117;ser, caféuser, Kuser, &#117;ser, and -user. Email dev+tag@example.test. Stray .", api.Description);
         Assert.DoesNotContain('\r', api.Description);
     }
 
@@ -761,6 +820,8 @@ public sealed class OpenPullRequestActionTests
         Assert.Equal(["/example/repo.git", "/example/docs.git"], credentials.Requests.Select(request => request.Repository.AbsolutePath));
         Assert.Equal([("topic/reviewed", "main"), ("topic/docs", "guide")], api.PullRequests.Select(request => (request.Head, request.Base)));
         Assert.All(api.PullRequests, request => Assert.Contains("Shared workflow summary.", request.Description));
+        Assert.Contains("Fixes #17", api.PullRequests[0].Description);
+        Assert.Contains("Fixes example/repo#17", api.PullRequests[1].Description);
         Assert.Equal(await GitAsync(otherCheckout, "rev-parse", "refs/heads/topic/docs"),
             await GitAsync(remote, "rev-parse", "refs/heads/topic/docs"));
     }
@@ -850,7 +911,8 @@ public sealed class OpenPullRequestActionTests
 
     private static async Task<string> GitAsync(string directory, params string[] args)
     {
-        var result = await CommandRunner.RunAsync("git", ["-C", directory, .. args], TestContext.Current.CancellationToken);
+        var result = await CommandRunner.RunAsync("git", RunnerGit.Arguments(["-C", directory, .. args]),
+            TestContext.Current.CancellationToken);
         Assert.NotNull(result);
         Assert.True(result.ExitCode == 0, result.Error);
         return result.Output.Trim();
@@ -903,6 +965,7 @@ public sealed class OpenPullRequestActionTests
         public int QueueQueries { get; private set; }
         public int PullQueueQueries { get; private set; }
         public string? QueuedHead { get; set; }
+        public HttpStatusCode QueuedEnqueueStatus { get; set; } = HttpStatusCode.OK;
         public bool FailNextPullQueueLookup { get; set; }
         public int AutoMergeRequests { get; private set; }
         public string? EnqueuedHead { get; private set; }
@@ -1003,7 +1066,7 @@ public sealed class OpenPullRequestActionTests
                     Methods[^1] = "ENQUEUE";
                     EnqueuedHead = input.GetProperty("expectedHeadOid").GetString();
                     if (QueuedHead is not null)
-                        return Response(HttpStatusCode.OK, """{"errors":[{"message":"Pull request is already queued."}]}""");
+                        return Response(QueuedEnqueueStatus, """{"errors":[{"message":"Pull request is already queued."}]}""");
                     return Response(HttpStatusCode.OK, enqueueSucceeds
                         ? """{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE_example"}}}}"""
                         : """{"errors":[{"message":"Required checks are pending."}]}""");

@@ -3,6 +3,7 @@ using MessageBus.Cli.Agents;
 using MessageBus.Cli.Commands;
 using MessageBus.Cli.Hosting;
 using MessageBus.Cli.Server;
+using MessageBus.Contracts.Roles;
 using MessageBus.Mcp;
 
 namespace MessageBus.Cli.Runner;
@@ -48,7 +49,11 @@ internal static class RunToolsServer
                 Delivery = request.Delivery,
                 SettleFile = run.SettleFile,
                 Agent = request.Delivery.AgentId,
-                Scope = RunToolScope.For(request.Delivery, run.Root) with { ProposalAuthority = request.ProposalAuthority },
+                Scope = RunToolScope.For(request.Delivery, run.Root) with
+                {
+                    ProposalAuthority = request.ProposalAuthority,
+                    CanCombineBranches = CanCombineBranches(request.Profile, git),
+                },
                 ProposalAuthority = request.ProposalAuthority,
                 Refused = request.Refused,
                 RecordVerifiedTaskSettle = request.RecordVerifiedTaskSettle,
@@ -57,9 +62,13 @@ internal static class RunToolsServer
                 PrepareGit = start => InRun(start, request, git),
                 Session = request.Session,
             };
-            await LocalServer.RunAsync(request.WithExhibits(options), ct).ConfigureAwait(false);
+            await LocalServer.RunAsync(request.WithRunTools(options, git), ct).ConfigureAwait(false);
         }, host.Error, (run, delivery) => Exhibits.Create(Options(run), delivery.StepContext, run.WorkTree));
     }
+
+    internal static bool CanCombineBranches(PermissionProfile profile, string? git) =>
+        git is not null && (profile.Name == PermissionProfiles.Orchestrator
+            || profile is { CanEditFiles: true, CanRunCommands: true });
 
     /// <summary>
     /// Sends a run's kept answer once its agent has ended (the original issue; <see cref="LocalServer.SendKeptAnswerAsync"/>), as this machine,
@@ -90,10 +99,26 @@ internal static class RunToolsServer
     }
 
     /// <summary>A git the run's tools start, as the run would start it: its environment, git settings and (macOS) sandbox.</summary>
-    internal static void InRun(ProcessStartInfo start, RunToolsRequest request, string? git)
+    internal static void InRun(ProcessStartInfo start, RunToolsRequest request, string? git, bool localOnly = false)
     {
-        var isGit = start.FileName == "git" || Path.GetFileNameWithoutExtension(start.FileName).Equals("git", StringComparison.OrdinalIgnoreCase);
+        var isGit = localOnly || start.FileName == "git"
+            || Path.GetFileNameWithoutExtension(start.FileName).Equals("git", StringComparison.OrdinalIgnoreCase);
         var fileName = isGit && git is not null ? git : start.FileName;
+        var environment = new Dictionary<string, string?>
+        {
+            ["GIT_TERMINAL_PROMPT"] = "0", ["GCM_INTERACTIVE"] = "never", ["GIT_EDITOR"] = "true", ["LC_ALL"] = "C", ["LANGUAGE"] = "C",
+            [RunnerDotnetEnvironment.AddGlobalToolsToPath] = RunnerDotnetEnvironment.GlobalToolsPathValue(Environment.GetEnvironmentVariable),
+        };
+        if (localOnly)
+        {
+            environment["GIT_ALLOW_PROTOCOL"] = "";
+            environment["GIT_NO_LAZY_FETCH"] = "1";
+            environment["GIT_NO_REPLACE_OBJECTS"] = "1";
+            // Use the checked repository even if a git environment variable was passed to the runner.
+            foreach (var variable in new[] { "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH", "GIT_INDEX_FILE" })
+                environment[variable] = null;
+        }
         var launch = request.Sandboxed(new ProcessLaunch
         {
             FileName = fileName,
@@ -102,11 +127,7 @@ internal static class RunToolsServer
                 ? RunnerGit.Arguments(start.ArgumentList)
                 : [.. start.ArgumentList],
             WorkingDirectory = start.WorkingDirectory,
-            Environment = new Dictionary<string, string?>
-            {
-                ["GIT_TERMINAL_PROMPT"] = "0", ["GCM_INTERACTIVE"] = "never", ["GIT_EDITOR"] = "true", ["LC_ALL"] = "C", ["LANGUAGE"] = "C",
-                [RunnerDotnetEnvironment.AddGlobalToolsToPath] = RunnerDotnetEnvironment.GlobalToolsPathValue(Environment.GetEnvironmentVariable),
-            },
+            Environment = environment,
         });
         start.FileName = launch.FileName;
         start.ArgumentList.Clear();
