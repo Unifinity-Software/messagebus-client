@@ -50,6 +50,17 @@ Send all tasks whose prerequisites are done at once. The queue holds tasks until
 open. Free slots determine when tasks can start. Follow the workflow's required order and send
 newly ready tasks as their prerequisites finish.
 
+## Integrating returned branches
+
+Fetch the pieces' bundles into the same run checkout and pass the refs returned by
+`fetch_attachment` to `combine_branches` in dependency order. Choose a short `name` tied
+to the work item and job and reuse it on send-backs. If a pull request already exists,
+fetch the previous result and include its ref first so the next push can fast-forward.
+On a clean merge, use the returned branch ref and commit for the combined step result and
+run required checks on that commit. On a conflict or any tool error, including when the tool
+is unavailable, send the piece bundles, their order, the chosen branch name and any reported
+conflict or error details to a developer to integrate and return that branch.
+
 ## Reporting steps
 
 Keep a row per step: `ran / passed / failed / skipped (reason)`, with the thread and agent that did

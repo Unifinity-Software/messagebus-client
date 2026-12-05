@@ -1388,7 +1388,7 @@ The factory and rule-book tools use the same helper.
   The service runs the job after the calling session closes.
   The optional `repository` is sent only when the service advertises `jobRepositorySelectionV1`.
 - `job_status {jobId}` reads `GET jobs/{id}` and returns `{jobId, url, title?, description?, state,
-  spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?}`.
+  spentUsd, limitUsd?, activeStepIds, steps, drivenBy?, takenOver?, workItem?, path?, slots?, idleWarning?}`.
   The tool passes through the service's display title and description when present.
   When sent by the service, `drivenBy` is `workflow` or `session`, and
   `takenOver` has shape `{who: {id, name}, at}`. The tool passes `workItem`
@@ -1396,6 +1396,17 @@ The factory and rule-book tools use the same helper.
   `state`, and optional `outcome`, `agent`, `machineId`, `waitingOn`,
   `threadId`, `error`, and `costUsd`. Both job tools use `<server base URL>/jobs/<job id>` for
   the dashboard link.
+- The local client also reads `GET /api/w/{workspaceId}/jobs/{jobId}/slots` for
+  `job_status`, `mbus job show`, and `mbus status` when an explicit or current job is known.
+  The response is `{running, queued, machines, freeSlots, warnAt?}`. The service
+  computes eligibility using the job's execution scope. `machines` counts
+  machines currently running the job's tasks, and `freeSlots` counts free slots
+  across all eligible runners. The service sets `warnAt` for
+  hands-on jobs eligible for an idle-capacity warning. The client returns this
+  snapshot as `slots` and sets `idleWarning` when there are free slots and its
+  clock has reached `warnAt`. Any failed snapshot request or invalid response
+  omits both fields. Cancellation propagates. Service notices about
+  idle capacity already flow through `send`, `send_many`, and `wait` in `notice`.
 - On servers advertising `signedJobRestartV1`, `mbus job restart <job> --step <step>`
   and the local `restart_job {jobId, stepId}` tool send a signed
   `POST /api/w/{workspaceId}/jobs/{jobId}/steps/{stepId}/restart`. The empty
@@ -1407,6 +1418,8 @@ The factory and rule-book tools use the same helper.
   results and handlers as `find_project`, `ensure_project`, and
   `complete_project`, respectively. The project names stay available as
   aliases for one release, including on servers without the capability.
+- Coordinator plan storage is deferred until there is an end-to-end key with
+  the intended job-reader access. The client does not send a plan to the service.
 
 ### Rule book tools
 
@@ -1435,6 +1448,31 @@ In a runner task, the id comes from the task delivery.
   applies agent proposals at once, `approved`.
 - `SettleResult.rulesApplied` is an optional list of the rule ids the agent
   followed. The runner's final `SettleResult` keeps it whatever the status.
+
+### Combining branches in a run
+
+The runner offers `combine_branches { branches, name? }` in a Git run to orchestrators and roles that
+can edit files and run commands. Give a nonempty list of full local branch refs in dependency
+order, for example `refs/remotes/mbus/part-one` from `fetch_attachment`. The tool uses the
+run's checkout and starts at its current `HEAD`. It does not fetch, push or call the service.
+Merging divergent branches requires Git with `merge-tree --write-tree --stdin` support (Git 2.39 or later).
+
+Success returns `{status: "combined", branch, commit}`, where `branch` is a local
+`refs/heads/` ref and `commit` is its full SHA. Omit `name` to create a fresh
+`refs/heads/mbus-combined/…` ref, or give a short branch name such as `work/issue-42`
+to create or update that branch. Reuse the name across send-backs to keep the same pull
+request head branch. Git validates it with `check-ref-format`. The named branch must be
+direct and must not be checked out. The update succeeds only if the ref still has the
+value observed before combining, or is still absent if it was absent then. If an input conflicts,
+the tool returns `{status: "conflict", branch, mergedBranches, files}` with the conflicting
+input ref, the refs processed before it and the conflicting file paths. Both outcomes leave
+the current branch, index and working files untouched. The tool publishes the result branch
+only after all inputs merge successfully.
+
+The runner leaves the Claude Code Skill tool out of runs and does not install or supply skills
+to run agents. Some agents may still see skills installed on the machine. Workflow agents
+should use the service's step text and the role and step instructions for Orchestrate guidance
+regardless of which skills they can see.
 
 ### Exhibits from workflow steps
 

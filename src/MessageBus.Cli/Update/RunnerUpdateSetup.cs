@@ -47,6 +47,7 @@ public static class RunnerUpdateSetup
                 record ?? RunnerUpdateRecord.In(host.ConfigDirectory), package.Version, host.Time)
             {
                 MinimumServiceVersion = service.HostVersion,
+                RefreshSkills = () => Connect.InstalledSkillRefresh.FromRunningRelease(host, log),
                 MigrateAgentLaunches = () => Connect.LegacyMcpLaunch.Migrate(host, worker, log, dotnet: service.Dotnet),
             };
         }
@@ -79,6 +80,7 @@ public static class RunnerUpdateSetup
             var updater = new DotnetToolUpdater(installedTool, host.ConfigDirectory, dotnet!, log,
                 record ?? RunnerUpdateRecord.In(host.ConfigDirectory), CliHost.Version, host.Time)
             {
+                RefreshSkills = () => Connect.InstalledSkillRefresh.FromRunningRelease(host, log),
                 MigrateAgentLaunches = () => Connect.LegacyMcpLaunch.Migrate(host, installedTool, log, dotnet: dotnet),
             };
             log.WriteLine("Updates: through dotnet, applied by the registered runner service after running tasks finish.");

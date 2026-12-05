@@ -256,6 +256,7 @@ public static class MessageBusJson
 [JsonSerializable(typeof(StartJobResult))]
 [JsonSerializable(typeof(JobStatusInput))]
 [JsonSerializable(typeof(JobStatusResult))]
+[JsonSerializable(typeof(JobSlots))]
 [JsonSerializable(typeof(RestartJobInput))]
 [JsonSerializable(typeof(RestartJobResult))]
 [JsonSerializable(typeof(ListFactoriesInput))]
