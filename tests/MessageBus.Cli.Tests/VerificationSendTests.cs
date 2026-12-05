@@ -178,6 +178,21 @@ public sealed class VerificationSendTests
             (string?)Assert.Single(ToolCalls(machine.Server))["name"]);
     }
 
+    [Fact]
+    public async Task Roles_lists_free_slots_for_the_role_and_each_agent()
+    {
+        using var machine = new TestMachine();
+        new ConfigStore(machine.MbusFolder, "file").Save(new CliConfig { Server = FakeServer.Url, WorkspaceId = "ws_test" });
+        machine.Env["MBUS_API_KEY"] = "mbk_test";
+        ConfigureService(machine.Server, supported: false);
+
+        var run = await machine.RunAsync("roles");
+
+        Assert.Equal(ScriptExitCodes.Ok, run.ExitCode);
+        Assert.Contains("1 online, 1 free (2 slots free), 0 waiting", run.Output);
+        Assert.Contains("agt_fixture  codex on mch_fixture (2 slots free)", run.Output);
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
@@ -397,6 +412,9 @@ public sealed class VerificationSendTests
                           "name": "developer",
                           "displayName": "Developer",
                           "delivery": {},
+                          "agentsOnline": 1,
+                          "agentsFree": 1,
+                          "freeSlots": 2,
                           "agents": [{
                             "agentId": "agt_fixture",
                             "machineId": "mch_fixture",
@@ -404,6 +422,7 @@ public sealed class VerificationSendTests
                             "kind": "codex",
                             "displayName": "Fixture agent",
                             "presence": "online",
+                            "slotsFree": 2,
                             "resources": {
                               "state": "elevated", "ageSeconds": 7, "slotsTotal": 4, "slotsBusy": 2,
                               "reasons": ["memory-pressure"],
