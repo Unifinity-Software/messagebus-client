@@ -171,9 +171,6 @@ public sealed record JobStatusResult
     /// <summary>The job's workflow path as JSON, when available.</summary>
     public JsonElement? Path { get; init; }
 
-    /// <summary>The coordinator's Markdown plan, when available.</summary>
-    public string? Plan { get; init; }
-
     /// <summary>Eligible runner capacity and current task counts, when available.</summary>
     public JobSlots? Slots { get; init; }
 

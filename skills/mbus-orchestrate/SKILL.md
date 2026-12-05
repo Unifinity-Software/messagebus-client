@@ -32,10 +32,8 @@ the next is slower than doing the work itself.
    because of one shared file.
 3. **Write the plan before you send.** Give each task one line with its goal, role, files and
    dependencies. Show the checklist once ([reference/terminal-output.md](reference/terminal-output.md)).
-   Put the plan in the first `progress` note of an Orchestrate step. In a session with
-   `jobPlanV1`, pass the Markdown checklist as `plan` to `ensure_job` with the same inbox and
-   claims before dispatching. Keep it within 16 KiB UTF-8. Put the task number at the start of
-   each task's `title` (`T3 Settings page`).
+   Put the plan in the first `progress` note of an Orchestrate step. In a session, put the task
+   number at the start of each task's `title` (`T3 Settings page`).
 4. **Send everything that is ready at once.** Use one `send_many` for multiple ready tasks.
    The queue holds ready tasks until a slot frees up. Send each dependent task as soon as all its
    prerequisites are done.

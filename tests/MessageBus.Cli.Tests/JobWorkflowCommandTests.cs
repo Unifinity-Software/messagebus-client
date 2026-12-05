@@ -277,32 +277,44 @@ public sealed class JobWorkflowCommandTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Project_status_reports_slots_and_idle_warning(bool json)
+    [InlineData(false, true, HttpStatusCode.OK)]
+    [InlineData(true, true, HttpStatusCode.OK)]
+    [InlineData(true, false, HttpStatusCode.OK)]
+    [InlineData(true, true, HttpStatusCode.InternalServerError)]
+    public async Task Status_reports_capacity_for_a_known_project(bool json, bool explicitProject, HttpStatusCode slotsStatus)
     {
         using var machine = Machine();
+        const string projectId = "prj_01jcz7m2v1g3x4y5z6a7b8c9dm";
         JobToolsTests.ServeTool(machine, (name, arguments) =>
         {
             Assert.Equal(McpToolNames.Status, name);
-            Assert.Equal("prj_01jcz7m2v1g3x4y5z6a7b8c9dm", (string?)arguments["projectId"]);
+            Assert.Equal(explicitProject ? projectId : null, (string?)arguments["projectId"]);
             var result = JobToolsTests.ProjectResult();
-            result["project"]!["projectId"] = "prj_01jcz7m2v1g3x4y5z6a7b8c9dm";
+            result["project"]!["projectId"] = projectId;
             return result;
         });
-        machine.Server.On(HttpMethod.Get, Root + "jobs/prj_01jcz7m2v1g3x4y5z6a7b8c9dm/slots", _ => Json("""
+        machine.Server.On(HttpMethod.Get, Root + $"jobs/{projectId}/slots", _ => Json("""
             {"running":1,"queued":0,"machines":1,"freeSlots":12,"warnAt":"2026-11-13T09:00:00Z"}
-            """));
+            """, slotsStatus));
 
-        var args = new[] { "status", "--project", "prj_01jcz7m2v1g3x4y5z6a7b8c9dm" };
+        string[] args = explicitProject ? ["status", "--project", projectId] : ["status"];
         var run = await machine.RunAsync(json ? [.. args, "--json"] : args);
 
         Assert.True(run.ExitCode == 0, run.Error);
         if (json)
         {
             var result = JsonNode.Parse(run.Output)!;
-            Assert.Equal(12, (int?)result["slots"]?["freeSlots"]);
-            Assert.Contains("12 slots free", (string?)result["idleWarning"]);
+            Assert.Equal(projectId, (string?)result["project"]?["projectId"]);
+            if (slotsStatus == HttpStatusCode.OK)
+            {
+                Assert.Equal(12, (int?)result["slots"]?["freeSlots"]);
+                Assert.Contains("12 slots free", (string?)result["idleWarning"]);
+            }
+            else
+            {
+                Assert.False(result.AsObject().ContainsKey("slots"));
+                Assert.False(result.AsObject().ContainsKey("idleWarning"));
+            }
         }
         else
         {
@@ -996,5 +1008,5 @@ public sealed class JobWorkflowCommandTests
         return machine;
     }
 
-    private static HttpResponseMessage Json(string text) => new(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
+    private static HttpResponseMessage Json(string text, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
 }

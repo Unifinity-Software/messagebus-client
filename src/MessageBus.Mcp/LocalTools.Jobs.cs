@@ -84,16 +84,24 @@ internal sealed partial class LocalTools
             Title = job.Title, Description = job.Description,
             LimitUsd = job.LimitUsd, ActiveStepIds = job.ActiveStepIds ?? [], Steps = job.Steps ?? [],
             DrivenBy = job.DrivenBy, TakenOver = job.TakenOver, WorkItem = job.WorkItem, Path = job.Path,
-            Plan = job.Plan, Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time),
+            Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time),
         };
     }
 
     internal static async Task<JobSlots?> ReadJobSlotsAsync(HttpClient http, string jobRoute, CancellationToken ct)
     {
-        using var response = await http.GetAsync(jobRoute + "/slots", ct);
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        await EnsureWorkflowSuccessAsync(response, HttpMethod.Get, WorkflowsUnavailable, "job slots", ct);
-        return await response.Content.ReadFromJsonAsync(MessageBusJsonContext.Default.JobSlots, ct);
+        try
+        {
+            using var response = await http.GetAsync(jobRoute + "/slots", ct);
+            return response.IsSuccessStatusCode
+                ? await response.Content.ReadFromJsonAsync(MessageBusJsonContext.Default.JobSlots, ct)
+                : null;
+        }
+        catch (Exception e) when (e is JsonException or HttpRequestException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
     }
 
     internal static string? JobIdleWarning(JobSlots? slots, TimeProvider time) =>
@@ -185,7 +193,7 @@ internal sealed partial class LocalTools
 internal sealed record WorkflowJobView(string Id, string State, JsonElement? Workflow, decimal SpentUsd,
     decimal? LimitUsd, IReadOnlyList<string>? ActiveStepIds, IReadOnlyList<JobStepRun>? Steps,
     string? DrivenBy, JsonElement? TakenOver, JsonElement? WorkItem, JsonElement? Path,
-    string? Title, string? Description, string? Plan);
+    string? Title, string? Description);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(WorkflowJobView))]

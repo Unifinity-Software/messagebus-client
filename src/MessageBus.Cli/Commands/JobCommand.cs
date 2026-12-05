@@ -152,11 +152,6 @@ internal static class JobCommand
         host.Out.WriteLine($"{job["title"]} ({job["id"]})");
         if (job["description"]?.ToString() is { Length: > 0 } description)
             host.Out.WriteLine($"Description: {description}");
-        if (job["plan"]?.ToString() is { Length: > 0 } plan)
-        {
-            host.Out.WriteLine("Coordinator plan");
-            host.Out.WriteLine(plan);
-        }
         host.Out.WriteLine($"Work item: {job["workItem"]?["key"]}");
         host.Out.WriteLine(job["workflow"] is { } workflow
             ? $"Workflow: {workflow["name"]}, version {workflow["version"]}" : "Hands-on job.");
