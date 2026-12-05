@@ -10,37 +10,47 @@ internal static class InstalledSkillRefresh
 {
     internal const string ExportCommand = "__export-orchestrate-skill";
 
+    // Older update appliers read this JSON array. Preserve PascalCase RelativePath and base64 Content.
     public static void Export(TextWriter output) =>
         output.WriteLine(JsonSerializer.Serialize(new EmbeddedSkillSource().GetFiles()));
 
     // The update applier may be the old executable. Read the resources from the installed release.
     public static async Task FromReleaseAsync(CliHost host, string executable, TextWriter log)
     {
-        var installations = FindInstalled(host).ToArray();
-        if (installations.Length == 0) return;
-
-        var result = await CommandRunner.RunAsync(executable, [ExportCommand], CancellationToken.None).ConfigureAwait(false);
-        if (result is not { ExitCode: 0 })
+        try
         {
-            log.WriteLine("Could not read the orchestrate skill from the installed mbus release.");
-            return;
-        }
+            var installations = FindInstalled(host).ToArray();
+            if (installations.Length == 0) return;
 
-        SkillFile[]? files;
-        try { files = JsonSerializer.Deserialize<SkillFile[]>(result.Output); }
-        catch (JsonException)
-        {
-            log.WriteLine("Could not read the orchestrate skill from the installed mbus release.");
-            return;
+            var result = await CommandRunner.RunAsync(executable, [ExportCommand], CancellationToken.None).ConfigureAwait(false);
+            if (result is not { ExitCode: 0 })
+                throw new InvalidDataException("The installed mbus release failed to export the skill.");
+
+            var files = JsonSerializer.Deserialize<SkillFile[]>(result.Output);
+            if (files is not { Length: > 0 } ||
+                files.Any(file => file is null || string.IsNullOrEmpty(file.RelativePath) || file.Content is null))
+                throw new InvalidDataException("The installed mbus release returned an invalid skill export.");
+
+            Refresh(installations, files, log);
         }
-        if (files is { Length: > 0 }) Refresh(installations, files, log);
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogFailure(log, "the installed mbus release", ex);
+        }
     }
 
     public static void FromRunningRelease(CliHost host, TextWriter log)
     {
-        var installations = FindInstalled(host).ToArray();
-        if (installations.Length != 0 && host.Skills.GetFiles() is { Count: > 0 } files)
-            Refresh(installations, files, log);
+        try
+        {
+            var installations = FindInstalled(host).ToArray();
+            if (installations.Length != 0 && host.Skills.GetFiles() is { Count: > 0 } files)
+                Refresh(installations, files, log);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogFailure(log, "the running mbus release", ex);
+        }
     }
 
     private static IEnumerable<(AgentKind Agent, string Folder)> FindInstalled(CliHost host)
@@ -50,10 +60,7 @@ internal static class InstalledSkillRefresh
         {
             var folder = Path.Combine(AgentConnector.SkillsRoot(locations, agent), host.Skills.Name);
             // Older connect versions left no installation record. Look for both things connect wrote.
-            var directory = new DirectoryInfo(folder);
-            if (!File.Exists(Path.Combine(folder, "SKILL.md")) || !directory.Exists
-                || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
+            if (!AgentConnector.HasInstalledSkill(folder)) continue;
 
             var connected = agent switch
             {
@@ -79,10 +86,13 @@ internal static class InstalledSkillRefresh
                 AgentConnector.WriteSkill(folder, files);
                 log.WriteLine($"Refreshed the orchestrate skill for {name}.");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                log.WriteLine($"Could not refresh the orchestrate skill for {name}: {DotnetToolUpdater.Diagnostic(ex.Message)}");
+                LogFailure(log, name, ex);
             }
         }
     }
+
+    private static void LogFailure(TextWriter log, string source, Exception ex) =>
+        log.WriteLine($"Could not refresh the orchestrate skill for {source}: {DotnetToolUpdater.Diagnostic(ex.Message.ReplaceLineEndings(" "))}");
 }

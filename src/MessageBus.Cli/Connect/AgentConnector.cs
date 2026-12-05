@@ -117,11 +117,33 @@ internal static class AgentConnector
         _ => throw new ArgumentOutOfRangeException(nameof(agent)),
     };
 
+    internal static bool HasInstalledSkill(string folder) =>
+        HasSkillFile(folder) || (!Directory.Exists(folder) && HasSkillFile(SwapPath(folder) + ".previous"));
+
+    private static bool HasSkillFile(string folder) =>
+        File.Exists(Path.Combine(folder, "SKILL.md")) &&
+        (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0;
+
+    // Keep the staging and backup folders outside the skills root, on the same filesystem.
+    private static string SwapPath(string folder) =>
+        Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(folder))!, "." + Path.GetFileName(folder));
+
     internal static void WriteSkill(string folder, IReadOnlyList<SkillFile> files)
     {
-        // Stage the new files before replacing the folder, so a write failure keeps the installed skill.
-        var pending = folder + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var previous = pending + ".previous";
+        Directory.CreateDirectory(Path.GetDirectoryName(folder)!);
+        var swap = SwapPath(folder);
+        using var held = new FileStream(swap + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var pending = swap + ".tmp";
+        var previous = swap + ".previous";
+
+        // Recover a swap interrupted between moving the old skill away and publishing the new one.
+        if (Directory.Exists(previous))
+        {
+            if (Directory.Exists(folder)) Directory.Delete(previous, recursive: true);
+            else Directory.Move(previous, folder);
+        }
+        if (Directory.Exists(pending)) Directory.Delete(pending, recursive: true);
+
         try
         {
             var root = Path.GetFullPath(pending) + Path.DirectorySeparatorChar;

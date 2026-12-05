@@ -14,8 +14,12 @@ public sealed class InstalledSkillUpdateTests
 {
     private const string Skill = "skills/mbus-orchestrate/SKILL.md";
 
-    [Fact]
-    public async Task Standalone_update_replaces_connected_skill_with_the_installed_releases_files()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("[{}]")]
+    [InlineData("[null]")]
+    [InlineData("[{\"RelativePath\":\"SKILL.md\"}]")]
+    public async Task Standalone_update_succeeds_and_only_replaces_the_skill_with_a_valid_export(string? invalidExport)
     {
         using var machine = new TestMachine();
         using var feed = new TestReleaseFeed();
@@ -35,7 +39,7 @@ public sealed class InstalledSkillUpdateTests
         var current = Version.Parse(CliHost.Version.Split('+', '-')[0]);
         var version = $"{current.Major}.{current.Minor}.{current.Build + 1}";
         SkillFile[] files = [new("SKILL.md", Encoding.UTF8.GetBytes("new release skill"))];
-        var payload = JsonSerializer.Serialize(files);
+        var payload = invalidExport ?? JsonSerializer.Serialize(files);
         var script = OperatingSystem.IsWindows()
             ? $"@echo off\r\nif \"%~1\"==\"{InstalledSkillRefresh.ExportCommand}\" (echo {payload}) else (echo {version})\r\n"
             : $"#!/bin/sh\nif [ \"$1\" = '{InstalledSkillRefresh.ExportCommand}' ]; then\n  printf '%s\\n' '{payload}'\nelse\n  printf '%s\\n' '{version}'\nfi\n";
@@ -46,25 +50,29 @@ public sealed class InstalledSkillUpdateTests
         Assert.Equal("old skill", File.ReadAllText(Path.Combine(machine.Env["CODEX_HOME"], Skill)));
         var update = await machine.RunAsync("update");
         Assert.Equal(0, update.ExitCode);
-        Assert.Contains("Refreshed the orchestrate skill for Codex", update.Error);
-        Assert.Equal("new release skill", File.ReadAllText(Path.Combine(machine.Env["CODEX_HOME"], Skill)));
-        Assert.False(File.Exists(Path.Combine(machine.Env["CODEX_HOME"], "skills", "mbus-orchestrate", "obsolete.md")));
+        var refreshed = invalidExport is null;
+        Assert.Contains(refreshed ? "Refreshed the orchestrate skill for Codex" : "Could not refresh the orchestrate skill", update.Error);
+        Assert.Equal(refreshed ? "new release skill" : "old skill", File.ReadAllText(Path.Combine(machine.Env["CODEX_HOME"], Skill)));
+        Assert.Equal(!refreshed, File.Exists(Path.Combine(machine.Env["CODEX_HOME"], "skills", "mbus-orchestrate", "obsolete.md")));
         Assert.Equal(before, File.ReadAllBytes(config));
         Assert.Equal("user-owned skill without an mbus MCP entry", File.ReadAllText(untouched));
         Assert.False(Directory.Exists(Path.Combine(Path.GetDirectoryName(uninstalled)!, "skills")));
     }
 
     [Theory]
-    [InlineData(RunnerUpdateOutcome.Updated, "2.0.0", true)]
-    [InlineData(RunnerUpdateOutcome.Updated, "1.0.0", false)]
-    [InlineData(RunnerUpdateOutcome.RolledBack, "1.0.0", false)]
-    public async Task Runner_refreshes_only_after_a_matching_successful_update(RunnerUpdateOutcome outcome, string running, bool refresh)
+    [InlineData(RunnerUpdateOutcome.Updated, "2.0.0", true, false)]
+    [InlineData(RunnerUpdateOutcome.Updated, "2.0.0", true, true)]
+    [InlineData(RunnerUpdateOutcome.Updated, "1.0.0", false, false)]
+    [InlineData(RunnerUpdateOutcome.RolledBack, "1.0.0", false, false)]
+    public async Task Runner_refreshes_only_after_a_matching_successful_update(RunnerUpdateOutcome outcome, string running, bool refresh, bool interruptedSwap)
     {
         using var machine = new TestMachine();
         machine.InstallAgent("claude", "2.1.3 (Claude Code)");
         machine.SkillFiles["SKILL.md"] = "old skill";
         Assert.Equal(0, (await machine.RunAsync("connect", "--yes")).ExitCode);
         var path = Path.Combine(machine.Home, ".claude", Skill);
+        var backup = Path.Combine(machine.Home, ".claude", ".mbus-orchestrate.previous");
+        if (interruptedSwap) Directory.Move(Path.GetDirectoryName(path)!, backup);
         machine.SkillFiles["SKILL.md"] = "updated runner skill";
 
         var host = machine.CreateHost();
@@ -83,6 +91,7 @@ public sealed class InstalledSkillUpdateTests
 
         updater.Startup();
 
+        Assert.False(Directory.Exists(backup));
         Assert.Equal(refresh ? "updated runner skill" : "old skill", File.ReadAllText(path));
         Assert.Equal(refresh, log.ToString().Contains("Refreshed the orchestrate skill for Claude Code", StringComparison.Ordinal));
     }
