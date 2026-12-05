@@ -16,13 +16,14 @@ internal sealed class BranchCombiner(RunToolScope scope, string work, Action<Pro
         {
             using var schema = JsonDocument.Parse("""
                 {"type":"object","properties":{"branches":{"type":"array","minItems":1,
-                "items":{"type":"string"},"description":"Full branch refs in dependency order, as returned by fetch_attachment."}},
+                "items":{"type":"string"},"description":"Full branch refs in dependency order, as returned by fetch_attachment."},
+                "name":{"type":"string","description":"Optional short result branch name, such as work/issue-42. Reuse it across workflow rounds to keep the same pull request branch."}},
                 "required":["branches"],"additionalProperties":false}
                 """);
             return new Tool
             {
                 Name = RunToolScope.CombineBranches,
-                Description = "Combine already-fetched branch refs in dependency order, starting at this run's HEAD. Returns a new local branch and its commit, or the input branch and files that conflict. The checkout is unchanged.",
+                Description = "Combine already-fetched branch refs in dependency order, starting at this run's HEAD. Returns a local result branch and its commit, or the input branch and files that conflict. The checkout is unchanged.",
                 InputSchema = schema.RootElement.Clone(),
             };
         }
@@ -30,9 +31,13 @@ internal sealed class BranchCombiner(RunToolScope scope, string work, Action<Pro
 
     internal async Task<CallToolResult> CallAsync(IDictionary<string, JsonElement>? arguments, CancellationToken ct)
     {
-        if (arguments is null || arguments.Count != 1 || !arguments.TryGetValue("branches", out var value)
+        if (arguments is null || !arguments.TryGetValue("branches", out var value)
             || value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0)
             throw McpToolException.Invalid("branches", "Give a nonempty array of full branch refs.");
+
+        foreach (var argument in arguments.Keys)
+            if (argument is not ("branches" or "name"))
+                throw McpToolException.Invalid(argument, "Use only branches and the optional name.");
 
         var branches = value.EnumerateArray().Select(branch =>
         {
@@ -51,20 +56,36 @@ internal sealed class BranchCombiner(RunToolScope scope, string work, Action<Pro
             throw McpToolException.NotFound("This run has no Git checkout.");
 
         using var git = Git.PrepareWith(prepareGit);
+        var resultBranch = $"refs/heads/mbus-combined/{Guid.NewGuid():N}";
+        var previousHead = "";
+        if (arguments.TryGetValue("name", out var branchName))
+        {
+            resultBranch = await NamedResultRefAsync(branchName, ct).ConfigureAwait(false);
+            previousHead = await ReadResultRefAsync(resultBranch, ct).ConfigureAwait(false);
+        }
         var head = await Git.CommitIdAsync(work, "HEAD", ct).ConfigureAwait(false);
         var commits = new string[branches.Length];
         for (var i = 0; i < branches.Length; i++)
         {
             // Resolve exact refs up front. Revision expressions, abbreviated names and missing branches
             // must not affect any merge, and a ref moving later must not change which commit we merge.
+            string objectId;
             try
             {
-                commits[i] = (await Git.RunAsync(work, ["show-ref", "--verify", "--hash", "--", branches[i]], ct)
+                objectId = (await Git.RunAsync(work, ["show-ref", "--verify", "--hash", "--", branches[i]], ct)
                     .ConfigureAwait(false)).Trim();
             }
             catch (GitException e) when (e.RawOutput)
             {
                 throw McpToolException.Invalid("branches", $"No local branch ref named '{branches[i]}'. Fetch the bundle into this run first.");
+            }
+            try
+            {
+                commits[i] = await Git.CommitIdAsync(work, objectId, ct).ConfigureAwait(false);
+            }
+            catch (GitException e) when (e.RawOutput)
+            {
+                throw McpToolException.Invalid("branches", $"Local branch ref '{branches[i]}' does not point to a commit.");
             }
         }
 
@@ -102,11 +123,50 @@ internal sealed class BranchCombiner(RunToolScope scope, string work, Action<Pro
                 .ConfigureAwait(false)).Trim();
         }
 
-        var resultBranch = $"refs/heads/mbus-combined/{Guid.NewGuid():N}";
         ct.ThrowIfCancellationRequested();
-        // Publish atomically. An empty old value asks Git to create the ref only if it does not exist.
-        await Git.RunAsync(work, ["update-ref", resultBranch, head, ""], CancellationToken.None).ConfigureAwait(false);
+        // Compare against the ref we saw before merging. An empty old value requires the ref to be absent.
+        await Git.RunAsync(work, ["update-ref", "--no-deref", resultBranch, head, previousHead], CancellationToken.None)
+            .ConfigureAwait(false);
         return Result(new JsonObject { ["status"] = "combined", ["branch"] = resultBranch, ["commit"] = head });
+    }
+
+    private async Task<string> NamedResultRefAsync(JsonElement value, CancellationToken ct)
+    {
+        const string message = "Give a valid short branch name, such as work/issue-42.";
+        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: > 0 } name
+            || name.Contains('\0') || name.StartsWith("refs/", StringComparison.Ordinal) || name.StartsWith('-'))
+            throw McpToolException.Invalid("name", message);
+        var reference = "refs/heads/" + name;
+        try
+        {
+            await Git.RunAsync(work, ["check-ref-format", reference], ct).ConfigureAwait(false);
+        }
+        catch (GitException e) when (e.RawOutput)
+        {
+            throw McpToolException.Invalid("name", message);
+        }
+        return reference;
+    }
+
+    private async Task<string> ReadResultRefAsync(string reference, CancellationToken ct)
+    {
+        var worktrees = await Git.RunAsync(work, ["worktree", "list", "--porcelain", "-z"], ct).ConfigureAwait(false);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (worktrees.Split('\0').Any(field => field.Equals("branch " + reference, comparison)))
+            throw McpToolException.Invalid("name", "Choose a result branch that is not checked out.");
+
+        // The pattern also matches child refs. Only a row for the exact result ref supplies an old value.
+        var refs = await Git.RunAsync(work, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--", reference], ct)
+            .ConfigureAwait(false);
+        foreach (var row in refs.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var fields = row.TrimEnd('\r').Split('\0');
+            if (!fields[0].Equals(reference, StringComparison.Ordinal)) continue;
+            if (fields[2].Length != 0)
+                throw McpToolException.Invalid("name", "Choose a result branch that is not a symbolic ref.");
+            return fields[1];
+        }
+        return "";
     }
 
     private static JsonArray Strings(IEnumerable<string> values) =>

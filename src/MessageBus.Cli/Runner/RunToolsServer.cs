@@ -52,8 +52,7 @@ internal static class RunToolsServer
                 Scope = RunToolScope.For(request.Delivery, run.Root) with
                 {
                     ProposalAuthority = request.ProposalAuthority,
-                    CanCombineBranches = git is not null && (request.Profile.Name == PermissionProfiles.Orchestrator
-                        || request.Profile is { CanEditFiles: true, CanRunCommands: true }),
+                    CanCombineBranches = CanCombineBranches(request.Profile, git),
                 },
                 ProposalAuthority = request.ProposalAuthority,
                 Refused = request.Refused,
@@ -66,6 +65,10 @@ internal static class RunToolsServer
             await LocalServer.RunAsync(request.WithRunTools(options, git), ct).ConfigureAwait(false);
         }, host.Error, (run, delivery) => Exhibits.Create(Options(run), delivery.StepContext, run.WorkTree));
     }
+
+    internal static bool CanCombineBranches(PermissionProfile profile, string? git) =>
+        git is not null && (profile.Name == PermissionProfiles.Orchestrator
+            || profile is { CanEditFiles: true, CanRunCommands: true });
 
     /// <summary>
     /// Sends a run's kept answer once its agent has ended (the original issue; <see cref="LocalServer.SendKeptAnswerAsync"/>), as this machine,

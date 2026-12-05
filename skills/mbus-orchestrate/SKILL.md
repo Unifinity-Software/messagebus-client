@@ -76,8 +76,9 @@ collide).
 ### In a workflow's Orchestrate step
 
 The step's coordinator decides the split itself. The runner leaves the Skill tool out of runs
-and does not install or supply skills to run agents. The service's Orchestrate step text and
-the role and step instructions carry the guidance for those runs.
+and does not install or supply skills to run agents. Some agents may still see skills installed
+on the machine. Follow the service's Orchestrate step text and the role and step instructions
+regardless of which skills are visible.
 
 - **Judge the scope first.** Read the work item, the design (if the step received one) and the code
   it touches. Send tightly coupled work as one `role:developer` task when the pieces edit the
@@ -90,17 +91,21 @@ the role and step instructions carry the guidance for those runs.
   checks the combined branch. Carry out any required checks on the integrated SHA.
 - **Combine the pieces.** Fetch each returned bundle into the run's checkout with
   `fetch_attachment`. Call `combine_branches` with the returned refs in the `branches` array
-  in dependency order. On `status: "combined"`, use the returned branch and commit directly.
-  If the tool reports a conflict or is unavailable, send one `role:developer` task with all
-  piece bundles, the dependency order and any reported conflicts. Ask it to integrate the
-  pieces, run the required checks and return one branch. Fetch that bundle to get its ref and SHA.
+  in dependency order. Pass a short `name` tied to the work item and job so each job gets
+  its own pull request branch. On `status: "combined"`, use the returned branch and commit directly.
+  On a conflict or any tool error, including when the tool is unavailable, send one
+  `role:developer` task with all piece bundles, the dependency order, the chosen branch name
+  and any reported conflicts or errors. Ask it to integrate the pieces, run the required checks
+  and return the branch under that name. Fetch that bundle to get its ref and SHA.
 - **Return that branch as this step's branch.** Pass the resulting branch ref and full SHA to
   `settle` with a `reply`, a successful result, an allowed `outcome`, and `result.refs` naming the
   branch (`git.branch`) and head (`git.commit`). Set `attach: [{"format": "git-bundle", "path": ".", "branch":
   "<returned ref>", "expectedHead": "<full SHA>"}]`. Omit `base`. Later steps take the first
   git bundle of this step's latest reply as its branch.
 - **Send-backs.** When a later review sends the work back to this step, re-plan only the pieces its
-  findings touch, then combine and return again.
+  findings touch, then combine and return under the same `name`. If a pull request already exists,
+  fetch the previous result and pass its ref first, then the revised pieces, so the next push
+  can fast-forward the existing pull request branch.
 
 ## Choose how to drive the job
 
