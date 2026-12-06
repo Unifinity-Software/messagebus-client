@@ -14,9 +14,9 @@ Apply these rules when coordinating in a session or workflow Orchestrate step. C
    (API shapes, signatures, which files each task owns), there is no prerequisite: everything starts at
    once.
 2. A dependent depends on its prerequisite's **review** (`dependsOn: ["T1-review"]`), never on its merge. It
-   starts from the prerequisite's pushed branch, or from `origin/main` if the branch was deleted
-   after merge. Before pushing, a dependent that started from the prerequisite branch runs
-   `git fetch origin` and rebases
+   runs `git fetch --prune origin` and starts from `origin/<prerequisite branch>` if it exists after the fetch, or
+   from `origin/main` if the ref is gone. Before pushing, a dependent that started from the prerequisite branch runs
+   `git fetch --prune origin` again and rebases
    its own commits onto main (`git rebase --onto origin/main <prerequisite starting commit>`)
    once the prerequisite has merged.
 3. Before every `wait`, read `status {projectId}`. If `idle` is set, or slots are free while you know of
