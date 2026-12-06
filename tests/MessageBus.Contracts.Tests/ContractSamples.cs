@@ -55,11 +55,80 @@ internal static class ContractSamples
     {
         Name = "Code.md", MediaType = "text/markdown", Size = 80, Caption = "Code", Result = true,
     };
-    private static readonly StepInput ReviewInput = new() { FromStep = "code", ThreadId = Thr, What = "branch" };
+    private static readonly StepInput ReviewInput = new() { FromStep = "code", ThreadId = Thr, What = "branch", ArtifactId = "art_design1" };
     private static readonly StepContext ReviewContext = new()
     {
         JobId = "job_demo", StepId = "review", StepName = "Review", Round = 2,
         AllowedOutcomes = ["approved", "changes-needed"], Inputs = [ReviewInput], KeepExhibitsLocked = true,
+        RequiredArtifacts = [JobArtifactKinds.Review], CloseFindings = CloseFindingsModes.Blocking, MaxInputRounds = 10,
+        VerdictOutcomes = new VerdictOutcomes { Approved = "approved", ChangesNeeded = "changes-needed" },
+    };
+    private static readonly ArtifactAuthor Reviewer = new()
+    {
+        Kind = ArtifactAuthorKinds.Agent, AgentId = Agt, Role = "reviewer", MachineId = Mch, SubjectId = Subject, Name = "Build PC · Claude Code",
+    };
+    private static readonly ReviewFinding Finding = new()
+    {
+        Id = "F2", File = "src/TodoItem.cs", Line = 12, Severity = FindingSeverities.Blocking, Title = "Due date ignores time zone",
+        Detail = "DueDate is compared in local time.", Suggestion = "Compare in UTC.", CarriesFrom = "F1",
+    };
+    private static readonly ReviewData Review = new()
+    {
+        Verdict = ReviewVerdicts.ChangesNeeded, Commit = "a1b2c3d", Subject = "art_design1", PreviousReview = "art_review1", Findings = [Finding],
+        Resolved = [new ReviewResolution { FindingRef = "F1", Disposition = ResolutionDispositions.Reopened, Note = "Still local time." }],
+    };
+    private static readonly PlanTask PlanTaskSample = new()
+    {
+        Id = "T1", Title = "Add DueDate", Role = "developer", Files = ["src/TodoItem.cs"], DependsOn = ["T0"], Parallel = true, Size = "S",
+    };
+    private static readonly OpenQuestion Question = new()
+    {
+        Id = "Q1", Question = "Store due dates in UTC?", Recommendation = "Yes.", Answer = "Yes, UTC.", AnsweredBy = "Ada",
+    };
+    private static readonly DesignData Design = new()
+    {
+        Body = "# Due dates", Decisions = [new DesignDecision { Title = "Storage", Choice = "UTC", Why = "One clock.", Alternatives = "Local time." }],
+        OpenQuestions = [Question], Tasks = [PlanTaskSample], Addresses = ["F1"],
+    };
+    private static readonly TestReportData TestReport = new()
+    {
+        Commit = "a1b2c3d", Commands = [new TestCommand { Command = "dotnet test", ExitCode = 1, DurationSeconds = 42.5 }], Passed = 10, Failed = 1, Skipped = 2,
+        Failures = [new TestFailure { Name = "DueDateTests.Utc", Message = "Expected UTC." }],
+    };
+    private static readonly ArtifactFile ArtifactFileSample = new()
+    {
+        ExhibitId = "exh_1", Name = "design.png", MediaType = "image/png", Size = 2048, Sha256 = Sha, Caption = "Flow",
+    };
+    private static readonly JobArtifact Artifact = new()
+    {
+        Id = "art_review2", JobId = "job_demo", StepId = "review", Round = 2, Attempt = 1, ThreadId = Thr, DeliveryId = Dlv,
+        Kind = JobArtifactKinds.Review, Title = "Review of due dates", Summary = "One blocker.", CreatedAt = T, ExpiresAt = T.AddDays(90),
+        CreatedBy = Reviewer, Schema = 1, Data = JsonSerializer.SerializeToElement(Review, MessageBusJson.Options), Files = [ArtifactFileSample],
+        Sha256 = Sha, Supersedes = "art_review1", Origin = ArtifactOrigins.Structured,
+    };
+    private static readonly JobArtifactSummary ArtifactSummary = new()
+    {
+        Id = Artifact.Id, Kind = Artifact.Kind, Title = Artifact.Title, Summary = Artifact.Summary, StepId = "review", Round = 2, Attempt = 1,
+        CreatedAt = T, ExpiresAt = T.AddDays(90), CreatedBy = Reviewer, Supersedes = "art_review1", SupersededBy = "art_review3",
+        Facts = new ArtifactFacts
+        {
+            Verdict = ReviewVerdicts.ChangesNeeded, OpenBlockers = 1, Findings = 1, Passed = 10, Failed = 1, Skipped = 2,
+            Tasks = 3, TasksDone = 1, OpenQuestions = 1, Files = 1,
+        },
+    };
+    private static readonly ItemStatus FindingStatus = new()
+    {
+        Status = ItemStatuses.Answered, FixedIn = "a1b2c3d", Note = "Fixed in UTC.", Answer = "Yes, UTC.",
+        AnsweredBy = Reviewer with { Kind = ArtifactAuthorKinds.Person }, By = Reviewer, At = T,
+    };
+    private static readonly ItemUpdate Update = new()
+    {
+        Id = "F2", Status = ItemStatuses.Fixed, FixedIn = "a1b2c3d", Note = "Compared in UTC.", Answer = "Yes, UTC.", FromTurn = "turn_1",
+    };
+    private static readonly ConversationTurn Turn = new()
+    {
+        Id = "turn_1", StepId = "design", Author = Reviewer with { Kind = ArtifactAuthorKinds.Person }, Text = "Use UTC.", CreatedAt = T,
+        Round = 1, Attempt = 2, ArtifactRefs = ["art_design1"],
     };
     private static readonly RunnerSecretBinding CommandSecret = new() { Name = "APP_TEST_KEY", As = "TEST_KEY" };
     private static readonly RunCommandParameters CommandAction = new()
@@ -389,7 +458,7 @@ internal static class ContractSamples
         ParentThreadId = "thr_01jcz7m2v1g3x4y5z6a7b8c9df", SourceThreadId = Thr, ParentId = Msg, Expect = Expect.Outcome, ReplyTo = new AgentTarget { AgentId = Agt },
         Priority = Priority.High, DedupeKey = "due-dates-api", ExpiresInSeconds = 3600, DeadlineSeconds = 7200,
         Labels = new Dictionary<string, string> { ["area"] = "api" }, Refs = [PrRef], Attach = [AttachSpec], Attachments = [Attachment],
-        ExcludeAgents = [Agt], ExcludeAuthors = true, Model = "claude-fable-5-2",
+        ExcludeAgents = [Agt], ExcludeAuthors = true, Model = "claude-fable-5-2", JobId = "job_demo",
     };
     public static readonly SendResult Sent = new()
     {
@@ -543,6 +612,46 @@ internal static class ContractSamples
         Exhibit,
         ReviewInput,
         ReviewContext,
+        ReviewContext.VerdictOutcomes!,
+        Reviewer,
+        Finding,
+        Review,
+        Review.Resolved[0],
+        PlanTaskSample,
+        Question,
+        Design,
+        Design.Decisions[0],
+        new PlanData { Tasks = [PlanTaskSample] },
+        TestReport,
+        TestReport.Commands[0],
+        TestReport.Failures[0],
+        new DocumentData { Body = "# Notes" },
+        ArtifactFileSample,
+        Artifact,
+        new ArtifactFileAttach { ExhibitId = "exh_1", Caption = "Flow" },
+        new CreateJobArtifactRequest
+        {
+            Kind = JobArtifactKinds.Review, Title = "Review of due dates", Summary = "One blocker.", Schema = 1, Data = Artifact.Data,
+            Files = [new ArtifactFileAttach { ExhibitId = "exh_1", Caption = "Flow" }], Supersedes = "art_review1", Origin = ArtifactOrigins.Structured,
+        },
+        new JobArtifactView
+        {
+            Artifact = Artifact, Items = new Dictionary<string, ItemStatus> { ["F2"] = FindingStatus }, Etag = "W/\"1\"",
+            Url = "https://example.com/w/w101/jobs/job_demo/artifacts/art_review2",
+        },
+        new JobArtifactList
+        {
+            Artifacts = [ArtifactSummary],
+        },
+        ArtifactSummary,
+        ArtifactSummary.Facts!,
+        FindingStatus,
+        Update,
+        new UpdateArtifactItemsRequest { Items = [Update] },
+        new ArtifactFieldError { Field = "data.findings[0].severity", Message = "Must be one of blocking, non-blocking, nit." },
+        Turn,
+        new AddConversationTurnRequest { Text = "Use UTC.", ArtifactRefs = ["art_design1"] },
+        new ConversationTurnList { Turns = [Turn] },
         CommandAction,
         CommandSecret,
         PullRequestAction,

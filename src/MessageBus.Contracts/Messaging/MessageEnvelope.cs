@@ -175,6 +175,9 @@ public static class RefKinds
     /// <summary>An exhibit from a workflow step.</summary>
     public const string Exhibit = "exhibit";
 
+    /// <summary>A job artifact (<see cref="Ref.Id"/> is the artifact id, <c>art_…</c>).</summary>
+    public const string Artifact = "artifact";
+
     /// <summary>An attachment a runner task tried to return but could not send.</summary>
     public const string AttachmentRefused = "attachment.refused";
 
