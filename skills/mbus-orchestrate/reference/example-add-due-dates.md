@@ -30,15 +30,15 @@ send_many { "projectId": "prj_01", "messages": [
   { "to": "role:frontend-developer", "type": "task.implement", "labels": { "task": "T2" }, … },
   { "to": "role:docs-writer", "type": "task.docs", "labels": { "task": "T3" },
     "dependsOn": ["T1-review"],
-    "body": { "summary": "Document the due-date API", "details": "Own README.md. Fetch the add-due-dates-api branch in <owner>/<repo>. Find its open pull request and start at the SHA recorded for the passing T1-review. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle." }, … }
+    "body": { "summary": "Document the due-date API", "details": "Own README.md. In <owner>/<repo>, find the prerequisite PR with gh pr list --state all --head add-due-dates-api. Fetch and start from its branch if open, or from origin/main if merged. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle." }, … }
 ] }
 ```
 
 For bundle-only work, send T3 after T1 passes review. Give T3 the reviewed SHA in its brief and
 attach the matching bundle to T3's task.
 
-For the pull request handoff, T3 rebases its commits once T1 merges. Run `git rebase --onto origin/main <reviewed T1 head>`
-before pushing.
+If T3 started from the open PR branch, rebase after T1 merges with
+`git rebase --onto origin/main <T1 starting commit>` before pushing.
 
 ## Review and verify
 
@@ -52,7 +52,7 @@ T2 continues independently. Handle its returned branch and checks as soon as it 
 ```json
 send { "projectId": "prj_01", "to": "role:code-reviewer", "type": "task.review.code",
        "title": "T1-review Review the API", "labels": { "task": "T1-review" }, "expect": "reply", "excludeAuthors": true,
-       "body": { "summary": "Review the due-date API", "details": "Review the attached API commit at <sha>. Return the reviewed SHA and findings. If using a pull request, record the reviewed SHA there before settling successfully. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "body": { "summary": "Review the due-date API", "details": "Review the attached API commit at <sha>. Reply with the verdict, SHA and findings. Include the SHA in settle refs. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
        "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<T1 branch>", "expectedHead": "<sha>" } ] }
 ```
 

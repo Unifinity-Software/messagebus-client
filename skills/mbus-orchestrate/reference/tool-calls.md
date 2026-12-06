@@ -226,13 +226,12 @@ and attach the reviewed bundle to the dependent's own task.
 
 Use the same `labels.task: "<id>-review"` for the first gating review and every re-review.
 Send the gate to one reviewer (one copy), or dispatch dependents manually after all required reviewers clear the same SHA.
-For a pull request handoff, ensure the reviewed SHA is recorded on the pull request before the gate settles successfully.
 A failed review keeps dependents queued with `prerequisite-failed` until a later round succeeds.
 
 ```json
 send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
        "excludeAuthors": true, "labels": { "task": "<id>-review" },
-       "body": { "summary": "Review <sha>", "details": "Review <sha> and report its SHA and findings. Record the reviewed SHA on the pull request before settling successfully. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "body": { "summary": "Review <sha>", "details": "Review <sha>. Reply with the verdict, SHA and findings. Include the SHA in settle refs. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
        "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<branch>", "expectedHead": "<sha>" } ] }
 ```
 
@@ -458,7 +457,7 @@ For a gating review, reuse the original review label and pull request handoff in
 ```json
 send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
        "excludeAuthors": true, "labels": { "task": "<id>-review" }, "title": "Review revised commit <sha>",
-       "body": { "summary": "Review <sha>", "details": "Review <sha> and report its SHA and remaining findings. For a pull request handoff, record the reviewed SHA on the pull request before settling successfully. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "body": { "summary": "Review <sha>", "details": "Review <sha>. Reply with the verdict, SHA and remaining findings. Include the SHA in settle refs. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
        "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<revised branch>", "expectedHead": "<sha>" } ] }
 ```
 

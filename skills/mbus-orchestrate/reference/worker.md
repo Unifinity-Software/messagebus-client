@@ -37,8 +37,8 @@ steps own publication and merge. The service follows the outcome to the next ste
    the message has a `git-bundle` attachment:
    `fetch_attachment {threadId, deliveryId, attachmentId, repository: "."}`, then
    `git switch -c <branch> refs/remotes/mbus/<branch>`.
-   For a queued dependent, fetch the pushed prerequisite branch named in the brief and start
-   at the SHA recorded for the passing review on its pull request. For a bundle-only handoff,
+   For a queued dependent, find the prerequisite's pull request with `gh pr list --state all --head <branch>`.
+   Fetch and start from its branch if open, or from `origin/main` if merged. For a bundle-only handoff,
    use your task's attachment and verify its head against the reviewed SHA in your brief.
 3. **Keep the task alive:** `progress {threadId, deliveryId, message: "<one line>", percent}` when
    you start, at each milestone, and at least every few minutes. If it returns
@@ -125,8 +125,8 @@ steps own publication and merge. The service follows the outcome to the next ste
      schema has no such field), settle without it and say in the reply that the commits are on
      this machine on `<branch>`; the orchestrator will follow up.
    - For reviews, include the reviewed SHA, verdict and findings (file, line, why, fix) in
-     `reply`, with blocking findings first. Settle as `failed` if any finding blocks and as
-     `succeeded` only when the reviewed SHA clears review. A failed review holds dependents
+     `reply`, with blocking findings first. Include the SHA as a `git.commit` ref in `settle`.
+     Settle as `failed` on blocking findings and as `succeeded` when the SHA clears review. A failed review holds dependents
      with `prerequisite-failed` until a later review round of the same task label succeeds.
    - **When your mbus tools include `add_artifact`**, record what you produce there instead of as
      Markdown: a review (verdict and findings), a design, a plan, a test report or a document. If it
