@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Contracts.Mcp;
+using MessageBus.Contracts.Projects;
 using MessageBus.Mcp;
 using ModelContextProtocol.Protocol;
 using Xunit;
@@ -185,6 +186,7 @@ public sealed class JobToolsTests
              "state":"running","spentUsd":1.2,"limitUsd":3,"drivenBy":"session",
              "takenOver":{"who":{"id":"user_test","name":"Ada"},"at":"2026-01-02T03:04:05Z"},
              "workItem":{"key":"gh:owner/repo#42"},"path":{"schema":1,"steps":[],"arrows":[]},
+             "idle":{"since":"2026-01-02T03:04:05Z","freeSlots":3,"queued":1},
              "activeStepIds":["review"],"steps":[{"stepId":"review","round":2,"state":"waiting","agent":"reviewer",
              "machineId":"mch_test","threadId":"thr_test","error":"Review failed.","costUsd":0.25,
              "waitingOn":{"kind":"agent","role":"reviewer"}}]}
@@ -229,11 +231,12 @@ public sealed class JobToolsTests
         Assert.Equal("thr_test", step.ThreadId);
         Assert.Equal("Review failed.", step.Error);
         Assert.Equal(0.25m, step.CostUsd);
+        Assert.Equal(new JobIdle { Since = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), FreeSlots = 3, Queued = 1 }, result.Idle);
 
         var basic = await Call(tools, McpToolNames.JobStatus, """{"jobId":"job_basic"}""");
         Assert.Equal("job_basic", McpToolCatalog.ReadResult<JobStatusResult>(basic).JobId);
         var basicJson = basic.StructuredContent!.Value;
-        foreach (var field in new[] { "title", "description", "drivenBy", "takenOver", "workItem", "path", "slots", "idleWarning" })
+        foreach (var field in new[] { "title", "description", "drivenBy", "takenOver", "workItem", "path", "slots", "idleWarning", "idle" })
             Assert.False(basicJson.TryGetProperty(field, out _));
         var basicStep = basicJson.GetProperty("steps")[0];
         foreach (var field in new[] { "threadId", "error", "costUsd" })

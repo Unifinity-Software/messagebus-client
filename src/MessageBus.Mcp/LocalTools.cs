@@ -397,6 +397,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
         if (input.Verification is not null)
             await RequireVerifiedSendAsync(McpToolNames.SendVerified, ct);
         await RequireJobBindingAsync([(input.JobId, "jobId")], ct);
+        input = await CheckDependenciesAsync(input, "", null, null, ct);
         var bundles = new List<SentBundle>();
         var tool = input.Verification is null ? McpToolNames.Send : McpToolNames.SendVerified;
         var sent = await ForwardAsync<SendInput, SendResult>(tool, await PrepareAsync(WithSessionReplyTo(input), null, ct, bundles), ct);
@@ -412,6 +413,11 @@ internal sealed partial class LocalTools : IAsyncDisposable
             await RequireVerifiedSendAsync(McpToolNames.SendManyVerified, ct);
         await RequireJobBindingAsync(input.Messages.Select((message, i) => (message?.JobId, $"messages[{i}].jobId")), ct);
         var project = input.ProjectId;
+        var dependencies = new DependencySupport();
+        var checkedMessages = new List<SendInput>();
+        foreach (var (message, i) in input.Messages.Select((m, i) => (m, i)))
+            checkedMessages.Add(message is null ? message! : await CheckDependenciesAsync(message, $"messages[{i}].", project, dependencies, ct));
+        input = input with { Messages = checkedMessages };
         var prepared = new List<SendInput>();
         var parents = new Dictionary<string, StatusResult>(StringComparer.Ordinal);
         var bundles = new List<List<SentBundle>>();
@@ -437,6 +443,31 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 ? (string.IsNullOrEmpty(sent.Notice) ? notice : sent.Notice + " " + notice)
                 : sent.Notice,
         };
+    }
+
+    private sealed class DependencySupport { public bool? Supported; }
+
+    /// <summary>
+    /// Checks <see cref="SendInput.DependsOn"/> and drops an empty list. A task is never sent with its prerequisites
+    /// silently dropped: without <see cref="TaskDependencies.Capability"/> the send is refused.
+    /// </summary>
+    private async Task<SendInput> CheckDependenciesAsync(SendInput input, string at, string? batchProject, DependencySupport? support, CancellationToken ct)
+    {
+        if (input.DependsOn is null) return input;
+        if (input.DependsOn.Count == 0) return input with { DependsOn = null };
+        var supported = support?.Supported ?? await TargetCapabilities.SupportsAsync(_o.Http, TaskDependencies.Capability, ct);
+        if (support is not null) support.Supported = supported;
+        if (!supported) throw McpToolException.Invalid(at + "dependsOn", TaskDependencies.Unsupported);
+        if (input.DependsOn.Count > TaskDependencies.MaxLabels)
+            throw McpToolException.Invalid(at + "dependsOn", $"A task can depend on at most {TaskDependencies.MaxLabels} task labels.");
+        if (input.DependsOn.Any(string.IsNullOrWhiteSpace))
+            throw McpToolException.Invalid(at + "dependsOn", "Each prerequisite is a task label (labels.task), for example \"T1-review\".");
+        if ((input.ProjectId ?? batchProject ?? DefaultProject()) is null)
+            throw McpToolException.Invalid(at + "projectId", "dependsOn needs the job: give projectId (from ensure_job).");
+        if ((input.Labels ?? new Dictionary<string, string>()).TryGetValue(TaskDependencies.TaskLabel, out var own)
+            && input.DependsOn.Contains(own, StringComparer.Ordinal))
+            throw McpToolException.Invalid(at + "dependsOn", $"A task can't depend on its own label ({own}).");
+        return input;
     }
 
     private async Task RequireVerifiedSendAsync(string tool, CancellationToken ct)
@@ -738,8 +769,15 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 ProjectId = task.ProjectId, ParentThreadId = thread.ParentThreadId, Expect = task.Expect, ReplyTo = task.ReplyTo,
                 Priority = task.Priority, DedupeKey = dedupeKey, Labels = labels, Refs = task.Refs,
                 Attach = attach, Attachments = keep, ExcludeAgents = task.ExcludeAgents, Model = task.Model,
+                DependsOn = task.DependsOn,
             }, ct);
             return fallbackNotices.Count == 0 ? sent : sent with { Notice = string.Join(" ", new[] { sent.Notice }.Concat(fallbackNotices).Where(n => !string.IsNullOrEmpty(n))) };
+        }
+        catch (McpToolException e) when (e.Error.Code == McpErrorCodes.InvalidInput && e.Error.Field == "dependsOn")
+        {
+            // The retry keeps the task's prerequisites or isn't sent: it is never made runnable by dropping them.
+            throw McpToolException.Invalid("threadId",
+                $"Thread {input.ThreadId}'s task depends on {string.Join(", ", task.DependsOn ?? [])}, so retry can't send it without them. " + e.Message);
         }
         catch (McpToolException e) when (e.Error.Code == McpErrorCodes.InvalidInput && e.Error.Field?.StartsWith("attach[", StringComparison.Ordinal) == true)
         {

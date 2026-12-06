@@ -95,6 +95,12 @@ public sealed record MessageEnvelope
 
     /// <summary>The verification request persisted by the service for this message, if any.</summary>
     public VerificationRequest? Verification { get; init; }
+
+    /// <summary>
+    /// The prerequisites the task was sent with (<see cref="Mcp.SendInput.DependsOn"/>), as the service persisted them;
+    /// null when none or from a service without <see cref="TaskDependencies.Capability"/>. Local retry sends them again.
+    /// </summary>
+    public IReadOnlyList<string>? DependsOn { get; init; }
 }
 
 /// <summary>
