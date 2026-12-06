@@ -237,6 +237,7 @@ internal static class ContractSamples
         Refs = [PrRef], Expect = Expect.Outcome, Priority = Priority.High, DedupeKey = "due-dates-api", ExpiresAt = T.AddDays(1),
         HopCount = 1, Trace = new TraceContext { TraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", TraceState = "mbus=1" },
         Sender = Sender, Body = Body, Attachments = [Attachment], Encryption = Enc, ExcludeAgents = ["agt_01jcz7m2v1g3x4y5z6a7b8c9dq"], Model = "claude-fable-5-2",
+        DependsOn = ["T1-review"],
     };
 
     public static readonly ThreadCopy Copy = new()

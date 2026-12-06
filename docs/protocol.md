@@ -607,6 +607,12 @@ depend on a review sent later (`"T1-review"`). A task can't depend on its own la
   yet; send the task when its prerequisite's review passes". It never sends a task with its prerequisites dropped.
   An empty list is the same as none and is not forwarded. The local server also refuses more than 32 labels, a
   blank label, a task's own label and a missing project before calling the service; the service checks them again.
+- The service persists the labels on the task's message as optional `MessageEnvelope.dependsOn` (omitted when none).
+  Local `retry` sends them again with `sourceThreadId`, through the same `taskDependenciesV1` check as `send`: on a
+  server without it the retry is refused (`invalid-input`, field `threadId`) rather than sent runnable. When a retry
+  (any send with `sourceThreadId`) gives no `dependsOn`, the service inherits the source thread's persisted
+  `dependsOn`, so a task cancelled while held and retried by an older client stays held until its prerequisites
+  pass. A retry that gives `dependsOn` uses its own list.
 - A held task's entry in `waiting` (the thread-id map on `status` and, new, on `wait` for pending threads) has
   `reason` `prerequisites`, or `prerequisite-failed` when a prerequisite failed or was cancelled (the task stays
   held until a later round of it succeeds, or someone cancels it), and optional `waitingFor`: the labels not yet met.

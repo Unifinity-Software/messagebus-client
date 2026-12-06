@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using MessageBus.Cli.Tests.Infrastructure;
 using MessageBus.Contracts.Http;
+using MessageBus.Contracts.Json;
 using MessageBus.Contracts.Mcp;
 using MessageBus.Contracts.Messaging;
 using MessageBus.Contracts.Security;
@@ -92,6 +93,70 @@ public sealed class TaskDependencySendTests
         Assert.False(Assert.Single(ToolCalls(machine.Server))["arguments"]!.AsObject().ContainsKey("dependsOn"));
     }
 
+    [Fact]
+    public async Task A_batch_with_one_dependent_message_sends_nothing_on_an_older_server()
+    {
+        using var machine = new TestMachine();
+        Serve(machine.Server, supported: false);
+        await using var tools = Tools(machine, out var http);
+        using var _ = http;
+        var ordinary = JsonNode.Parse(Task)!.AsObject();
+        ordinary.Remove("dependsOn");
+        ordinary["labels"] = new JsonObject { ["task"] = "T1" };
+
+        var result = await tools.CallAsync(null, McpToolNames.SendMany,
+            JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("{\"messages\":[" + ordinary.ToJsonString() + "," + Task + "]}"),
+            TestContext.Current.CancellationToken);
+
+        var error = Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<SendManyResult>(result)).Error;
+        Assert.Equal((McpErrorCodes.InvalidInput, "messages[1].dependsOn"), (error.Code, error.Field));
+        Assert.Empty(ToolCalls(machine.Server));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Retry_keeps_the_task_prerequisites_or_is_refused(bool supported)
+    {
+        using var machine = new TestMachine();
+        var body = MessageBusJson.Serialize(new MessageBody { Summary = "Build it." });
+        var root = new MessageEnvelope
+        {
+            Id = "msg_source", Type = "task.implement", Source = "person://ws_test/person_test",
+            Time = machine.Time.GetUtcNow(), WorkspaceId = "ws_test", ProjectId = "prj_test",
+            Target = new RoleTarget { Role = "developer" }, ThreadId = "thr_source",
+            Sender = new SenderIdentity { Kind = SenderKind.Person, SubjectId = "person_test" },
+            Labels = new Dictionary<string, string> { ["task"] = "T2" }, DependsOn = ["T1-review"],
+            Body = new BodyRef
+            {
+                ContentType = MessageLimits.BodyContentType, SizeBytes = Encoding.UTF8.GetByteCount(body), Sha256 = "",
+                Data = Convert.ToBase64String(Encoding.UTF8.GetBytes(body)),
+            },
+        };
+        Serve(machine.Server, supported, root);
+        machine.Server.On(HttpMethod.Get, "/api/w/ws_test/threads/thr_source/messages",
+            _ => Json(JsonNode.Parse("[" + MessageBusJson.Serialize(root) + "]")!));
+        await using var tools = Tools(machine, out var http);
+        using var _ = http;
+
+        var result = await tools.CallAsync(null, McpToolNames.Retry,
+            JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""{"threadId":"thr_source"}"""), TestContext.Current.CancellationToken);
+
+        var sends = ToolCalls(machine.Server).Where(call => (string?)call["name"] == McpToolNames.Send).ToArray();
+        if (supported)
+        {
+            Assert.False(result.IsError == true, result.StructuredContent?.GetRawText());
+            var sent = Assert.Single(sends)["arguments"]!;
+            Assert.Equal("thr_source", (string?)sent["sourceThreadId"]);
+            Assert.Equal(["T1-review"], sent["dependsOn"]!.AsArray().Select(label => (string?)label));
+            return;
+        }
+        var error = Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<SendResult>(result)).Error;
+        Assert.Equal((McpErrorCodes.InvalidInput, "threadId"), (error.Code, error.Field));
+        Assert.Contains(TaskDependencies.Unsupported, error.Message, StringComparison.Ordinal);
+        Assert.Empty(sends);
+    }
+
     private static Task<ModelContextProtocol.Protocol.CallToolResult> Call(LocalTools tools, bool batch, string message) =>
         tools.CallAsync(null, batch ? McpToolNames.SendMany : McpToolNames.Send,
             JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(batch ? "{\"messages\":[" + message + "]}" : message),
@@ -113,7 +178,7 @@ public sealed class TaskDependencySendTests
         .Where(message => (string?)message["method"] == "tools/call")
         .Select(message => message["params"]!);
 
-    private static void Serve(FakeServer server, bool supported)
+    private static void Serve(FakeServer server, bool supported, MessageEnvelope? retryRoot = null)
     {
         server.On(HttpMethod.Get, "/api/server", _ => Json(JsonNode.Parse(supported
             ? $$"""{"product":"messagebus.ai","capabilities":["{{TaskDependencies.Capability}}"]}"""
@@ -143,6 +208,18 @@ public sealed class TaskDependencySendTests
                 case "initialize":
                     response["result"] = JsonNode.Parse("""{"capabilities":{"tools":{}},"serverInfo":{"name":"test","version":"1"}}""");
                     response["result"]!["protocolVersion"] = message["params"]!["protocolVersion"]!.DeepClone();
+                    break;
+                case "tools/call" when (string?)message["params"]!["name"] == McpToolNames.Status && retryRoot is { } root:
+                    var status = new StatusResult
+                    {
+                        Threads = [new ThreadSummary
+                        {
+                            ThreadId = root.ThreadId, RootMessageId = root.Id, WorkspaceId = root.WorkspaceId, ProjectId = root.ProjectId,
+                            Type = root.Type, Target = root.Target, Sender = root.Sender, Status = ThreadStatus.Cancelled,
+                            CreatedAt = root.Time, UpdatedAt = root.Time,
+                        }],
+                    };
+                    response["result"] = new JsonObject { ["content"] = new JsonArray(), ["structuredContent"] = JsonNode.Parse(MessageBusJson.Serialize(status)) };
                     break;
                 case "tools/call":
                     var sent = JsonNode.Parse("""{"messageId":"msg_test","threadId":"thr_test","projectId":"prj_test","status":"queued"}""")!;

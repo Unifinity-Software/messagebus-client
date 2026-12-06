@@ -769,8 +769,15 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 ProjectId = task.ProjectId, ParentThreadId = thread.ParentThreadId, Expect = task.Expect, ReplyTo = task.ReplyTo,
                 Priority = task.Priority, DedupeKey = dedupeKey, Labels = labels, Refs = task.Refs,
                 Attach = attach, Attachments = keep, ExcludeAgents = task.ExcludeAgents, Model = task.Model,
+                DependsOn = task.DependsOn,
             }, ct);
             return fallbackNotices.Count == 0 ? sent : sent with { Notice = string.Join(" ", new[] { sent.Notice }.Concat(fallbackNotices).Where(n => !string.IsNullOrEmpty(n))) };
+        }
+        catch (McpToolException e) when (e.Error.Code == McpErrorCodes.InvalidInput && e.Error.Field == "dependsOn")
+        {
+            // The retry keeps the task's prerequisites or isn't sent: it is never made runnable by dropping them.
+            throw McpToolException.Invalid("threadId",
+                $"Thread {input.ThreadId}'s task depends on {string.Join(", ", task.DependsOn ?? [])}, so retry can't send it without them. " + e.Message);
         }
         catch (McpToolException e) when (e.Error.Code == McpErrorCodes.InvalidInput && e.Error.Field?.StartsWith("attach[", StringComparison.Ordinal) == true)
         {
