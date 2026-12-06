@@ -37,12 +37,9 @@ steps own publication and merge. The service follows the outcome to the next ste
    the message has a `git-bundle` attachment:
    `fetch_attachment {threadId, deliveryId, attachmentId, repository: "."}`, then
    `git switch -c <branch> refs/remotes/mbus/<branch>`.
-   For a dependent task, use the reviewed SHA from the brief or the successful review thread.
-   Fetch the pushed prerequisite branch named in the brief and start at that SHA. For a bundle
-   handoff, use the attached bundle or look up the prerequisite code and review threads by the task labels in their titles in
-   `status {projectId}`. Use `status {threadIds: [...]}` to find the code reply for the reviewed
-   SHA and get its attachment ID. Call `fetch_attachment` with the code thread and attachment
-   ID. Verify the bundle head matches the reviewed SHA before starting.
+   For a queued dependent, fetch the pushed prerequisite branch named in the brief and start
+   at the SHA recorded for the passing review on its pull request. For a bundle-only handoff,
+   use your task's attachment and verify its head against the reviewed SHA in your brief.
 3. **Keep the task alive:** `progress {threadId, deliveryId, message: "<one line>", percent}` when
    you start, at each milestone, and at least every few minutes. If it returns
    `cancelRequested: true`, stop and settle as `cancelled`.

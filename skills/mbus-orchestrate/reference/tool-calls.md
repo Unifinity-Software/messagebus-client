@@ -127,9 +127,8 @@ short-lived token.
 
 1. **Goal** and **Behaviour**: the work item's own words for this task.
 2. **Repository**: give the branch, starting commit and files this task owns. For a task
-   queued with `dependsOn`, name the prerequisite code and review labels and the pushed branch,
-   if any. Include the [code handoff steps](worker.md#one-task). Put the code and review labels
-   in their task titles so workers can find them in the compact status list.
+   queued with `dependsOn`, name the pushed prerequisite branch and where to find its pull request.
+   Include the [code handoff steps](worker.md#one-task).
 3. **Acceptance checks**: the exact commands to run and what must pass.
 4. **Out of scope**: the work item's list, plus "anything outside the paths above".
 5. **Return**: "If something got in the way (missing context, code that didn't match the brief, a build or test problem, a refusal, a merge conflict), add it to settle's `friction`: one kind and one sentence per note. Commit on branch `<branch>`. Run the checks." Then one of:
@@ -193,7 +192,7 @@ For verification-only tasks, use the return instructions below and omit `returns
 
 When `GET /api/server` lists `taskDependenciesV1` and the send tools expose the field, use
 `dependsOn` in `send` or in each dependent message in `send_many`. The service reads the
-field from the request JSON.
+field from the request JSON. Use it only for prerequisites with a pushed branch and pull request.
 Send the batch at the start. For example, T1 and T2 can start together, while T3 needs T1's
 reviewed branch.
 
@@ -220,15 +219,22 @@ Keep the `threadId` for each entry in `results[]`, which follows message order. 
 
 If the server lacks `taskDependenciesV1` or the local send tool lacks `dependsOn`,
 send independent tasks together. Send each dependent manually as soon as its prerequisite
-review succeeds. Use this approach also when the dependent cannot fetch the prerequisite's
-bundle. Include the reviewed SHA and attach the reviewed bundle for a bundle-only handoff.
+review succeeds. Use this approach for bundle-only prerequisites or when several reviewers must clear the same SHA. Include the reviewed SHA
+and attach the reviewed bundle to the dependent's own task.
 
 ## Reviews
 
-For a review that gates a dependent, ask the reviewer to report the reviewed SHA and findings.
-The reviewer settles as `failed` if any finding blocks and as `succeeded` only if the review
-clears the pinned SHA. A failed review keeps dependents queued with `prerequisite-failed`.
-Use the same task label when reviewing a fix so a successful round releases them.
+Use the same `labels.task: "<id>-review"` for the first gating review and every re-review.
+Send the gate to one reviewer (one copy), or dispatch dependents manually after all required reviewers clear the same SHA.
+For a pull request handoff, ensure the reviewed SHA is recorded on the pull request before the gate settles successfully.
+A failed review keeps dependents queued with `prerequisite-failed` until a later round succeeds.
+
+```json
+send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
+       "excludeAuthors": true, "labels": { "task": "<id>-review" },
+       "body": { "summary": "Review <sha>", "details": "Review <sha> and report its SHA and findings. Record the reviewed SHA on the pull request before settling successfully. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<branch>", "expectedHead": "<sha>" } ] }
+```
 
 Every design or code review goes out with `excludeAuthors: true`:
 
@@ -447,12 +453,13 @@ send { "to": "agent:agt_…", "type": "task.fix", "parentThreadId": "thr_<origin
 ```
 
 After each code fix, send the revised commit for independent review before integration.
+For a gating review, reuse the original review label and pull request handoff instructions.
 
 ```json
 send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
-       "excludeAuthors": true, "title": "Review revised commit <sha>",
-       "body": { "summary": "Review <sha>", "details": "Review the revised commit and report its SHA and remaining findings. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
-       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<revised branch>" } ] }
+       "excludeAuthors": true, "labels": { "task": "<id>-review" }, "title": "Review revised commit <sha>",
+       "body": { "summary": "Review <sha>", "details": "Review <sha> and report its SHA and remaining findings. For a pull request handoff, record the reviewed SHA on the pull request before settling successfully. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<revised branch>", "expectedHead": "<sha>" } ] }
 ```
 
 ## Finishing

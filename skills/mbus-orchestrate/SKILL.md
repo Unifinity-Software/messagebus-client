@@ -9,12 +9,12 @@ description: "Start a work item with a fitting messagebus.ai workflow, or orches
 
 Apply these rules when coordinating in a session or workflow Orchestrate step. Check them before every `wait`.
 
-1. Plan the whole job first, then send every task in one `send_many` at the start. Give a task `dependsOn`
-   only for a real prerequisite: a task whose output it needs. When the briefs carry the shared contract
+1. Plan the whole job first, then send independent tasks and eligible dependents in one `send_many` at the start. Use
+   `dependsOn` for work that needs the reviewed commit of a pushed prerequisite branch. When the briefs carry the shared contract
    (API shapes, signatures, which files each task owns), there is no prerequisite: everything starts at
    once.
 2. A dependent depends on its prerequisite's **review** (`dependsOn: ["T1-review"]`), never on its merge. It
-   starts from the prerequisite's branch and, before pushing, rebases its own commits onto main (`git rebase
+   starts at the reviewed SHA on the prerequisite's pushed branch and, before pushing, rebases its own commits onto main (`git rebase
    --onto origin/main <prerequisite head>`) once that has merged.
 3. Before every `wait`, read `status {projectId}`. If `idle` is set, or slots are free while you know of
    work not yet sent (review follow-ups, fixes, a blocker, verification), send it now.
@@ -25,7 +25,7 @@ Apply these rules when coordinating in a session or workflow Orchestrate step. C
 6. Size each task well under its role's time limit. A long task opens a draft pull request early and pushes
    every step.
 7. Use the [manual dispatch fallback](reference/tool-calls.md#manual-dispatch-fallback) when
-   dependency gating is unavailable or the worker needs the reviewed bundle attached.
+   dependency gating is unavailable, the prerequisite is bundle-only, or several reviewers must clear it.
 
 Two ways drive a job: a **workflow** runs its published steps on the service and keeps going after
 this session closes; **orchestrate it here** keeps planning, dispatch, review and verification in
@@ -40,7 +40,7 @@ worker: follow [reference/worker.md](reference/worker.md) instead. If your servi
 ## Plan for parallel work first
 
 - Read free slots by role with `directory {}`. For an `owner-runners` job, count only the owner's machines.
-- Give each task a goal, role, exclusive files and return instructions. Share API shapes and signatures in the briefs so independent tasks can start together. Use `dependsOn` for work that needs another task's output. Check for `taskDependenciesV1` and for `dependsOn` in your send tools. Apply rule 7 when dependencies are unavailable.
+- Give each task a goal, role, exclusive files and return instructions. Share API shapes and signatures in the briefs so independent tasks can start together. Use `dependsOn` for dependents that can fetch the reviewed commit from a pushed branch. Check for `taskDependenciesV1` and for `dependsOn` in your send tools. Apply rule 7 when dependencies are unavailable.
 - Show the [checklist](reference/terminal-output.md) once. Put it in the first workflow `progress` note or pass it to `ensure_job` in a session (up to 16 KiB of UTF-8). If the service says it could not save the plan, start each title with its task number.
 - Ask workers to push and open a pull request when the role's `permissionProfile.canPush` allows it, the repository is on GitHub and the user did not request a local branch. Include a repository ref so the service can grant access. Otherwise ask for a git bundle.
 - Route each returned branch to checks immediately. Use CI for pull requests and send failures back as `task.fix`. Send bundle checks to `role:tester` in parallel. After checks pass, open the pull request or integrate the bundle into the work item's local branch as requested.
@@ -288,7 +288,7 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    needs changes: one `task.fix` to the same agent (`agent:<agentId>`) with the original implementation
    thread as its parent. When the fix requires verification, target the original role and include
    the required checks and its own pinned input commit. Before integrating each revised commit, send
-   its SHA and bundle to `role:code-reviewer` as `task.review.code` with `excludeAuthors: true`.
+   its SHA and bundle to `role:code-reviewer` as `task.review.code` with `excludeAuthors: true`. Reuse the [gate label](reference/tool-calls.md#reviews) on each round.
    Wait for all configured review gates on that SHA. Send findings back through the same fix loop. After two failed attempts
    on the same fix, send a diagnosis task if the cause is still unclear. A task that stays queued while its agents
    are online may have been declined: if `status` shows `machine-not-ready`, tell the user what to
