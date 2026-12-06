@@ -254,6 +254,7 @@ public sealed class JobWorkflowCommandTests
         using var machine = Machine();
         machine.Server.On(HttpMethod.Get, Root + "jobs/job_test", _ => Json("""
             {"id":"job_test","title":"Add due dates","description":"Start with calendar tasks.",
+             "plan":"- Review recurrence\n- Update due dates",
              "workItem":{"key":"gh:acme/app#42"},"state":"running",
              "workflow":{"id":"wf_feature","name":"Feature","version":3},"spentUsd":2.5,"limitUsd":12,
              "path":{"steps":[{"id":"review","name":"Code review"},{"id":"merge","name":"Wait for merge"}]},
@@ -272,7 +273,8 @@ public sealed class JobWorkflowCommandTests
         foreach (var text in new[] { "Add due dates", "Description: Start with calendar tasks.", "gh:acme/app#42",
                      "Feature, version 3", "2.5 / 12", "Code review", "round 2", "passed",
                      "changes needed", "agt_review on mch_test", "30s", "Wait for merge", "PR #57: 2/4 done",
-                     "2 running on 1 machine, 0 queued, 12 slots free" })
+                     "2 running on 1 machine, 0 queued, 12 slots free",
+                     $"Coordinator plan{Environment.NewLine}  - Review recurrence{Environment.NewLine}  - Update due dates" })
             Assert.Contains(text, run.Output);
     }
 

@@ -134,6 +134,12 @@ public sealed record JobStatusInput
 /// <summary>The job's current state, spending and step runs.</summary>
 public sealed record JobStatusResult
 {
+    /// <summary>The coordinator's Markdown plan, when present.</summary>
+    public string? Plan { get; init; }
+
+    /// <summary>When the stored plan was last updated.</summary>
+    public DateTimeOffset? PlanUpdatedAt { get; init; }
+
     /// <summary>Job id.</summary>
     public required string JobId { get; init; }
     /// <summary>The job's display title, when reported by the service.</summary>

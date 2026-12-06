@@ -181,6 +181,7 @@ public sealed class JobToolsTests
         SetCapability(machine, true);
         machine.Server.On(HttpMethod.Get, "/api/w/ws_test/jobs/job_test", _ => Json("""
             {"id":"job_test","title":"Review calendar tasks","description":"Check recurring tasks first.",
+             "plan":"- Review recurrence","planUpdatedAt":"2026-01-02T03:04:05Z",
              "state":"running","spentUsd":1.2,"limitUsd":3,"drivenBy":"session",
              "takenOver":{"who":{"id":"user_test","name":"Ada"},"at":"2026-01-02T03:04:05Z"},
              "workItem":{"key":"gh:owner/repo#42"},"path":{"schema":1,"steps":[],"arrows":[]},
@@ -209,6 +210,8 @@ public sealed class JobToolsTests
         else Assert.Null(warning);
         Assert.Equal("Review calendar tasks", result.Title);
         Assert.Equal("Check recurring tasks first.", result.Description);
+        Assert.Equal("- Review recurrence", result.Plan);
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), result.PlanUpdatedAt);
         Assert.Equal(1.2m, result.SpentUsd);
         Assert.Equal(3m, result.LimitUsd);
         Assert.Equal("review", Assert.Single(result.ActiveStepIds));
@@ -265,6 +268,70 @@ public sealed class JobToolsTests
         Assert.False(alias.IsError == true, alias.StructuredContent?.GetRawText());
         Assert.Equal("prj_test", original.StructuredContent!.Value.GetProperty("project").GetProperty("projectId").GetString());
         Assert.Equal(original.StructuredContent.Value.GetRawText(), alias.StructuredContent!.Value.GetRawText());
+    }
+
+    [Theory]
+    [InlineData("- Review calendar", "- Review calendar")]
+    [InlineData("", null)]
+    [InlineData(null, "- Existing plan")]
+    public async Task Ensure_and_find_job_round_trip_the_plan(string? plan, string? stored)
+    {
+        using var machine = new TestMachine();
+        machine.Server.On(HttpMethod.Get, "/api/server", _ =>
+            Json("""{"product":"messagebus.ai","capabilities":["workflows","jobPlanV1"]}"""));
+        ServeTool(machine, (name, arguments) =>
+        {
+            if (name == McpToolNames.EnsureProject && plan is not null)
+                Assert.Equal(plan, (string?)arguments["plan"]);
+            else
+                Assert.False(arguments.AsObject().ContainsKey("plan"));
+            var response = ProjectResult();
+            if (stored is not null)
+            {
+                response["project"]!["plan"] = stored;
+                response["project"]!["planUpdatedAt"] = "2026-01-02T03:04:05Z";
+            }
+            return response;
+        });
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+        var args = new JsonObject { ["key"] = "gh:owner/repo#42", ["title"] = "Example", ["plan"] = plan };
+
+        var ensured = await Call(tools, McpToolNames.EnsureJob, args.ToJsonString());
+        var found = await Call(tools, McpToolNames.FindJob, """{"key":"gh:owner/repo#42"}""");
+
+        foreach (var project in new[]
+        {
+            McpToolCatalog.ReadResult<EnsureProjectResult>(ensured).Project,
+            McpToolCatalog.ReadResult<FindProjectResult>(found).Project!,
+        })
+        {
+            Assert.Equal(stored, project.Plan);
+            Assert.Equal(stored is null ? (DateTimeOffset?)null : new(2026, 1, 2, 3, 4, 5, TimeSpan.Zero),
+                project.PlanUpdatedAt);
+        }
+    }
+
+    [Fact]
+    public async Task Ensure_job_rejects_a_plan_over_the_utf8_byte_limit()
+    {
+        using var machine = new TestMachine();
+        SetCapability(machine, true);
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+        var args = new JsonObject
+        {
+            ["key"] = "gh:owner/repo#42",
+            ["title"] = "Example",
+            ["plan"] = new string('é', 8193),
+        };
+
+        var call = await Call(tools, McpToolNames.EnsureJob, args.ToJsonString());
+
+        var error = Assert.Throws<McpToolException>(() => McpToolCatalog.ReadResult<EnsureProjectResult>(call));
+        Assert.Equal(McpErrorCodes.InvalidInput, error.Error.Code);
+        Assert.Equal("plan", error.Error.Field);
+        Assert.DoesNotContain(machine.Server.Requests, request => request.Method == HttpMethod.Post);
     }
 
     [Theory]

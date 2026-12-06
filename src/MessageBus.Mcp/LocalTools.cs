@@ -866,6 +866,13 @@ internal sealed partial class LocalTools : IAsyncDisposable
     {
         if (input.ClaimedWorkItems is null)
             throw McpToolException.Invalid("claimedWorkItems", "Give a work-item list or omit it.");
+        if (input.Plan is { } plan)
+        {
+            if (Encoding.UTF8.GetByteCount(plan) > 16 * 1024)
+                throw McpToolException.Invalid("plan", "The job plan must be at most 16 KiB UTF-8.");
+            if (!await TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.JobPlan, ct))
+                input = input with { Plan = null };
+        }
         if (input.ClaimedWorkItems.Count > 0)
         {
             await _coordinationInboxGate.WaitAsync(ct);

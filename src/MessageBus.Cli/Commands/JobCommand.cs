@@ -120,7 +120,7 @@ internal static class JobCommand
     {
         var id = new Argument<string>("id") { Description = "The job id." };
         var json = ScriptRunner.JsonOption();
-        var command = new Command("show", "Show a job and each step's progress.") { id, json };
+        var command = new Command("show", "Show a job, its coordinator plan and each step's progress.") { id, json };
         command.Aliases.Add("status");
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
@@ -156,6 +156,11 @@ internal static class JobCommand
         host.Out.WriteLine(job["workflow"] is { } workflow
             ? $"Workflow: {workflow["name"]}, version {workflow["version"]}" : "Hands-on job.");
         host.Out.WriteLine($"State: {job["state"]}. Spent: {job["spentUsd"]} / {job["limitUsd"]?.ToString() ?? "no limit"} USD.");
+        if (job["plan"]?.ToString() is { Length: > 0 } plan)
+        {
+            host.Out.WriteLine("Coordinator plan");
+            host.Out.WriteLine("  " + plan.ReplaceLineEndings(Environment.NewLine + "  "));
+        }
         foreach (var step in job["steps"]?.AsArray() ?? [])
         {
             var name = job["path"]?["steps"]?.AsArray().FirstOrDefault(s => s?["id"]?.ToString() == step!["stepId"]?.ToString())?["name"]

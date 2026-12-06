@@ -769,6 +769,9 @@ public sealed record FindProjectResult
 /// <summary>Input of <c>ensure_project</c>. Idempotent on <see cref="Key"/>.</summary>
 public sealed record EnsureProjectInput
 {
+    /// <summary>Replacement Markdown plan (up to 16 KiB UTF-8). Omit to keep it or pass an empty string to clear it.</summary>
+    public string? Plan { get; init; }
+
     /// <summary>Immutable execution choice. Omit to preserve an existing project or use workspace execution for a new one.</summary>
     public ProjectExecutionScope? ExecutionScope { get; init; }
 
