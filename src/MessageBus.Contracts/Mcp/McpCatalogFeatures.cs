@@ -22,4 +22,8 @@ public enum McpCatalogFeatures
     [JsonStringEnumMemberName("factories")] Factories = 32,
     /// <summary>Signed control of a workflow job's restart action.</summary>
     [JsonStringEnumMemberName("signed-job-restart")] SignedJobRestart = 64,
+    /// <summary>Job artifacts (<c>jobArtifactsV1</c>): the artifact tools, <c>send</c>'s <c>jobId</c> and <c>settle</c>'s <c>artifact</c>.</summary>
+    [JsonStringEnumMemberName("job-artifacts")] JobArtifacts = 128,
+    /// <summary>Step conversations (<c>stepConversationsV1</c>): the <c>reply</c> tool.</summary>
+    [JsonStringEnumMemberName("step-conversations")] StepConversations = 256,
 }

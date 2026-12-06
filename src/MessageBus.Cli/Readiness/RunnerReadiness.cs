@@ -231,6 +231,8 @@ public sealed class RunnerReadiness(TextWriter log, TimeProvider? time = null, F
 
         public Task<bool> SupportsWorkflowsAsync(CancellationToken cancellationToken) => inner.SupportsWorkflowsAsync(cancellationToken);
 
+        public Task<IReadOnlyList<string>> CapabilitiesAsync(CancellationToken cancellationToken) => inner.CapabilitiesAsync(cancellationToken);
+
         public Task<RunnerWorkPolicy?> PolicyAsync(CancellationToken cancellationToken) => inner.PolicyAsync(cancellationToken);
 
         public Task<RunApprovalState?> RunApprovalAsync(RunApprovalRequest request, CancellationToken cancellationToken) =>

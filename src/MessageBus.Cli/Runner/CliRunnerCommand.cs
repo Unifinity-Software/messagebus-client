@@ -539,6 +539,12 @@ namespace MessageBus.Cli.Runner
         public Task<string?> FetchStepAttachmentAsync(AttachmentRef attachment, string path, CancellationToken cancellationToken) =>
             bundles.FetchStepAttachmentAsync(attachment, path, cancellationToken);
 
+        public async Task<JobArtifactView?> ReadStepArtifactAsync(TaskDelivery delivery, StepInput input, CancellationToken cancellationToken) =>
+            await bundles.ReadStepArtifactAsync(delivery, input, cancellationToken).ConfigureAwait(false);
+
+        public async Task<ConversationTurnList?> ReadStepConversationAsync(TaskDelivery delivery, StepInput input, CancellationToken cancellationToken) =>
+            await bundles.ReadStepConversationAsync(delivery, input, cancellationToken).ConfigureAwait(false);
+
         public Task<string?> RequestHistoryAsync(TaskDelivery delivery, AttachmentRef bundle, string runDirectory,
             Func<ProgressRequest, CancellationToken, Task> ask, TimeSpan wait, CancellationToken cancellationToken) =>
             bundles.RequestHistoryAsync(delivery, bundle, runDirectory, ask, wait, cancellationToken);

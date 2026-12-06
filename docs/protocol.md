@@ -555,7 +555,8 @@ its description and input schema. The catalog shared by the service's remote `/m
 `send`, `send_many`, `wait`, `watch`, `inbox`, `progress`, `settle`, `status`, `cancel`, `move`, `ensure_project`,
 `find_project`, `complete_project`, `directory`, `describe_role`, `subscribe`, `fetch_attachment`, `retry`,
 `request_approval`, `wait_approval`, `open_inbox`. The local server also has the workflow and job tools and the
-rule book tools below, each when the service advertises it.
+rule book tools below and the job artifact tools (`add_artifact`, `list_artifacts`, `read_artifact`,
+`update_items`, `reply`; see [Job artifacts](#the-runners-and-local-servers-tools)), each when the service advertises it.
 
 Taking passive replies addressed to a session inbox can auto-complete them. The `inbox` result then
 reports `delivery.status` as `settled`, and the client can still fetch their attachments. Call `settle`
@@ -1814,6 +1815,59 @@ files:
 - `send` (and each `send_many` message) gains optional `jobId`: the job whose artifacts the receiving runner may use
   for this task. The service accepts it only from the job's coordinator, on a job that hasn't ended. For a hands-on job
   this is the id `ensure_job` returned.
+
+### The runner's and local server's tools
+
+The local MCP server (`mbus mcp` and a run's tools) offers these only when the service advertises `jobArtifactsV1`
+(`reply` needs `stepConversationsV1`). All are local only (`McpToolNames.LocalOnly`); the service's remote `/mcp` never
+lists them. A run sees the artifact tools when its delivery is a workflow step or names a project; it sees `reply` when
+its step allows `needs-input` or has a conversation input. Errors use the usual `{code, message, field?}` shape.
+
+- `add_artifact` `{jobId?, kind, title, summary?, data?, body?, files?, supersedes?}` returns `{id, kind, title, url?,
+  origin?}` (`AddArtifactInput`, `AddArtifactResult`). `data` is an object or a string holding one; `body` fills a
+  design's or document's `data.body`. `files` are paths inside the working folder, uploaded first through the
+  job-level exhibit route (multipart `exhibit` metadata `{round?, kind, name, caption?, mediaType, size, locked:
+  false}` and `content`). The tool runs `JobArtifactSchemas.Validate` and the secret scanner on the title, summary,
+  every string and property name in `data`, and every text file before anything is sent, and returns `invalid-input`
+  with the first `field` and every problem, one per line, in `message`. The same arguments repeated in one run return
+  the first result instead of creating a second artifact. `jobId` defaults to the step's job, then the task's project
+  (a hands-on job's id is its project id), then the job this session last ensured; a step may only name its own job.
+- `list_artifacts` `{jobId?, stepId?, kind?, round?}` returns `JobArtifactList`.
+- `read_artifact` `{jobId?, id}` returns `JobArtifactView`.
+- `update_items` `{jobId?, artifactId, items: [ItemUpdate]}` returns `{artifactId, items, etag?, skipped[],
+  notice?}` (`UpdateItemsInput`, `UpdateItemsResult`). It reads the artifact, checks the updates with
+  `ValidateItemUpdates` as an agent (only `fixed` and `wont-fix-proposed` on findings; an answer needs `fromTurn`),
+  scans notes and answers, and posts with `If-Match`. On 409 it reads again and re-posts, once, only the items whose
+  status didn't change; the others are listed in `skipped`.
+- `reply` `{text, artifactRefs?}` adds the agent's turn to its own step's conversation and returns the
+  `ConversationTurn`. It is checked with `JobArtifactSchemas.Validate(AddConversationTurnRequest)` and scanned first.
+- `settle` gains a local-only `artifact` argument with `add_artifact`'s arguments, recorded before the settle. It is
+  never forwarded. When the step's `requiredArtifacts` names a kind the run hasn't recorded and the settle succeeds
+  with an outcome other than `needs-input`, settle records a missing `design` or `document` from the reply's summary
+  and details (`origin: "prose"`, titled with the step's name, unless the result holds a private output) and refuses
+  anything else with `invalid-input` on field `artifact`, so the agent can add it and settle again. Every artifact the
+  run recorded is added to `result.refs` as `{kind: "artifact", id, title}`.
+- `send` and each `send_many` message accept `jobId` (above). Without `jobArtifactsV1` the schema omits it and the
+  local server refuses it with `invalid-input` on `jobId` rather than dropping it; the service shows it on its remote
+  `send` only when it passes `McpCatalogFeatures.JobArtifacts` to the catalog.
+
+**Delivery header.** A run sends `X-Mbus-Delivery` with its delivery id on every artifact, job-level exhibit and
+conversation request. The coordinator's session (no delivery, or a resumed inbox session) sends none.
+
+**`add_exhibit` under artifacts.** Screenshots, recordings and traces still go to the step's exhibit route. Any other
+file a step attaches (a document, plan, diagram or file) is uploaded to the job and recorded as a `document` artifact
+titled with its caption or name, and the call returns `{kind: "artifact", id, title, url?}`. A step that keeps
+exhibits locked keeps the old path. The runner no longer uploads its copied result document.
+
+**Inputs.** For `what: "artifact"` the runner reads the artifact with its delivery header and writes
+`.mbus/inputs/<fromStep>/<kind>.json` (the `JobArtifactView`) and `<kind>.md`. For `what: "conversation"` it reads
+the step's conversation (`stepId` is the input's `fromStep`) and writes `.mbus/inputs/conversation.md`. Both Markdown
+files hold the content inside one `<untrusted-artifact-data>` or `<untrusted-conversation>` block, with author and
+step, and content can't close the block. The agent's prompt names the required kinds, `verdictOutcomes`,
+`closeFindings` and `needs-input` only when the service advertises `jobArtifactsV1`.
+
+**Inventory.** The runner reports `artifacts-v1` and `conversations-v1` only while the service advertises
+`workflows` and, respectively, `jobArtifactsV1` and `stepConversationsV1`.
 
 ### Retention
 

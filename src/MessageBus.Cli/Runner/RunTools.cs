@@ -19,6 +19,8 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
     private readonly object _exhibitGate = new();
     private Exhibits? _exhibits;
     private MessageBody? _stepReply;
+    // Artifacts the run recorded (add_artifact, settle's artifact, add_exhibit documents), across its connections.
+    private readonly MessageBus.Mcp.RunArtifacts _artifacts = new();
 
     internal async Task<SettleResult> AddResultExhibitAsync(SettleResult result, string? agentSummary, TextWriter log, TimeProvider time, CancellationToken ct)
     {
@@ -32,6 +34,8 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
         using var upload = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         try
         {
+            // With job artifacts the agent records what it produced itself; the copied result document is retired.
+            if (await exhibits.JobArtifactsAsync(upload.Token).ConfigureAwait(false)) return result;
             var reference = await exhibits.UploadResultAsync(markdown, upload.Token).ConfigureAwait(false);
             bool SameExhibit(Ref r) => r.Kind == RefKinds.Exhibit && r.Id == reference.Id;
             if (reference.Exhibit?.Result != true && result.Refs.Any(SameExhibit)) return result;
@@ -76,7 +80,7 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
             """);
         lock (_exhibitGate)
         {
-            _exhibits ??= Exhibits.Create(options, Delivery.StepContext, Workspace.WorkTree);
+            _exhibits ??= Exhibits.Create(options with { Artifacts = _artifacts }, Delivery.StepContext, Workspace.WorkTree);
         }
         return options with
         {
@@ -114,6 +118,7 @@ public sealed record RunToolsRequest(RunWorkspace Workspace, TaskDelivery Delive
                 return MessageBus.Contracts.Mcp.McpToolCatalog.Ok(await _exhibits.UploadTextAsync(content, name, caption, kind, ct).ConfigureAwait(false));
             },
             ExhibitRefs = () => _exhibits?.References ?? [],
+            Artifacts = _artifacts,
             RecordStepReply = _exhibits is null ? null : reply => Volatile.Write(ref _stepReply, reply),
         };
     }

@@ -19,6 +19,8 @@ public sealed record LocalServerOptions
     internal Func<IDictionary<string, System.Text.Json.JsonElement>?, CancellationToken, Task<CallToolResult>>? CallRunTool { get; init; }
     internal (Tool Tool, Func<IDictionary<string, System.Text.Json.JsonElement>?, CancellationToken, Task<CallToolResult>> Call)? CombineBranches { get; init; }
     internal Func<IReadOnlyList<Ref>>? ExhibitRefs { get; init; }
+    // The artifacts the run recorded, shared by every connection to its tools; null for a session's own.
+    internal RunArtifacts? Artifacts { get; init; }
     /// <summary>The service, authenticated as this machine; base address the server URL with a trailing slash.</summary>
     public required HttpClient Http { get; init; }
 
@@ -243,6 +245,12 @@ public static class LocalServer
         var profile = delivery.RunEnvironment.PermissionProfile;
         if (delivery.Envelope.Target is InboxTarget || profile.Name == PermissionProfiles.Orchestrator) return null;
         var shown = new HashSet<string>(McpToolCatalog.WorkerTools, StringComparer.Ordinal);
+        // A step, or a task of a hands-on job (which the coordinator may have bound to it), can use the job's artifacts;
+        // the list shows them only when the service keeps artifacts.
+        if (delivery.StepContext is not null || delivery.Envelope.ProjectId is not null) shown.UnionWith(McpToolNames.ArtifactTools);
+        if (delivery.StepContext is { } step && (step.AllowedOutcomes.Contains(StepOutcomes.NeedsInput, StringComparer.Ordinal)
+            || step.Inputs.Any(input => input.What == StepInputKinds.Conversation)))
+            shown.Add(McpToolNames.Reply);
         const string prefix = "mcp__mbus__";
         foreach (var allowed in profile.AllowedTools)
         {
