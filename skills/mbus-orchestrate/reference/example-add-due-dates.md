@@ -20,23 +20,24 @@ the API and frontend briefs both specify the same due-date fields and behavior.
 | T4 Verify the integrated change | tester | Final integrated commit |
 
 T1 and T2 have separate files and a shared contract, so they start together. T3 needs
-the API's reviewed implementation for its examples. On a service with
-`taskDependenciesV1` and send tools that expose `dependsOn`, queue T3 in the same batch, even though T1's review has yet to be sent.
+the API's reviewed implementation for its examples. When [dependency gating](tool-calls.md#parallel-tasks)
+is available, queue T3 in the same batch. Otherwise use the [manual dispatch fallback](tool-calls.md#manual-dispatch-fallback).
+Use the fallback also if T3 needs the reviewed bundle attached.
 Each code brief includes its branch, file ownership, checks and bundle instructions.
 
 ```json
 send_many { "projectId": "prj_01", "messages": [
-  { "to": "role:backend-developer", "type": "task.implement", "labels": { "task": "T1" }, … },
+  { "to": "role:backend-developer", "type": "task.implement", "title": "T1 Due-date API and tests", "labels": { "task": "T1" }, … },
   { "to": "role:frontend-developer", "type": "task.implement", "labels": { "task": "T2" }, … },
   { "to": "role:docs-writer", "type": "task.docs", "labels": { "task": "T3" },
     "dependsOn": ["T1-review"],
-    "body": "Own README.md. Fetch the reviewed T1 bundle from its reply and start from its branch. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle.", … }
+    "body": { "summary": "Document the due-date API", "details": "Own README.md. Find the T1 and T1-review threads by the labels in their titles in status {projectId}. Get the T1 bundle ID and the successful T1-review's reviewed SHA with status {threadIds: [...]}. Use fetch_attachment with T1's thread and attachment ID. Verify the bundle head matches the reviewed SHA and start there. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle." }, … }
 ] }
 ```
 
-For a GitHub variant, the T3 brief also tells the worker to rebase its own commits with
-`git rebase --onto origin/main <reviewed T1 head>` before pushing once T1 has merged.
-T3 starts when T1's review passes.
+If T1 pushes to GitHub, name its branch in the T3 brief and tell the worker to start at the reviewed SHA
+on that branch. Once T1 merges, T3 rebases its commits with `git rebase --onto origin/main <reviewed T1 head>`
+before pushing.
 
 ## Review and verify
 
@@ -49,13 +50,15 @@ T2 continues independently. Handle its returned branch and checks as soon as it 
 
 ```json
 send { "projectId": "prj_01", "to": "role:code-reviewer", "type": "task.review.code",
-       "labels": { "task": "T1-review" }, "expect": "reply", "excludeAuthors": true,
-       "body": "Review the attached API commit. Return the reviewed SHA and your verdict.", … }
+       "title": "T1-review Review the API", "labels": { "task": "T1-review" }, "expect": "reply", "excludeAuthors": true,
+       "body": { "summary": "Review the due-date API", "details": "Review the attached API commit at <sha>. Return the reviewed SHA and findings. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<T1 branch>", "expectedHead": "<sha>" } ] }
 ```
 
-A passing T1 review releases T3. A failed review holds it. Send fixes and use the same
-`labels.task: "T1-review"` on the review of the revised commit. On an older server, omit
-T3 from the initial batch and send it manually the moment the T1 review passes.
+A successful T1 review releases T3. A review settled as `failed` keeps T3 queued with
+`prerequisite-failed`. Send fixes and reuse `labels.task: "T1-review"` so a successful review
+of the revised SHA releases T3. Keep the T1 label in fix task titles so T3 can find the
+bundle for the revised SHA.
 
 After integrating the reviewed bundles on the work-item branch, send T4 with the
 [integrated SHA and verification brief](tool-calls.md#remote-verification-tasks).

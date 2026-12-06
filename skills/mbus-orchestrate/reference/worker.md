@@ -37,6 +37,12 @@ steps own publication and merge. The service follows the outcome to the next ste
    the message has a `git-bundle` attachment:
    `fetch_attachment {threadId, deliveryId, attachmentId, repository: "."}`, then
    `git switch -c <branch> refs/remotes/mbus/<branch>`.
+   For a dependent task, use the reviewed SHA from the brief or the successful review thread.
+   Fetch the pushed prerequisite branch named in the brief and start at that SHA. For a bundle
+   handoff, use the attached bundle or look up the prerequisite code and review threads by the task labels in their titles in
+   `status {projectId}`. Use `status {threadIds: [...]}` to find the code reply for the reviewed
+   SHA and get its attachment ID. Call `fetch_attachment` with the code thread and attachment
+   ID. Verify the bundle head matches the reviewed SHA before starting.
 3. **Keep the task alive:** `progress {threadId, deliveryId, message: "<one line>", percent}` when
    you start, at each milestone, and at least every few minutes. If it returns
    `cancelRequested: true`, stop and settle as `cancelled`.
@@ -115,14 +121,16 @@ steps own publication and merge. The service follows the outcome to the next ste
                           "base": "<start commit from the task>" } ] }
    ```
 
-   - `status`: `succeeded`, `failed` (you couldn't do it; say why), `abandoned` (something another
+   - `status`: `succeeded`, `failed` (say what blocked the task or review), `abandoned` (something another
      attempt may fix, such as a crash or a missing tool), `cancelled`.
    - Return code with `attach` when you hand back a bundle (step 7). Use the
      start commit as `base`, so only your commits travel. If `settle` doesn't offer `attach` (its
      schema has no such field), settle without it and say in the reply that the commits are on
      this machine on `<branch>`; the orchestrator will follow up.
-   - Review tasks: no code; put the verdict and each finding (file, line, why, fix) in `reply`,
-     blocking findings first.
+   - For reviews, include the reviewed SHA, verdict and findings (file, line, why, fix) in
+     `reply`, with blocking findings first. Settle as `failed` if any finding blocks and as
+     `succeeded` only when the reviewed SHA clears review. A failed review holds dependents
+     with `prerequisite-failed` until a later review round of the same task label succeeds.
    - **When your mbus tools include `add_artifact`**, record what you produce there instead of as
      Markdown: a review (verdict and findings), a design, a plan, a test report or a document. If it
      refuses the call, fix the `field` it names and call again. A task that hands you findings

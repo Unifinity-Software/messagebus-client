@@ -127,8 +127,9 @@ short-lived token.
 
 1. **Goal** and **Behaviour**: the work item's own words for this task.
 2. **Repository**: give the branch, starting commit and files this task owns. For a task
-   queued with `dependsOn`, name the prerequisite branch and tell the worker to obtain the
-   reviewed SHA from the prerequisite review and verify its checkout before starting.
+   queued with `dependsOn`, name the prerequisite code and review labels and the pushed branch,
+   if any. Include the [code handoff steps](worker.md#one-task). Put the code and review labels
+   in their task titles so workers can find them in the compact status list.
 3. **Acceptance checks**: the exact commands to run and what must pass.
 4. **Out of scope**: the work item's list, plus "anything outside the paths above".
 5. **Return**: "If something got in the way (missing context, code that didn't match the brief, a build or test problem, a refusal, a merge conflict), add it to settle's `friction`: one kind and one sentence per note. Commit on branch `<branch>`. Run the checks." Then one of:
@@ -148,7 +149,8 @@ For verification-only tasks, use the return instructions below and omit `returns
 - `type`: `task.plan` (to the architect: reply with the approach, the tasks, the files each one
   changes, which can run in parallel, and the risks; no code), `task.implement`, `task.test`, `task.docs`,
   `task.build`, `task.review.design`, `task.review.code`, `task.fix`.
-- Set `labels.task` to the plan's stable task label. Put `dependsOn` on the send request.
+- Set `labels.task` to the plan's stable task label. Follow [Parallel tasks](#parallel-tasks)
+  to set `dependsOn` or use the [manual dispatch fallback](#manual-dispatch-fallback).
   Tell the dependent worker how to rebase its commits as described in rule 2.
 - `labels.role`: the role responsible for this work, matching the role target. Preserve it on
   fixes and machine checks. A direct `task.*` send returns a `notice` when the labelled role
@@ -211,13 +213,22 @@ also counts as unmet, so you can send `T1-review` after T1 returns. If a prerequ
 or is cancelled, the reason becomes `prerequisite-failed`. The dependent stays queued until
 a later round succeeds or the dependent is cancelled.
 
-When dependencies are unavailable, send the independent tasks together and send each dependent as soon as
-its prerequisite review passes, using [rule 7](../SKILL.md#coordinator-rules).
-
 Keep the `threadId` for each entry in `results[]`, which follows message order. Use
 `"join": {"mode": "all"}` only when you want a combined result thread.
 
+### Manual dispatch fallback
+
+If the server lacks `taskDependenciesV1` or the local send tool lacks `dependsOn`,
+send independent tasks together. Send each dependent manually as soon as its prerequisite
+review succeeds. Use this approach also when the dependent cannot fetch the prerequisite's
+bundle. Include the reviewed SHA and attach the reviewed bundle for a bundle-only handoff.
+
 ## Reviews
+
+For a review that gates a dependent, ask the reviewer to report the reviewed SHA and findings.
+The reviewer settles as `failed` if any finding blocks and as `succeeded` only if the review
+clears the pinned SHA. A failed review keeps dependents queued with `prerequisite-failed`.
+Use the same task label when reviewing a fix so a successful round releases them.
 
 Every design or code review goes out with `excludeAuthors: true`:
 
@@ -440,7 +451,7 @@ After each code fix, send the revised commit for independent review before integ
 ```json
 send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
        "excludeAuthors": true, "title": "Review revised commit <sha>",
-       "body": "Review <sha>, including the fix. Report the reviewed SHA and remaining findings.",
+       "body": { "summary": "Review <sha>", "details": "Review the revised commit and report its SHA and remaining findings. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
        "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<revised branch>" } ] }
 ```
 

@@ -24,8 +24,8 @@ Apply these rules when coordinating in a session or workflow Orchestrate step. C
    parallel when the cause is unclear). Ask the person only what only a person can decide.
 6. Size each task well under its role's time limit. A long task opens a draft pull request early and pushes
    every step.
-7. Without `dependsOn` (older server), apply rule 2 by hand: send each dependent the moment its
-   prerequisite's review passes.
+7. Use the [manual dispatch fallback](reference/tool-calls.md#manual-dispatch-fallback) when
+   dependency gating is unavailable or the worker needs the reviewed bundle attached.
 
 Two ways drive a job: a **workflow** runs its published steps on the service and keeps going after
 this session closes; **orchestrate it here** keeps planning, dispatch, review and verification in
