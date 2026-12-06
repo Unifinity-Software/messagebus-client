@@ -1,6 +1,11 @@
 # Dated exceptions for the release image scan. Each entry names the exact package version it covers and expires, so the
 # scan fails again on that date, or as soon as the image carries another version of the package.
 vulnerabilities:
+  - id: CVE-2026-140229
+    purls:
+      - pkg:npm/tar@7.5.24
+    expired_at: 2026-12-17
+    statement: The image swaps npm 12.2.3's bundled tar 7.5.22 for 7.5.24 (see docker/runner/Dockerfile); only tar 8 fixes this, and npm cannot use tar 8 yet (npm/cli#10401). Remove when npm ships a fixed tar.
   - id: CVE-2026-140230
     purls:
       - pkg:npm/tar@7.5.24
