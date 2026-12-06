@@ -366,10 +366,11 @@ internal static class ContractSamples
     {
         AgentKind = AgentKind.Codex, AgentId = Agt, MachineId = Mch, CheckedInAt = T,
     };
+    public static readonly JobIdle Idle = new() { Since = T, FreeSlots = 3, Queued = 1 };
     public static readonly ProjectInfo Project = new()
     {
-        Plan = "- Review calendar tasks", PlanUpdatedAt = T,
-        Coordinator = Coordinator, State = ProjectState.Working, NeedsYou = [ProjectNeed.Approval], PendingApprovals = 1,
+        Plan = "- Review calendar tasks", PlanUpdatedAt = T, Idle = Idle,
+        Coordinator = Coordinator, State = ProjectState.Working, NeedsYou = [ProjectNeed.Approval, ProjectNeed.Idle], PendingApprovals = 1,
         ExecutionScope = ProjectExecutionScope.OwnerRunners, ExecutionOwnerSubjectId = Subject,
         ProjectId = Prj, WorkspaceId = Ws, Key = "ado:contoso/web#123", Title = "Add due dates", Source = Source, Refs = [PrRef],
         StartedBy = Sender, Status = ProjectStatus.Active, Visibility = Visibility, BudgetCapUsd = 25m, MaxFanOut = 4, Summary = "Done.",
@@ -463,7 +464,7 @@ internal static class ContractSamples
         ParentThreadId = "thr_01jcz7m2v1g3x4y5z6a7b8c9df", SourceThreadId = Thr, ParentId = Msg, Expect = Expect.Outcome, ReplyTo = new AgentTarget { AgentId = Agt },
         Priority = Priority.High, DedupeKey = "due-dates-api", ExpiresInSeconds = 3600, DeadlineSeconds = 7200,
         Labels = new Dictionary<string, string> { ["area"] = "api" }, Refs = [PrRef], Attach = [AttachSpec], Attachments = [Attachment],
-        ExcludeAgents = [Agt], ExcludeAuthors = true, Model = "claude-fable-5-2", JobId = "job_demo",
+        ExcludeAgents = [Agt], ExcludeAuthors = true, Model = "claude-fable-5-2", JobId = "job_demo", DependsOn = ["T1-review"],
     };
     public static readonly SendResult Sent = new()
     {
@@ -478,7 +479,7 @@ internal static class ContractSamples
         Sender = Sender, WorkItem = "gh:owner/repo#42", ActiveStepIds = ["code"],
     };
 
-    private static readonly StatusQueueWait QueueWait = new() { Reason = "requirements", Missing = ["Model: test-model"] };
+    private static readonly StatusQueueWait QueueWait = new() { Reason = "prerequisites", Missing = ["Model: test-model"], WaitingFor = ["T1-review"] };
 
     public static readonly ThreadBrief Brief = new()
     {
@@ -574,6 +575,7 @@ internal static class ContractSamples
         Activity,
         Coordinator,
         Project,
+        Idle,
         DeliverySettings,
         Limits.RetryBackoff,
         Limits,
@@ -735,7 +737,8 @@ internal static class ContractSamples
         new SendManyInput { Messages = [Send], ProjectId = Prj, Join = Join },
         new SendManyResult { Results = [Sent], JoinThreadId = Thr, Notice = "Budget at 80%." },
         new WaitInput { ThreadIds = [Thr], ProjectId = Prj, SeenCopies = [Dlv], SeenReplies = [Msg], Mode = WaitMode.All, TimeoutSeconds = 90 },
-        new WaitResult { Notice = "Budget at 80%.", Partial = true, SeenCopies = [Dlv], SeenReplies = [Msg], Finished = [Thread], Pending = ["thr_01jcz7m2v1g3x4y5z6a7b8c9dk"], TimedOut = true, Replies = [Received] },
+        new WaitResult { Notice = "Budget at 80%.", Partial = true, SeenCopies = [Dlv], SeenReplies = [Msg], Finished = [Thread], Pending = ["thr_01jcz7m2v1g3x4y5z6a7b8c9dk"], TimedOut = true, Replies = [Received],
+            Waiting = new Dictionary<string, StatusQueueWait> { ["thr_01jcz7m2v1g3x4y5z6a7b8c9dk"] = QueueWait } },
         new WatchInput { ThreadId = Thr, ProjectId = Prj, After = "evt_1", TimeoutSeconds = 30, Limit = 20, Compact = false },
         new WatchResult { Events = [new ThreadSettled { EventId = "evt_4", ThreadId = Thr, ProjectId = Prj, At = T, Result = Result }], Cursor = "evt_4", More = true },
         new InboxInput { Role = "developer", Max = 2, Peek = true, TimeoutSeconds = 30, InboxId = "inb_01jcz7m2v1g3x4y5z6a7b8c9dm" },
@@ -802,7 +805,7 @@ internal static class ContractSamples
             Title = "Update the task list", Description = "Show due dates for open tasks.",
             Plan = "- Review calendar tasks", PlanUpdatedAt = T,
             LimitUsd = 25m, ActiveStepIds = ["review"], Steps = [JobStep],
-            DrivenBy = "session", Slots = Slots, IdleWarning = "Idle runner capacity.",
+            DrivenBy = "session", Slots = Slots, IdleWarning = "Idle runner capacity.", Idle = Idle,
             TakenOver = MessageBusJson.Deserialize<JsonElement>("""{"who":{"id":"user_example","name":"Ada"},"at":"2026-01-02T03:04:05Z"}"""),
             WorkItem = MessageBusJson.Deserialize<JsonElement>("""{"key":"gh:owner/repo#42"}"""),
             Path = MessageBusJson.Deserialize<JsonElement>("""
