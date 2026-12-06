@@ -119,15 +119,16 @@ send {
 }
 ```
 
-A task briefed to push and open a pull request also gets `{ "kind": "repository", "repo":
-"<owner>/<repo>" }` in `refs`: from it the runner asks the service for that repository's
-short-lived token.
+Every dependent task and every task briefed to push and open a pull request includes
+`{ "kind": "repository", "repo": "<owner>/<repo>" }` in `refs`. The runner uses it to
+request a short-lived token for that repository.
 
 `details` (Markdown) always has these sections, filled from the work item, never invented:
 
 1. **Goal** and **Behaviour**: the work item's own words for this task.
-2. **Repository**: the attached bundle, the branch to work on, the commit it starts from
-   (`git rev-parse HEAD`), and the files this task owns: it changes no others.
+2. **Repository**: give the branch, starting commit and files this task owns. For a task
+   queued with `dependsOn`, name the pushed prerequisite branch and where to find its pull request.
+   Include the [code handoff steps](worker.md#one-task).
 3. **Acceptance checks**: the exact commands to run and what must pass.
 4. **Out of scope**: the work item's list, plus "anything outside the paths above".
 5. **Return**: "If something got in the way (missing context, code that didn't match the brief, a build or test problem, a refusal, a merge conflict), add it to settle's `friction`: one kind and one sentence per note. Commit on branch `<branch>`. Run the checks." Then one of:
@@ -138,7 +139,7 @@ short-lived token.
      the branch and head commit. Attach your commits as a git bundle of `<branch>` with `base`
      `<start commit>`."
 
-   Choose per task as [the plan](../SKILL.md#plan-for-parallel-work-first) says (item 6).
+   Choose per task as [the plan](../SKILL.md#plan-for-parallel-work-first) says.
 
 `data` carries the same facts for machines: `{workItem, task, branch, baseCommit, checks: [...],
 returns: "pull-request" | "git-bundle"}`.
@@ -147,6 +148,9 @@ For verification-only tasks, use the return instructions below and omit `returns
 - `type`: `task.plan` (to the architect: reply with the approach, the tasks, the files each one
   changes, which can run in parallel, and the risks; no code), `task.implement`, `task.test`, `task.docs`,
   `task.build`, `task.review.design`, `task.review.code`, `task.fix`.
+- Set `labels.task` to the plan's stable task label. Follow [Parallel tasks](#parallel-tasks)
+  to set `dependsOn` or use the [manual dispatch fallback](#manual-dispatch-fallback).
+  Tell the dependent worker how to rebase its commits as described in rule 2.
 - `labels.role`: the role responsible for this work, matching the role target. Preserve it on
   fixes and machine checks. A direct `task.*` send returns a `notice` when the labelled role
   requires capabilities the target lacks; it still sends. No role label means no role notice.
@@ -186,15 +190,51 @@ For verification-only tasks, use the return instructions below and omit `returns
 
 ## Parallel tasks
 
+When `GET /api/server` lists `taskDependenciesV1` and the send tools expose the field, use
+`dependsOn` in `send` or in each dependent message in `send_many`. The service reads the
+field from the request JSON. Use it only for prerequisites with a pushed branch and pull request.
+Send the batch at the start. For example, T1 and T2 can start together, while T3 needs T1's
+reviewed branch.
+
 ```json
-send_many { "projectId": "prj_…", "messages": [ { …task A… }, { …task B… } ] }
+send_many { "projectId": "prj_…", "messages": [
+  { "to": "role:backend-developer", "type": "task.implement", "labels": { "task": "T1" }, … },
+  { "to": "role:frontend-developer", "type": "task.implement", "labels": { "task": "T2" }, … },
+  { "to": "role:docs-writer", "type": "task.docs", "labels": { "task": "T3" },
+    "dependsOn": ["T1-review"], "refs": [{ "kind": "repository", "repo": "<owner>/<repo>" }], … }
+] }
 ```
 
-Returns `results[]` in order (`threadId`, `status`, `availableAgents`). Keep `threadId -> task`.
-Add `"join": {"mode": "all"}` only when you want one combined result thread; usually wait on the
-thread ids instead.
+`dependsOn` accepts up to 32 task labels from the same job and requires `projectId`.
+A task cannot list its own label (`invalid-input`, field `dependsOn`). For each label, the
+latest thread must reply with a result that is not a failure. Until then the dependent is
+`queued`, with reason `prerequisites` and the unmet labels in `waitingFor`. An unsent label
+also counts as unmet, so you can send `T1-review` after T1 returns. If a prerequisite fails
+or is cancelled, the reason becomes `prerequisite-failed`. The dependent stays queued until
+a later round succeeds or the dependent is cancelled.
+
+Keep the `threadId` for each entry in `results[]`, which follows message order. Use
+`"join": {"mode": "all"}` only when you want a combined result thread.
+
+### Manual dispatch fallback
+
+If the server lacks `taskDependenciesV1` or the local send tool lacks `dependsOn`,
+send independent tasks together. Send each dependent manually as soon as its prerequisite
+review succeeds. Use this approach for bundle-only prerequisites or when several reviewers must clear the same SHA. Include the reviewed SHA
+and attach the reviewed bundle to the dependent's own task.
 
 ## Reviews
+
+Use the same `labels.task: "<id>-review"` for the first gating review and every re-review.
+Send the gate to one reviewer (one copy), or dispatch dependents manually after all required reviewers clear the same SHA.
+A failed review keeps dependents queued with `prerequisite-failed` until a later round succeeds.
+
+```json
+send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
+       "excludeAuthors": true, "labels": { "task": "<id>-review" },
+       "body": { "summary": "Review <sha>", "details": "Review <sha>. Reply with the verdict, SHA and findings. Include the SHA in settle refs. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<branch>", "expectedHead": "<sha>" } ] }
+```
 
 Every design or code review goes out with `excludeAuthors: true`:
 
@@ -241,7 +281,8 @@ wait { "threadIds": ["thr_A", "thr_B"], "mode": "any" }
 
 Pass the threads you sent that you haven't handled yet. Don't wait on `projectId` alone: it only
 covers threads still open when you call, so a thread that finished while you were busy (merging,
-building) would never be returned.
+building) would never be returned. Apply the [coordinator rules](../SKILL.md#coordinator-rules)
+before every call.
 
 Each call returns within the client's time limit: the default `timeoutSeconds` is 100, and the
 local server returns by 110 s under Claude Code (which ends tool calls at about 120 s) and by 55 s
@@ -272,6 +313,10 @@ returns at most 50 events (each thread's latest progress only), a new cursor, an
 when there are more to read. `status {projectId}` returns the job totals and `tasks`: one
 short line per thread (status, agent, machine, summary or latest progress, usage, `lastError`),
 newest first, 50 at most. `status {threadIds: [...]}` returns those threads in full.
+On servers with the idle signal, `status {projectId}` includes `idle: { since, freeSlots, queued } | null`.
+It is set after five minutes with an active job, no running tasks and free slots on eligible
+runners. The job page updates live, and `needsYou` says
+“Nothing has run for N minutes and M slots are free”.
 
 Decisions on approvals don't come through `wait`: use `wait_approval` (below).
 
@@ -408,12 +453,13 @@ send { "to": "agent:agt_…", "type": "task.fix", "parentThreadId": "thr_<origin
 ```
 
 After each code fix, send the revised commit for independent review before integration.
+For a gating review, reuse the original review label and pull request handoff instructions.
 
 ```json
 send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "expect": "reply",
-       "excludeAuthors": true, "title": "Review revised commit <sha>",
-       "body": "Review <sha>, including the fix. Report the reviewed SHA and remaining findings.",
-       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<revised branch>" } ] }
+       "excludeAuthors": true, "labels": { "task": "<id>-review" }, "title": "Review revised commit <sha>",
+       "body": { "summary": "Review <sha>", "details": "Review <sha>. Reply with the verdict, SHA and remaining findings. Include the SHA in settle refs. Settle as failed if any finding blocks, or succeeded if the SHA clears review." },
+       "attach": [ { "format": "git-bundle", "path": "<repo>", "branch": "<revised branch>", "expectedHead": "<sha>" } ] }
 ```
 
 ## Finishing

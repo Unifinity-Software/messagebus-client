@@ -37,6 +37,12 @@ steps own publication and merge. The service follows the outcome to the next ste
    the message has a `git-bundle` attachment:
    `fetch_attachment {threadId, deliveryId, attachmentId, repository: "."}`, then
    `git switch -c <branch> refs/remotes/mbus/<branch>`.
+   For a queued dependent, the task includes a `repository` ref so the runner can get a Git
+   credential. Use that repository as `origin`. Run `git fetch origin` before starting your
+   branch or rebasing so `origin/main` is current. Start from `origin/<prerequisite branch>`.
+   If that branch was deleted after its pull request merged, start from `origin/main`.
+   Report authentication or network errors if they prevent the fetch. For a bundle-only handoff,
+   use your task's attachment and verify its head against the reviewed SHA in your brief.
 3. **Keep the task alive:** `progress {threadId, deliveryId, message: "<one line>", percent}` when
    you start, at each milestone, and at least every few minutes. If it returns
    `cancelRequested: true`, stop and settle as `cancelled`.
@@ -115,14 +121,16 @@ steps own publication and merge. The service follows the outcome to the next ste
                           "base": "<start commit from the task>" } ] }
    ```
 
-   - `status`: `succeeded`, `failed` (you couldn't do it; say why), `abandoned` (something another
+   - `status`: `succeeded`, `failed` (say what blocked the task or review), `abandoned` (something another
      attempt may fix, such as a crash or a missing tool), `cancelled`.
    - Return code with `attach` when you hand back a bundle (step 7). Use the
      start commit as `base`, so only your commits travel. If `settle` doesn't offer `attach` (its
      schema has no such field), settle without it and say in the reply that the commits are on
      this machine on `<branch>`; the orchestrator will follow up.
-   - Review tasks: no code; put the verdict and each finding (file, line, why, fix) in `reply`,
-     blocking findings first.
+   - For reviews, include the reviewed SHA, verdict and findings (file, line, why, fix) in
+     `reply`, with blocking findings first. Include the SHA as a `git.commit` ref in `settle`.
+     Settle as `failed` on blocking findings and as `succeeded` when the SHA clears review. A failed review holds dependents
+     with `prerequisite-failed` until a later review round of the same task label succeeds.
    - **When your mbus tools include `add_artifact`**, record what you produce there instead of as
      Markdown: a review (verdict and findings), a design, a plan, a test report or a document. If it
      refuses the call, fix the `field` it names and call again. A task that hands you findings

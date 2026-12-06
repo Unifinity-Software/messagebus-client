@@ -5,6 +5,31 @@ description: "Start a work item with a fitting messagebus.ai workflow, or orches
 
 # Orchestrate a work item through messagebus.ai
 
+## Coordinator rules
+
+Apply these rules when coordinating in a session or workflow Orchestrate step. Check them before every `wait`.
+
+1. Plan the whole job first, then send independent tasks and eligible dependents in one `send_many` at the start. Use
+   `dependsOn` for work that needs the reviewed commit of a pushed prerequisite branch. When the briefs carry the shared contract
+   (API shapes, signatures, which files each task owns), there is no prerequisite: everything starts at
+   once.
+2. A dependent depends on its prerequisite's **review** (`dependsOn: ["T1-review"]`), never on its merge. It
+   starts from the prerequisite's pushed branch, or from `origin/main` if the branch was deleted
+   after merge. Before pushing, a dependent that started from the prerequisite branch runs
+   `git fetch origin` and rebases
+   its own commits onto main (`git rebase --onto origin/main <prerequisite starting commit>`)
+   once the prerequisite has merged.
+3. Before every `wait`, read `status {projectId}`. If `idle` is set, or slots are free while you know of
+   work not yet sent (review follow-ups, fixes, a blocker, verification), send it now.
+4. Review findings that don't block a merge become tasks, sent at once when their files are free. Never save
+   them for an issue while slots are free.
+5. A blocker is a task, not a question. A failing or flaky check gets a fix task right away (several in
+   parallel when the cause is unclear). Ask the person only what only a person can decide.
+6. Size each task well under its role's time limit. A long task opens a draft pull request early and pushes
+   every step.
+7. Use the [manual dispatch fallback](reference/tool-calls.md#manual-dispatch-fallback) when
+   dependency gating is unavailable, the prerequisite is bundle-only, or several reviewers must clear it.
+
 Two ways drive a job: a **workflow** runs its published steps on the service and keeps going after
 this session closes; **orchestrate it here** keeps planning, dispatch, review and verification in
 this session. Start by looking for a fitting workflow. Workers on other machines do one task
@@ -17,65 +42,12 @@ worker: follow [reference/worker.md](reference/worker.md) instead. If your servi
 
 ## Plan for parallel work first
 
-Required whenever you coordinate tasks (orchestrating here, or as the coordinator of a workflow's
-Orchestrate step), before the first `send`. mbus is only faster than one agent alone when many
-tasks run at once: a coordinator that sends one task, waits for it, ships it and only then sends
-the next is slower than doing the work itself.
-
-1. **Read the capacity.** `directory {}` (or `mbus roles --online`) shows free slots by role
-   (`freeSlots`) and by agent (`slotsFree`). For an `owner-runners` job, count only the owner's
-   machines. Free slots set the pace at which queued tasks can start.
-2. **Find the seams.** Split the work item into small tasks and, by reading the code, list the
-   files each one changes. Tasks whose files don't overlap run side by side. A file several tasks
-   need (a shared type, a route table, a test fixture or snapshot) becomes its own small first
-   task, or one task owns it and the others wait for that task only. Never serialise the rest
-   because of one shared file.
-3. **Write the plan before you send.** Give each task one line with its goal, role, files and
-   dependencies. Group tasks by wave and show the checklist once
-   ([reference/terminal-output.md](reference/terminal-output.md)).
-   Put the plan in the first `progress` note of an Orchestrate step. In a session, pass the
-   Markdown plan (up to 16 KiB of UTF-8) to `ensure_job`. Job readers can see the saved plan
-   through `find_job` or `job_status`. Check the ensure result before dispatch. If its `notice`
-   says the plan was not saved, put the task number at the start of each task's `title`
-   (`T3 Settings page`).
-4. **Send everything that is ready at once.** Use one `send_many` for multiple ready tasks.
-   The queue holds ready tasks until a slot frees up. Send each dependent task as soon as all its
-   prerequisites are done.
-5. **Each brief names the files the task owns** and tells the worker to change no others (and to
-   say so in its summary if it must). Two tasks never own the same file.
-6. **Each brief says how the work comes back: "push and open a pull request" or "return a git
-   bundle".** Workers that can push ship their own pull requests, in parallel; the others hand back
-   a bundle. Choose per task: say "push and open a pull request" when the target role can push
-   (`describe_role` → `role.runEnvironment.permissionProfile.canPush`) and the repository is on
-   GitHub, unless the user wants the result on a local branch. Give such a task a
-   `{"kind": "repository", "repo": "<owner>/<repo>"}` ref so its run gets the service's short-lived
-   token for that repository. Otherwise say "return a git bundle". A worker that turns out to have
-   no access returns a bundle and says why.
-7. **You are a router, not a funnel.** Every returned branch gets its checks at once, never one
-   branch after another:
-   - *The worker opened a pull request* (or pushed and couldn't open one: open it yourself): the
-     pull request's CI is its check. Turn on auto-merge if the user's or the repository's rules
-     ship through auto-merge (with a merge queue, that queues it), and send any CI failure back to
-     that worker as a `task.fix` (its push updates the same pull request). Nothing else goes
-     through you.
-   - *The worker returned a bundle:* send its checks (rebase, typecheck, affected or full suites,
-     browser specs, and fixing failures inside that branch's files) as a `task.test` to
-     `role:tester`, in parallel with every other branch. If the repository is on GitHub and the
-     user doesn't want a local branch, push it and open its pull request the moment it passes,
-     then treat it as above; otherwise merge it into the work item's branch.
-
-   Resolve a conflict several branches share (fixtures, snapshots) once, in one change the others
-   rebase on. Your own work is planning, briefing, routing, queueing and reporting.
-8. **Show the parallelism.** Before each wait, send any newly ready tasks. Every progress line says
-   how many tasks run on how many machines and how many are queued (`6 running on 3 machines, 4
-   queued`), counted from `status {projectId, compact: true}` (the running tasks' distinct
-   `machineId`s).
-
-**Don't:** hold ready tasks for free slots; wait for merges before starting unrelated work; do the checks
-yourself (builds, tests or browser checks in your own session, one branch at a time); push, open
-or fix branches one after another when their workers can ship them; write the code yourself
-instead of sending it; send a brief without file ownership (workers then change the same files and
-collide).
+- Read free slots by role with `directory {}`. For an `owner-runners` job, count only the owner's machines.
+- Give each task a goal, role, exclusive files and return instructions. Share API shapes and signatures in the briefs so independent tasks can start together. Use `dependsOn` for dependents that can fetch the reviewed commit from a pushed branch. Check for `taskDependenciesV1` and for `dependsOn` in your send tools. Apply rule 7 when dependencies are unavailable.
+- Show the [checklist](reference/terminal-output.md) once. Put it in the first workflow `progress` note or pass it to `ensure_job` in a session (up to 16 KiB of UTF-8). If the service says it could not save the plan, start each title with its task number.
+- Ask workers to push and open a pull request when the role's `permissionProfile.canPush` allows it, the repository is on GitHub and the user did not request a local branch. Include a repository ref so the service can grant access. Otherwise ask for a git bundle.
+- Route each returned branch to checks immediately. Use CI for pull requests and send failures back as `task.fix`. Send bundle checks to `role:tester` in parallel. After checks pass, open the pull request or integrate the bundle into the work item's local branch as requested.
+- Report running tasks, distinct running machines and queued tasks from `status {projectId, compact: true}`.
 
 ### In a workflow's Orchestrate step
 
@@ -89,8 +61,7 @@ regardless of which skills are visible.
   same files or can't be checked separately. Otherwise, split wherever the pieces are file-disjoint
   and can be checked separately, unless the step's instructions say to split only large pieces
   or never split. Say which you chose and why in the first `progress` note, with the plan.
-- **When you split,** write the plan as above and send all ready pieces at once. The queue holds
-  pieces until eligible slots open. Every piece's brief says "return a git bundle": later steps
+- **When you split,** apply the coordinator rules to plan and dispatch the pieces. Every piece's brief says "return a git bundle": later steps
   (Open pull request) own publication. Skip per-piece tester checks when a later step (code review, end-to-end tests)
   checks the combined branch. Carry out any required checks on the integrated SHA.
 - **Combine the pieces.** Fetch each returned bundle into the run's checkout with
@@ -267,7 +238,7 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    work (server, command-line, data or infrastructure-as-code changes and their tests) to
    `role:backend-developer`. Split work that spans both along their contract (the API shape, message
    or file format the client relies on): put the same contract in both task bodies so they run in
-   parallel, or send the back-end task first only while the contract is still open. If no agent holds the specific role, send the task to
+   parallel. Use a review dependency when one side needs the other side’s output. If no agent holds the specific role, send the task to
    `role:developer` and say so in one line. Work that fits neither, or spans both and cannot be
    split, goes to `role:developer`.
    Always route work by its role. Never use `agent:` to change which agent kind does a role's
@@ -295,10 +266,9 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    when sending fetched work. After acquiring tracker claims, call `open_inbox {}` once: answers to what you
    send then also go to this session's inbox, and one that arrives after this session has closed resumes this same session
    on this machine through its runner ([reference/tool-calls.md](reference/tool-calls.md#late-answers)).
-   Create a local branch for each task. Send all ready tasks in one `send_many` (or use `send` for
-   a single ready task). Use the task body from
+   Create a local branch for each task and apply the coordinator rules to the batch. Use the task body from
    [reference/tool-calls.md](reference/tool-calls.md#task-body); its Return section says "push and
-   open a pull request" or "return a git bundle" ([plan item 6](#plan-for-parallel-work-first)). Attach code as
+   open a pull request" or "return a git bundle" ([return instructions](#plan-for-parallel-work-first)). Attach code as
    `{format: "git-bundle", path: <repo>, branch: <task branch>}` and leave `base` out: mbus sends
    only the commits since it last sent that role the repository, and if a runner lacks the rest,
    mbus sends it by itself while you wait. Send every review (design or code)
@@ -307,24 +277,23 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    the user ([reference/tool-calls.md](reference/tool-calls.md#reviews)). Include the planned verification
    requirements and pinned commit on the verified task's send. Keep each `threadId`.
    A task sent under the wrong job is moved with `move` instead of resent.
-6. **Wait and react.** Loop `wait {threadIds: <the thread ids you sent and haven't handled>, mode:
+6. **Wait and react.** Apply the [coordinator rules](#coordinator-rules) before every call. Loop `wait {threadIds: <the thread ids you sent and haven't handled>, mode:
    "any"}`, and before each call check whether the user has said anything (they come first). Always pass the thread ids, never `projectId` alone (it skips threads that finished
    between calls). Each call returns within the client's time limit (about 100 s); on `timedOut`
    call it again. For each finished thread: read its `result`, its `copies` (a task sent to several
    agents, such as a review, has one copy per agent, each with that agent's own result; judge each
    one) and its `replies` (only the answers that were posted, which can be fewer). Review the diff
    of what came back (a pull request in its refs: `gh pr diff <n>`; a git bundle: `fetch_attachment`
-   it into the repository first) and route it as [plan item 7](#plan-for-parallel-work-first) says.
-   Send all tasks whose prerequisites are now done before the next `wait`. Between waits, check the
-   CI of open task pull requests (`gh pr checks <n>`) and send a failure back as a `task.fix`.
+   it into the repository first) and route checks as [planned](#plan-for-parallel-work-first). Between waits, check the
+   CI of open task pull requests (`gh pr checks <n>`) and apply rules 4 and 5.
    Report running tasks, machines and queued tasks. A task that failed for a reason outside its
    code (an agent not signed in, a missing tool the user then installed): `retry {threadId, note}` once the cause is fixed. Returned work that
    needs changes: one `task.fix` to the same agent (`agent:<agentId>`) with the original implementation
    thread as its parent. When the fix requires verification, target the original role and include
    the required checks and its own pinned input commit. Before integrating each revised commit, send
-   its SHA and bundle to `role:code-reviewer` as `task.review.code` with `excludeAuthors: true`.
+   its SHA and bundle to `role:code-reviewer` as `task.review.code` with `excludeAuthors: true`. Reuse the [gate label](reference/tool-calls.md#reviews) on each round.
    Wait for all configured review gates on that SHA. Send findings back through the same fix loop. After two failed attempts
-   on a task, stop that line of work and tell the user. A task that stays queued while its agents
+   on the same fix, send a diagnosis task if the cause is still unclear. A task that stays queued while its agents
    are online may have been declined: if `status` shows `machine-not-ready`, tell the user what to
    fix on which machine, then `retry` it ([reference/tool-calls.md](reference/tool-calls.md#declines)).
    A waiting reason `owner-runners` means none of the job owner's personal runners matches
@@ -366,6 +335,6 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    task's pull request and whether it merged, or the branch to review; and friction counts by kind
    and role with relevant notes from decrypted replies ([reference/terminal-output.md](reference/terminal-output.md)).
 
-A full worked run for `samples/work-items/add-due-dates.md`, with every tool call, is in
+A worked dispatch for `samples/work-items/add-due-dates.md` is in
 [reference/example-add-due-dates.md](reference/example-add-due-dates.md). The sample to-do app and its work items
 are not shipped with mbus; use the example as the pattern for your own repository.
