@@ -199,6 +199,49 @@ public sealed class RunPushTests
         }
     }
 
+    /// <summary>
+    /// The pre-push hook runs under every POSIX shell this machine has, macOS's /bin/sh (bash 3.2) included, which misreads
+    /// a case pattern inside $(...). It runs the hook directly, without pushing, so it runs inside a messagebus.ai task too.
+    /// </summary>
+    [Fact]
+    public void The_pre_push_hook_works_in_every_shell_on_this_machine()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows runs hooks with Git for Windows' own sh.");
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mbus-push-tests", Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var run = Directory.CreateDirectory(Path.Combine(root, "run")).FullName;
+            RunGitConfig.Write(run, new GitIdentity("Run", "run@example.invalid"), null, null, canPush: true);
+            var hook = Path.Combine(run, RunGitConfig.HooksDirectoryName, "pre-push");
+            var nowhere = Path.Combine(root, "no-remote.git");
+            var shells = new[] { "/bin/sh", "/bin/bash", "sh", "bash", "dash" }
+                .Select(shell => Path.IsPathRooted(shell) ? (File.Exists(shell) ? shell : null) : CommandLocator.Find(shell, Environment.GetEnvironmentVariable, []))
+                .OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+            const string zeros = "0000000000000000000000000000000000000000";
+            const string commit = "1111111111111111111111111111111111111111";
+            var wrong = new List<string>();
+            foreach (var shell in shells)
+            {
+                void Check(string how, string input, bool allowed, string message)
+                {
+                    var (exit, output) = RunWithInput(shell, new Dictionary<string, string?>(), root, input, hook, "origin", nowhere);
+                    if ((exit == 0) != allowed || !output.Contains(message, StringComparison.Ordinal))
+                        wrong.Add($"{shell}, {how}: expected {(allowed ? "allowed" : "refused")} with \"{message}\" (exit {exit}): {output}");
+                }
+                Check("a task branch", $"refs/heads/task {commit} refs/heads/task {zeros}\n", allowed: true, "");
+                Check("the default branch", $"refs/heads/task {commit} refs/heads/main {zeros}\n", allowed: false,
+                    "This run can't push to the default branch main; push a task branch.");
+                Check("a deletion", $"(delete) {zeros} refs/heads/old-task {commit}\n", allowed: false, "can't delete refs/heads/old-task");
+                Check("a tag", $"refs/tags/v1 {commit} refs/tags/v1 {zeros}\n", allowed: false, "branches only");
+            }
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+        }
+        finally
+        {
+            RunWorkspace.TryDelete(root);
+        }
+    }
+
     /// <summary>Stands in for ssh: skips its options and the host, then runs git's remote command (git-receive-pack '…') here.</summary>
     private const string StubSsh = "#!/bin/sh\n"
         + "while [ $# -gt 0 ]; do\n"
@@ -218,7 +261,10 @@ public sealed class RunPushTests
         return output.Trim();
     }
 
-    private static (int Exit, string Output) Run(string file, IReadOnlyDictionary<string, string?> env, string cwd, params string[] args)
+    private static (int Exit, string Output) Run(string file, IReadOnlyDictionary<string, string?> env, string cwd, params string[] args) =>
+        RunWithInput(file, env, cwd, "", args);
+
+    private static (int Exit, string Output) RunWithInput(string file, IReadOnlyDictionary<string, string?> env, string cwd, string input, params string[] args)
     {
         var info = new ProcessStartInfo(file)
         {
@@ -243,6 +289,7 @@ public sealed class RunPushTests
         }
         info.Environment["GIT_TERMINAL_PROMPT"] = "0";
         using var process = Process.Start(info)!;
+        process.StandardInput.Write(input);
         process.StandardInput.Close();
         var error = process.StandardError.ReadToEndAsync();
         var output = process.StandardOutput.ReadToEnd();
