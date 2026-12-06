@@ -39,8 +39,9 @@ steps own publication and merge. The service follows the outcome to the next ste
    `git switch -c <branch> refs/remotes/mbus/<branch>`.
    For a queued dependent, the task includes a `repository` ref so the runner can get a Git
    credential. Use that repository as `origin`. Run `git fetch --prune origin` before starting your
-   branch or rebasing. If `origin/<prerequisite branch>` exists after the fetch, start from it.
-   If the ref is gone, start from `origin/main`.
+   branch or rebasing. After the fetch, run `git rev-parse --verify --quiet origin/<branch>` for the
+   prerequisite branch. Exit 0 means the ref exists. Start from that ref if it exists, or from
+   `origin/main` if it is gone.
    Report authentication or network errors if they prevent the fetch. For a bundle-only handoff,
    use your task's attachment and verify its head against the reviewed SHA in your brief.
 3. **Keep the task alive:** `progress {threadId, deliveryId, message: "<one line>", percent}` when

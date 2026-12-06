@@ -32,7 +32,7 @@ send_many { "projectId": "prj_01", "messages": [
   { "to": "role:docs-writer", "type": "task.docs", "labels": { "task": "T3" },
     "dependsOn": ["T1-review"],
     "refs": [{ "kind": "repository", "repo": "<owner>/<repo>" }],
-    "body": { "summary": "Document the due-date API", "details": "Own README.md. Use <owner>/<repo> as origin. Run git fetch origin add-due-dates-api and start from FETCH_HEAD. If that branch was deleted after its PR merged, run git fetch origin and start from origin/main. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle." }, … }
+    "body": { "summary": "Document the due-date API", "details": "Own README.md. Use <owner>/<repo> as origin. Run git fetch --prune origin. Start from origin/add-due-dates-api if it exists, otherwise from origin/main. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle." }, … }
 ] }
 ```
 
