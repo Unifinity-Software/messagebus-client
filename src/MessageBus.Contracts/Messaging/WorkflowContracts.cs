@@ -111,9 +111,11 @@ public sealed record StepContext
     public required int Round { get; init; }
 
     /// <summary>
-    /// Whether exhibits must be sealed to the workspace key; missing means false. Deprecated: services stop sending
-    /// <c>true</c> once job artifacts are on; runners keep honouring it until the deprecation period ends.
+    /// Obsolete: whether exhibits must be sealed to the workspace key; missing means false. A service with
+    /// <see cref="WorkflowCapabilities.JobArtifacts"/> no longer sends it and keeps exhibits as job data, and runners
+    /// seal for it only on a service without job artifacts. Kept so older services and runners still read the field.
     /// </summary>
+    [Obsolete("The service no longer sends keepExhibitsLocked: exhibits are job data on a service with job artifacts.")]
     public bool? KeepExhibitsLocked { get; init; }
 
     /// <summary>The outcome words the step can report.</summary>

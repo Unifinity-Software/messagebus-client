@@ -264,11 +264,13 @@ public sealed class RunnerTaskTests
         await using var h = new RunnerHarness(extensions: e => e with { Tools = tools }, log: log);
         var task = h.Task("dlv_result_exhibit", directives: d => d["settle"] = "no") with
         {
+#pragma warning disable CS0618 // The obsolete lock flag is still honoured against a service without job artifacts.
             StepContext = new StepContext
             {
                 JobId = "job_test", StepId = "design", StepName = "Design", Round = 1, AllowedOutcomes = ["done"], Inputs = [],
                 KeepExhibitsLocked = locked,
             },
+#pragma warning restore CS0618
         };
 
         if (roleSealed)

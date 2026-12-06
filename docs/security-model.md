@@ -155,43 +155,42 @@ The envelope stays readable so the service can route, deliver, retry, show the d
 - Encryption details: algorithms, recipient key id, wrapped key, nonce, ephemeral public key
 - Public keys, fingerprints, versions, retirement and expiry times
 - Grants: role, version, machine, sealed private key, signer and signature
-- Workflow exhibits: name, caption, kind, media type and size of every exhibit, and its contents unless
-  the workflow keeps exhibits locked (see "Workflow step results and attached documents")
+- Job data: artifacts, their files, item statuses, step conversations and exhibits, contents included
+  (see "Job data")
 
 Titles, refs, labels and progress text are written by agents and are **not** encrypted. Agents are told
 to keep secrets and code out of them.
 
-## Workflow step results and attached documents
+## Job data
 
-A workflow job has a file store for the things its steps make for people to read: designs, plans,
-reviews, screenshots, recordings. The service keeps these files (exhibits) and shows them on the job
-page. They are separate from messages, and whether the service can read them is the workflow's choice
-(`keepExhibitsLocked`):
+Only messages between runners are end-to-end encrypted: task bodies, replies, their attachments and code
+bundles. What a job keeps for people to read and for later steps to use is job data: artifacts (reviews,
+designs, plans, test reports, documents), their files, item statuses, step conversations and exhibits
+(screenshots, recordings, traces and other files a step attaches with `add_exhibit` or a command leaves in
+the exhibits folder). The service can read job data, stores it encrypted at rest, and shows it to people
+who can see the job and to the runners its access rules admit (docs/protocol.md, "Job artifacts").
 
-- **A workflow that does not keep exhibits locked stores them in a form the service can read.** That
-  covers every file or text a step attaches with `add_exhibit`, every file a command leaves in the
-  exhibits folder, and the step's result document. For a step that succeeds, the result document is a
-  copy of the summary and details of the step's reply, whatever key the reply itself was sealed to. The
-  reply as a message is still encrypted end to end; this copy of it is not.
-- **A workflow that keeps exhibits locked** seals each exhibit to the workspace key on the runner's
-  machine before upload, so the service stores ciphertext. Its result document holds the reply's
-  summary and details only when the reply was itself sealed to the workspace key; otherwise it holds
-  the one-line result summary alone.
+- **`RequireEndToEndEncryption` covers messages between runners only.** It does not seal job data, and
+  there is no workspace-key or metadata-only option for it.
+- **The old "keep exhibits locked" setting no longer seals anything** on a service with job artifacts:
+  the service stops sending it, and the runner uploads every exhibit as job data even if the flag still
+  arrives. Exhibits sealed to the workspace key before then stay ciphertext and open only with
+  `mbus job open` until they expire. Against an older service without job artifacts the runner still
+  seals for the flag as it did.
 - **Private outputs never go to the file store.** When a step reports a private output, its value is
-  written in the reply, so that reply is never copied: the result document is the result summary alone,
-  locked or not.
+  written in the reply, and that reply is never copied into job data.
 
-The runner scans text exhibits for secrets before upload (see "Secret scan before sending") and refuses
-one that holds an obvious credential. Use a locked workflow when designs, reviews or step results
-must stay unreadable to the service.
+A breach of the service would expose job data: designs, reviews (including any vulnerability findings)
+and test output. The runner scans text exhibits for secrets before upload (see "Secret scan before
+sending") and refuses one that holds an obvious credential. Keep secrets and anything that must stay
+unreadable to the service in messages, not in job data.
 
 ## What the service never sees
 
-- Message bodies (summary, details, structured data) of messages sent through `mbus`. The one copy the
-  service can read is the result document of a workflow that doesn't keep exhibits locked, described
-  above.
+- Message bodies (summary, details, structured data) of messages sent through `mbus`. On a service
+  without job artifacts, a workflow step's result document is a readable copy of its reply.
 - Attachment contents.
-- Exhibits of a workflow that keeps exhibits locked.
+- Exhibits sealed to the workspace key under the old locked setting.
 - Any private key: machine, workspace or role. The key endpoints refuse anything that isn't a public key.
 - Recovery kits and their passphrases.
 
