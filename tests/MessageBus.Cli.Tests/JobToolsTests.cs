@@ -246,7 +246,7 @@ public sealed class JobToolsTests
 
     [Theory]
     [InlineData(McpToolNames.FindProject, McpToolNames.FindJob, """{"key":"gh:owner/repo#42"}""")]
-    [InlineData(McpToolNames.EnsureProject, McpToolNames.EnsureJob, """{"key":"gh:owner/repo#42","title":"Example","plan":"Review calendar"}""")]
+    [InlineData(McpToolNames.EnsureProject, McpToolNames.EnsureJob, """{"key":"gh:owner/repo#42","title":"Example"}""")]
     [InlineData(McpToolNames.CompleteProject, McpToolNames.CompleteJob, """{"projectId":"prj_test","summary":"Done"}""")]
     public async Task Hands_on_names_share_the_project_handler(string projectTool, string jobTool, string args)
     {
@@ -312,11 +312,42 @@ public sealed class JobToolsTests
         }
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(0)]
+    [InlineData(8193)]
+    public async Task Ensure_job_reports_skipping_a_plan_on_an_older_service(int planLength)
+    {
+        using var machine = new TestMachine();
+        SetCapability(machine, true);
+        ServeTool(machine, (name, arguments) =>
+        {
+            Assert.Equal(McpToolNames.EnsureProject, name);
+            Assert.False(arguments.AsObject().ContainsKey("plan"));
+            return ProjectResult();
+        });
+        using var http = Client(machine);
+        await using var tools = Tools(machine, http);
+        var args = new JsonObject
+        {
+            ["key"] = "gh:owner/repo#42",
+            ["title"] = "Example",
+            ["plan"] = new string('é', planLength),
+        };
+
+        var call = await Call(tools, McpToolNames.EnsureJob, args.ToJsonString());
+
+        var result = McpToolCatalog.ReadResult<EnsureProjectResult>(call);
+        Assert.Equal("prj_test", result.Project.ProjectId);
+        Assert.Equal("The job plan was not saved because the service does not support job plans.", result.Notice);
+    }
+
     [Fact]
     public async Task Ensure_job_rejects_a_plan_over_the_utf8_byte_limit()
     {
         using var machine = new TestMachine();
-        SetCapability(machine, true);
+        machine.Server.On(HttpMethod.Get, "/api/server", _ =>
+            Json("""{"product":"messagebus.ai","capabilities":["workflows","jobPlanV1"]}"""));
         using var http = Client(machine);
         await using var tools = Tools(machine, http);
         var args = new JsonObject

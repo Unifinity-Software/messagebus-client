@@ -823,6 +823,9 @@ public sealed record EnsureProjectResult
     /// factories the person could have meant. Tell the person which factory was used.
     /// </summary>
     public IReadOnlyList<string>? FactoryChoices { get; init; }
+
+    /// <summary>A notice about an optional part of the ensure request that was skipped.</summary>
+    public string? Notice { get; init; }
 }
 
 /// <summary>Input of <c>complete_project</c>.</summary>

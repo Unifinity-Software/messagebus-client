@@ -34,9 +34,10 @@ the next is slower than doing the work itself.
    dependencies. Group tasks by wave and show the checklist once
    ([reference/terminal-output.md](reference/terminal-output.md)).
    Put the plan in the first `progress` note of an Orchestrate step. In a session, pass the
-   Markdown plan to `ensure_job` when the service supports `jobPlanV1`. Job readers can see it
-   through `find_job` or `job_status`. On older services, put the task number at the start of each
-   task's `title` (`T3 Settings page`).
+   Markdown plan (up to 16 KiB of UTF-8) to `ensure_job`. Job readers can see the saved plan
+   through `find_job` or `job_status`. Check the ensure result before dispatch. If its `notice`
+   says the plan was not saved, put the task number at the start of each task's `title`
+   (`T3 Settings page`).
 4. **Send everything that is ready at once.** Use one `send_many` for multiple ready tasks.
    The queue holds ready tasks until a slot frees up. Send each dependent task as soon as all its
    prerequisites are done.
@@ -283,7 +284,9 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    Plan the required builds, full affected suites and acceptance checks with a suitable remote
    `role:tester` runner by default. Include any required OS, host, toolchain or permissions.
    Show the plan to the user as the task checklist. Before dispatch, pass it as `plan` to
-   `ensure_job` when the service supports it, using the same key, inbox, scope and claims.
+   `ensure_job`, using the same key, inbox, scope and claims. Keep the plan within 16 KiB
+   of UTF-8 and check the result before dispatch. If its `notice` says the plan was not
+   saved, use the numbered task titles described above.
    To revise the stored plan, send the full replacement. If the work item
    or workflow asks for a person to sign off the design before code is written, send the design
    review first, then `request_approval` with the design's summary and wait for it before the

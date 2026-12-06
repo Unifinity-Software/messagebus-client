@@ -1424,11 +1424,15 @@ The factory and rule-book tools use the same helper.
   omission or null preserves it, and an empty string clears it. An oversized
   plan is an `invalid-input` error on field `plan` (HTTP 400 from the service).
   Only callers authorized to coordinate the job may write its plan.
+  Without `jobPlanV1`, the local tool omits any non-null plan before forwarding
+  and returns an optional `notice` on success explaining that the plan was not saved.
 - The project object from ensure or find and the job object from
   `GET /api/w/{workspaceId}/jobs/{jobId}` expose optional `plan` and ISO 8601
   `planUpdatedAt` fields to existing job readers. Both fields are omitted when
   there is no plan. `job_status` returns the same fields and `mbus job show`
-  displays the plan. Plan text travels over authenticated HTTPS and is stored
+  displays the plan. The human-readable view escapes terminal control characters
+  and preserves line breaks. JSON output preserves the original plan text.
+  Plan text travels over authenticated HTTPS and is stored
   with the service's job data under its access controls and encryption at rest.
   Plans are readable by anyone with access to the job.
 

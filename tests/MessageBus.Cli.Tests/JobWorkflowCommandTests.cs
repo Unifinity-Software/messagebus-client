@@ -278,6 +278,23 @@ public sealed class JobWorkflowCommandTests
             Assert.Contains(text, run.Output);
     }
 
+    [Fact]
+    public async Task Show_escapes_plan_controls_in_text_and_preserves_the_plan_in_json()
+    {
+        using var machine = Machine();
+        machine.Server.On(HttpMethod.Get, Root + "jobs/job_test", _ => Json("""
+            {"id":"job_test","title":"Example","state":"running","plan":"- First\u001b[2J\r\n- Second\b\u009b"}
+            """));
+
+        var text = await machine.RunAsync("job", "show", "job_test");
+        var json = await machine.RunAsync("job", "show", "job_test", "--json");
+
+        Assert.Equal(0, text.ExitCode);
+        Assert.Contains(@"  - First\u001b[2J" + Environment.NewLine + @"  - Second\u0008\u009b", text.Output);
+        Assert.Equal(0, json.ExitCode);
+        Assert.Equal("- First\u001b[2J\r\n- Second\b\u009b", (string?)JsonNode.Parse(json.Output)?["plan"]);
+    }
+
     [Theory]
     [InlineData(false, true, HttpStatusCode.OK)]
     [InlineData(true, true, HttpStatusCode.OK)]

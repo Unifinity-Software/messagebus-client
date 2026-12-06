@@ -694,7 +694,7 @@ internal static class ContractSamples
         new FindProjectInput { Key = "gh:owner/repo#42", Factory = "Shop" },
         new FindProjectResult { Project = Project, Factory = new FactoryRef { Id = "fac_shop", Name = "Shop" } },
         new EnsureProjectInput { Plan = "- Review calendar tasks", ExecutionScope = ProjectExecutionScope.OwnerRunners, ClaimedWorkItems = ["ado:contoso/web#123"], CoordinatorInboxId = "inb_session", Key = "ado:contoso/web#123", Title = "Add due dates", Refs = [PrRef], BudgetCapUsd = 25m, MaxFanOut = 4, Factory = "Shop" },
-        new EnsureProjectResult { Project = Project, Created = true, CoordinationAcquired = true, CoordinatorInboxId = "inb_session", Factory = new FactoryRef { Id = "fac_default", Name = "Main", How = "default" }, FactoryChoices = ["Shop", "Warehouse"] },
+        new EnsureProjectResult { Project = Project, Created = true, CoordinationAcquired = true, CoordinatorInboxId = "inb_session", Factory = new FactoryRef { Id = "fac_default", Name = "Main", How = "default" }, FactoryChoices = ["Shop", "Warehouse"], Notice = "The job plan was not saved." },
         new ListFactoriesInput(),
         new ListFactoriesResult { Factories = [FactoryExample] },
         FactoryExample,

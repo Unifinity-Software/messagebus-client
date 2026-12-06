@@ -159,7 +159,7 @@ internal static class JobCommand
         if (job["plan"]?.ToString() is { Length: > 0 } plan)
         {
             host.Out.WriteLine("Coordinator plan");
-            host.Out.WriteLine("  " + plan.ReplaceLineEndings(Environment.NewLine + "  "));
+            host.Out.WriteLine("  " + EscapePlanForTerminal(plan));
         }
         foreach (var step in job["steps"]?.AsArray() ?? [])
         {
@@ -169,6 +169,21 @@ internal static class JobCommand
                 $"{step["agent"]?.ToString() ?? "unassigned"} on {step["machineId"]?.ToString() ?? "unassigned"}; {Duration(host, step)}");
             if (step["waitingOn"] is { } waiting) host.Out.WriteLine("    Waiting on " + Waiting(waiting));
         }
+    }
+
+    private static string EscapePlanForTerminal(string plan)
+    {
+        var escaped = new StringBuilder(plan.Length);
+        foreach (var character in plan.ReplaceLineEndings("\n"))
+        {
+            if (character == '\n')
+                escaped.AppendLine().Append("  ");
+            else if (char.IsControl(character))
+                escaped.Append(CultureInfo.InvariantCulture, $"\\u{(int)character:x4}");
+            else
+                escaped.Append(character);
+        }
+        return escaped.ToString();
     }
 
     private static string Duration(CliHost host, JsonNode step)
