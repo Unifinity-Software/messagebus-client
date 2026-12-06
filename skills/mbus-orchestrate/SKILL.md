@@ -5,16 +5,6 @@ description: "Start a work item with a fitting messagebus.ai workflow, or orches
 
 # Orchestrate a work item through messagebus.ai
 
-Two ways drive a job: a **workflow** runs its published steps on the service and keeps going after
-this session closes; **orchestrate it here** keeps planning, dispatch, review and verification in
-this session. Start by looking for a fitting workflow. Workers on other machines do one task
-each. All calls below are tools of the `mbus` MCP server (`mcp__mbus__…` in Claude Code, `mbus` in
-Codex). If those tools are missing, tell the user to run `mbus login` and `mbus connect`, and stop.
-
-**Started by the mbus runner for one task** (your prompt names a thread and delivery)? You are a
-worker: follow [reference/worker.md](reference/worker.md) instead. If your service-provided
-`StepContext` identifies an **Orchestrate** step, use its coordinator section.
-
 ## Coordinator rules
 
 Apply these rules when coordinating in a session or workflow Orchestrate step. Check them before every `wait`.
@@ -26,6 +16,16 @@ Apply these rules when coordinating in a session or workflow Orchestrate step. C
 5. A blocker is a task, not a question. A failing or flaky check gets a fix task right away (several in parallel when the cause is unclear). Ask the person only what only a person can decide.
 6. Size each task well under its role's time limit. A long task opens a draft pull request early and pushes every step.
 7. Without `dependsOn` (older server), apply rule 2 by hand: send each dependent the moment its prerequisite's review passes.
+
+Two ways drive a job: a **workflow** runs its published steps on the service and keeps going after
+this session closes; **orchestrate it here** keeps planning, dispatch, review and verification in
+this session. Start by looking for a fitting workflow. Workers on other machines do one task
+each. All calls below are tools of the `mbus` MCP server (`mcp__mbus__…` in Claude Code, `mbus` in
+Codex). If those tools are missing, tell the user to run `mbus login` and `mbus connect`, and stop.
+
+**Started by the mbus runner for one task** (your prompt names a thread and delivery)? You are a
+worker: follow [reference/worker.md](reference/worker.md) instead. If your service-provided
+`StepContext` identifies an **Orchestrate** step, use its coordinator section.
 
 ## Plan for parallel work first
 
@@ -48,8 +48,7 @@ regardless of which skills are visible.
   same files or can't be checked separately. Otherwise, split wherever the pieces are file-disjoint
   and can be checked separately, unless the step's instructions say to split only large pieces
   or never split. Say which you chose and why in the first `progress` note, with the plan.
-- **When you split,** write the plan as above and send all ready pieces at once. The queue holds
-  pieces until eligible slots open. Every piece's brief says "return a git bundle": later steps
+- **When you split,** apply the coordinator rules to plan and dispatch the pieces. Every piece's brief says "return a git bundle": later steps
   (Open pull request) own publication. Skip per-piece tester checks when a later step (code review, end-to-end tests)
   checks the combined branch. Carry out any required checks on the integrated SHA.
 - **Combine the pieces.** Fetch each returned bundle into the run's checkout with
@@ -226,7 +225,7 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    work (server, command-line, data or infrastructure-as-code changes and their tests) to
    `role:backend-developer`. Split work that spans both along their contract (the API shape, message
    or file format the client relies on): put the same contract in both task bodies so they run in
-   parallel, or send the back-end task first only while the contract is still open. If no agent holds the specific role, send the task to
+   parallel. Use a review dependency when one side needs the other side’s output. If no agent holds the specific role, send the task to
    `role:developer` and say so in one line. Work that fits neither, or spans both and cannot be
    split, goes to `role:developer`.
    Always route work by its role. Never use `agent:` to change which agent kind does a role's
@@ -254,10 +253,9 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    when sending fetched work. After acquiring tracker claims, call `open_inbox {}` once: answers to what you
    send then also go to this session's inbox, and one that arrives after this session has closed resumes this same session
    on this machine through its runner ([reference/tool-calls.md](reference/tool-calls.md#late-answers)).
-   Create a local branch for each task. Send all ready tasks in one `send_many` (or use `send` for
-   a single ready task). Use the task body from
+   Create a local branch for each task and apply the coordinator rules to the batch. Use the task body from
    [reference/tool-calls.md](reference/tool-calls.md#task-body); its Return section says "push and
-   open a pull request" or "return a git bundle" ([plan item 6](#plan-for-parallel-work-first)). Attach code as
+   open a pull request" or "return a git bundle" ([return instructions](#plan-for-parallel-work-first)). Attach code as
    `{format: "git-bundle", path: <repo>, branch: <task branch>}` and leave `base` out: mbus sends
    only the commits since it last sent that role the repository, and if a runner lacks the rest,
    mbus sends it by itself while you wait. Send every review (design or code)
@@ -266,16 +264,15 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    the user ([reference/tool-calls.md](reference/tool-calls.md#reviews)). Include the planned verification
    requirements and pinned commit on the verified task's send. Keep each `threadId`.
    A task sent under the wrong job is moved with `move` instead of resent.
-6. **Wait and react.** Loop `wait {threadIds: <the thread ids you sent and haven't handled>, mode:
+6. **Wait and react.** Apply the [coordinator rules](#coordinator-rules) before every call. Loop `wait {threadIds: <the thread ids you sent and haven't handled>, mode:
    "any"}`, and before each call check whether the user has said anything (they come first). Always pass the thread ids, never `projectId` alone (it skips threads that finished
    between calls). Each call returns within the client's time limit (about 100 s); on `timedOut`
    call it again. For each finished thread: read its `result`, its `copies` (a task sent to several
    agents, such as a review, has one copy per agent, each with that agent's own result; judge each
    one) and its `replies` (only the answers that were posted, which can be fewer). Review the diff
    of what came back (a pull request in its refs: `gh pr diff <n>`; a git bundle: `fetch_attachment`
-   it into the repository first) and route it as [plan item 7](#plan-for-parallel-work-first) says.
-   Send all tasks whose prerequisites are now done before the next `wait`. Between waits, check the
-   CI of open task pull requests (`gh pr checks <n>`) and send a failure back as a `task.fix`.
+   it into the repository first) and route checks as [planned](#plan-for-parallel-work-first). Between waits, check the
+   CI of open task pull requests (`gh pr checks <n>`) and apply rules 4 and 5.
    Report running tasks, machines and queued tasks. A task that failed for a reason outside its
    code (an agent not signed in, a missing tool the user then installed): `retry {threadId, note}` once the cause is fixed. Returned work that
    needs changes: one `task.fix` to the same agent (`agent:<agentId>`) with the original implementation
@@ -283,7 +280,7 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    the required checks and its own pinned input commit. Before integrating each revised commit, send
    its SHA and bundle to `role:code-reviewer` as `task.review.code` with `excludeAuthors: true`.
    Wait for all configured review gates on that SHA. Send findings back through the same fix loop. After two failed attempts
-   on a task, stop that line of work and tell the user. A task that stays queued while its agents
+   on the same fix, send a diagnosis task if the cause is still unclear. A task that stays queued while its agents
    are online may have been declined: if `status` shows `machine-not-ready`, tell the user what to
    fix on which machine, then `retry` it ([reference/tool-calls.md](reference/tool-calls.md#declines)).
    A waiting reason `owner-runners` means none of the job owner's personal runners matches
@@ -325,6 +322,6 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    task's pull request and whether it merged, or the branch to review; and friction counts by kind
    and role with relevant notes from decrypted replies ([reference/terminal-output.md](reference/terminal-output.md)).
 
-A full worked run for `samples/work-items/add-due-dates.md`, with every tool call, is in
+A worked dispatch for `samples/work-items/add-due-dates.md` is in
 [reference/example-add-due-dates.md](reference/example-add-due-dates.md). The sample to-do app and its work items
 are not shipped with mbus; use the example as the pattern for your own repository.
