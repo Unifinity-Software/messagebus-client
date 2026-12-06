@@ -292,6 +292,15 @@ public sealed record SendInput
     /// Null runs the role's default for the agent (when it runs it), else the agent's own.
     /// </summary>
     public string? Model { get; init; }
+
+    /// <summary>
+    /// Task labels (<c>labels.task</c>) of tasks in the same job this one waits for (at most
+    /// <see cref="TaskDependencies.MaxLabels"/>); <see cref="ProjectId"/> is required with it. The task stays queued
+    /// until, for every label, the job's latest thread with that label has replied with a result that isn't a failure;
+    /// a label nothing has been sent under yet counts as not met. A task can't depend on its own label. Sent only when
+    /// the service advertises <see cref="TaskDependencies.Capability"/>; null or empty for none.
+    /// </summary>
+    public IReadOnlyList<string>? DependsOn { get; init; }
 }
 
 /// <summary>Result of <c>send</c>.</summary>
@@ -417,6 +426,9 @@ public sealed record WaitResult
 
     /// <summary>Answers posted on the finished threads (replies, join results), oldest first. The local server decrypts their bodies.</summary>
     public IReadOnlyList<ReceivedMessage> Replies { get; set; } = [];
+
+    /// <summary>Why pending threads are still queued, by thread id (for example held for prerequisites), when the service says.</summary>
+    public IReadOnlyDictionary<string, StatusQueueWait>? Waiting { get; init; }
 }
 
 /// <summary>Input of <c>watch</c>. Give a thread or a project.</summary>
@@ -685,6 +697,12 @@ public sealed record StatusQueueWait
 
     /// <summary>The capabilities or model required when reporting a mismatch.</summary>
     public IReadOnlyList<string> Missing { get; set; } = [];
+
+    /// <summary>
+    /// For <see cref="TaskDependencies.WaitingForPrerequisites"/> and <see cref="TaskDependencies.PrerequisiteFailed"/>:
+    /// the <see cref="SendInput.DependsOn"/> labels not yet met.
+    /// </summary>
+    public IReadOnlyList<string>? WaitingFor { get; init; }
 }
 
 /// <summary>One thread in a compact <c>status</c> result: what it is, where it stands and how it ended.</summary>

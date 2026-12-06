@@ -592,6 +592,38 @@ The CLI: `mbus factory list [--json]` reads `GET factories` (a 404 reports "This
 stderr. `mbus job list --factory`, `mbus job start --factory` and `mbus workflow list --factory` resolve the name or
 id (either case) through `GET factories` and add `factory=<id>` to `GET jobs` and `GET workflows`.
 
+### Task dependencies (optional, `taskDependenciesV1`)
+
+`send` and each `send_many` message take optional `dependsOn: string[]` (at most 32): task labels (`labels.task`) of
+tasks in the same job. `projectId` is required with it (a `send_many` message may take the batch's). The service holds
+the task (thread status `queued`) until, for every label, the job's latest thread with that `labels.task` has
+replied with a result that isn't a failure. A label nothing has been sent under yet counts as not met, so a task can
+depend on a review sent later (`"T1-review"`). A task can't depend on its own label (`invalid-input`, field
+`dependsOn`). The service reads `dependsOn` from the request JSON, so it doesn't wait for a client release.
+
+- The service lists `taskDependenciesV1` in `GET /api/server` when it holds tasks for prerequisites. The local
+  server forwards a non-empty `dependsOn` only then; otherwise it refuses the send with `invalid-input` on field
+  `dependsOn` (`messages[i].dependsOn` in a batch) and the message "This server can't hold tasks for prerequisites
+  yet; send the task when its prerequisite's review passes". It never sends a task with its prerequisites dropped.
+  An empty list is the same as none and is not forwarded. The local server also refuses more than 32 labels, a
+  blank label, a task's own label and a missing project before calling the service; the service checks them again.
+- The service persists the labels on the task's message as optional `MessageEnvelope.dependsOn` (omitted when none).
+  Local `retry` sends them again with `sourceThreadId`, through the same `taskDependenciesV1` check as `send`: on a
+  server without it the retry is refused (`invalid-input`, field `threadId`) rather than sent runnable. When a retry
+  (any send with `sourceThreadId`) gives no `dependsOn`, the service inherits the source thread's persisted
+  `dependsOn`, so a task cancelled while held and retried by an older client stays held until its prerequisites
+  pass. A retry that gives `dependsOn` uses its own list.
+- A held task's entry in `waiting` (the thread-id map on `status` and, new, on `wait` for pending threads) has
+  `reason` `prerequisites`, or `prerequisite-failed` when a prerequisite failed or was cancelled (the task stays
+  held until a later round of it succeeds, or someone cancels it), and optional `waitingFor`: the labels not yet met.
+- The job (`project` in `status {projectId}`, the job from `GET jobs/{id}` and `job_status`) gains optional
+  `idle: {since, freeSlots, queued}`, set when the job is active, none of its tasks is running and its eligible
+  runners have free slots, for at least five minutes; omitted otherwise. The service also adds `idle` to
+  `needsYou` ("Nothing has run for N minutes and M slots are free") and publishes a live event for the job page.
+  `needsYou` is a closed enum in released clients, so the service adds the `idle` entry only for clients that send
+  `X-Mbus-Client-Version` at or above the release carrying this contract; older clients read `idle` alone (unknown
+  properties are ignored).
+
 ## Role proposals (optional version 1)
 
 `GET /api/server` identifies `product: "messagebus.ai"` and keeps `capabilities` as an optional

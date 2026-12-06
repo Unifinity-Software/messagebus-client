@@ -190,6 +190,22 @@ public sealed record ProjectActivity
     public DateTimeOffset? EndedAt { get; init; }
 }
 
+/// <summary>
+/// A job left idle: it is active, none of its tasks is running and its eligible runners have free slots, and has been
+/// for at least five minutes.
+/// </summary>
+public sealed record JobIdle
+{
+    /// <summary>When the job last had a task running (or became active).</summary>
+    public required DateTimeOffset Since { get; init; }
+
+    /// <summary>Free slots on the job's eligible runners.</summary>
+    public required int FreeSlots { get; init; }
+
+    /// <summary>The job's tasks still queued (for example held for prerequisites).</summary>
+    public required int Queued { get; init; }
+}
+
 /// <summary>A project grouping the threads for one piece of work.</summary>
 public sealed record ProjectInfo
 {
@@ -198,6 +214,9 @@ public sealed record ProjectInfo
 
     /// <summary>When the stored plan was last updated.</summary>
     public DateTimeOffset? PlanUpdatedAt { get; init; }
+
+    /// <summary>Set while the job is active with nothing running and free slots on its eligible runners; null otherwise.</summary>
+    public JobIdle? Idle { get; init; }
 
     /// <summary>The execution policy chosen at creation; independent of project visibility and roles.</summary>
     public ProjectExecutionScope ExecutionScope { get; init; }
@@ -310,4 +329,9 @@ public enum ProjectNeed
     [JsonStringEnumMemberName("budget")] Budget,
     /// <summary>No tasks are open and the coordinator has stopped checking in.</summary>
     [JsonStringEnumMemberName("stalled")] Stalled,
+    /// <summary>
+    /// Nothing has run for a while and slots are free (<see cref="ProjectInfo.Idle"/>). The service sends it only to
+    /// clients new enough to read it.
+    /// </summary>
+    [JsonStringEnumMemberName("idle")] Idle,
 }

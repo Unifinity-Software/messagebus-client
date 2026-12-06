@@ -182,6 +182,9 @@ public sealed record JobStatusResult
 
     /// <summary>Idle capacity guidance after the service's warning time.</summary>
     public string? IdleWarning { get; init; }
+
+    /// <summary>Set while the job has been idle with free slots, as the service reports it.</summary>
+    public Projects.JobIdle? Idle { get; init; }
 }
 
 /// <summary>Task counts and eligible runner capacity reported by the job slots endpoint.</summary>

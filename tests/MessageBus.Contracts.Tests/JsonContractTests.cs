@@ -189,7 +189,7 @@ public class JsonContractTests
         [
             "specVersion", "id", "type", "source", "time", "workspaceId", "target", "replyTo", "threadId", "parentId",
             "projectId", "title", "labels", "refs", "expect", "priority", "dedupeKey", "expiresAt", "hopCount", "trace",
-            "sender", "body", "attachments", "encryption", "excludeAgents", "model", "verification",
+            "sender", "body", "attachments", "encryption", "excludeAgents", "model", "verification", "dependsOn",
         ];
         Assert.Equal(expected, node.Select(p => p.Key));
         Assert.Equal(["algorithm", "keyWrapAlgorithm", "keyId", "wrappedKey", "nonce", "ephemeralPublicKey"],

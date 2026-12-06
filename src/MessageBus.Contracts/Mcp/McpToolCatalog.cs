@@ -62,12 +62,14 @@ public static class McpToolCatalog
             "with every holder excluded it fails not-found, and `notice` says when fewer copies go out than the role asks for. " +
             "Direct task sends with labels.role return a notice if the agent lacks that role’s required capabilities (except follow-ups to an agent that held the referenced task); prefer role targets. " +
             "`model` (e.g. claude-fable-5-2, from directory) runs it on that model: only an agent reporting it takes it (none: not-found), and a role may limit the models (not for `agent:` or `capabilities:` targets, which only need an agent reporting it). " +
+            "`dependsOn` [task labels, at most 32] holds a task until each label's latest task in the job (its labels.task, e.g. \"T1-review\") replied with a non-failure result; needs projectId; on servers without it the send is refused (field dependsOn), so send the task when its prerequisite's review passes. " +
             "Returns {messageId, threadId, status, agentsOnline, agentsFree, queuePosition?, excludedAgents, notice?}: agentsOnline = agents that could take it " +
             "and are connected (0: it waits for one to connect); agentsFree = of those, with a free slot now (0: all busy, it waits its turn); " +
             "queuePosition = its place among the role's waiting tasks (1 = next). Keep threadId for wait, status, retry and cancel."),
         new(McpToolNames.SendMany, typeof(SendManyInput), typeof(SendManyResult), "Send several messages",
             "Send up to 100 messages at once (parallel tasks). Each item of `messages` takes send's arguments (including attach base: \"\" for whole history); `projectId` applies to items without one. " +
             "`join` {mode: all|any, timeoutSeconds?} gives one combined result when they finish (wait on joinThreadId, or on each thread). " +
+            "Give each task labels.task and `dependsOn` only for a real prerequisite (as for send), so the whole plan goes out in one call. " +
             "Returns send's result per message, in order (agentsOnline, agentsFree and queuePosition as for send)."),
         new(McpToolNames.Wait, typeof(WaitInput), typeof(WaitResult), "Wait for results",
             "Block until any (mode any) or all (mode all) of `threadIds` finish, or timeoutSeconds (default 100) passes; the local server returns by 110 s " +
@@ -75,7 +77,7 @@ public static class McpToolCatalog
             "Returns finished threads with their result (status, summary, refs, usage; a broadcast lists each agent's result in `copies`), pending ids, timedOut, " +
             "and `replies`: the answers posted on finished threads, decrypted (can be fewer than the copies). Mode any also returns new finished broadcast copies early with partial: true; the thread stays in pending. " +
             "Pass seenCopies and seenReplies from the previous result (at most 1000 each) to suppress repeated partial results. Terminal threads always return all copies and replies; copies mark new finished results with new: true. " +
-            "On timedOut call again with the pending ids. The service may include a notice about budget or idle runner capacity.",
+            "On timedOut call again with the pending ids. `waiting` says why pending tasks are queued (prerequisites or prerequisite-failed, with waitingFor labels). The service may include a notice about budget or idle runner capacity.",
             ReadOnly: true),
         new(McpToolNames.Watch, typeof(WatchInput), typeof(WatchResult), "Watch a thread or project",
             "Read events (status changes, progress, messages, settles) on a thread or project after cursor `after`, waiting up to timeoutSeconds for the first. " +
@@ -93,7 +95,7 @@ public static class McpToolCatalog
             "`attach` sends code back with the reply, like send's. Optional `friction`: [{kind, note}] (one sentence each); kinds: code-mismatch, build-or-test, refused, missing-context, merge-or-rebase, other. Notes are encrypted; kinds are counted. " +
             "A workflow step that asks for values: result.outputs {name: value, or null for a private value written in your reply}. Rules you followed: result.rulesApplied [rule ids]. Never claim success you didn't verify."),
         new(McpToolNames.Status, typeof(StatusInput), typeof(StatusResult), "Look up threads or a project",
-            "Look up threads by id, a project (its threads and totals: tasks, tokens, estimated cost; its state, what needs a person, and when its coordinator last checked in), or neither for recent workspace threads and jobs on supported servers. Optionally give factoryId to scope recent activity. Waiting threads include routing diagnostics. " +
+            "Look up threads by id, a project (its threads and totals: tasks, tokens, estimated cost; its state, what needs a person, and when its coordinator last checked in), or neither for recent workspace threads and jobs on supported servers. Optionally give factoryId to scope recent activity. Waiting threads include routing diagnostics (`waiting`: reason, missing, waitingFor for prerequisites); a project's `idle` {since, freeSlots, queued} means nothing has run while slots are free: send ready work. " +
             "Projects and recent threads come compact: `tasks`, one line per thread (status, agent, machine, summary or latest progress, usage, lastError), newest first, " +
             "at most `limit` (default 20 for recent activity, 50 for a project; `more` if there are more). Named threadIds come in full as `threads` (compact: true for lines); a broadcast lists each agent's result in `copies`. " +
             "Compact status omits replies and their bodies. Full status of named threads includes up to 200 replies posted so far (more: true if truncated), decrypted locally. " +

@@ -85,7 +85,7 @@ internal sealed partial class LocalTools
             Plan = job.Plan, PlanUpdatedAt = job.PlanUpdatedAt,
             LimitUsd = job.LimitUsd, ActiveStepIds = job.ActiveStepIds ?? [], Steps = job.Steps ?? [],
             DrivenBy = job.DrivenBy, TakenOver = job.TakenOver, WorkItem = job.WorkItem, Path = job.Path,
-            Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time),
+            Slots = slots, IdleWarning = JobIdleWarning(slots, _o.Time), Idle = job.Idle,
         };
     }
 
@@ -194,7 +194,7 @@ internal sealed partial class LocalTools
 internal sealed record WorkflowJobView(string Id, string State, JsonElement? Workflow, decimal SpentUsd,
     decimal? LimitUsd, IReadOnlyList<string>? ActiveStepIds, IReadOnlyList<JobStepRun>? Steps,
     string? DrivenBy, JsonElement? TakenOver, JsonElement? WorkItem, JsonElement? Path,
-    string? Title, string? Description, string? Plan, DateTimeOffset? PlanUpdatedAt);
+    string? Title, string? Description, string? Plan, DateTimeOffset? PlanUpdatedAt, MessageBus.Contracts.Projects.JobIdle? Idle = null);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(WorkflowJobView))]
