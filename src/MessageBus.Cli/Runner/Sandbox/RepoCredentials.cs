@@ -293,21 +293,25 @@ internal static class RunGitConfig
               name=${name#refs/remotes/*/}
               [ -z "$name" ] || defaults="$defaults$name "
             done
-            refused=$(printf '%s\n' "$input" | while read -r local_ref local_oid remote_ref remote_oid; do
-              [ -n "$remote_ref" ] || continue
-              case "$local_oid" in
-                *[!0]*) ;;
-                *) echo "mbus: This run can't delete $remote_ref."; continue ;;
-              esac
-              branch=${remote_ref#refs/heads/}
-              if [ "$branch" = "$remote_ref" ]; then
-                echo "mbus: This run can push branches only, not $remote_ref."
-                continue
-              fi
-              case "$defaults" in
-                *" $branch "*) echo "mbus: {{DefaultBranchRefusal}} $branch; push a task branch." ;;
-              esac
-            done)
+            # A function, not a loop inside $(...): macOS's /bin/sh (bash 3.2) misreads a case pattern's ) there.
+            refusals() {
+              while read -r local_ref local_oid remote_ref remote_oid; do
+                [ -n "$remote_ref" ] || continue
+                case "$local_oid" in
+                  *[!0]*) ;;
+                  *) echo "mbus: This run can't delete $remote_ref."; continue ;;
+                esac
+                branch=${remote_ref#refs/heads/}
+                if [ "$branch" = "$remote_ref" ]; then
+                  echo "mbus: This run can push branches only, not $remote_ref."
+                  continue
+                fi
+                case "$defaults" in
+                  *" $branch "*) echo "mbus: {{DefaultBranchRefusal}} $branch; push a task branch." ;;
+                esac
+              done
+            }
+            refused=$(printf '%s\n' "$input" | refusals)
             if [ -n "$refused" ]; then
               printf '%s\n' "$refused" >&2
               exit 1
