@@ -15,67 +15,26 @@ Codex). If those tools are missing, tell the user to run `mbus login` and `mbus 
 worker: follow [reference/worker.md](reference/worker.md) instead. If your service-provided
 `StepContext` identifies an **Orchestrate** step, use its coordinator section.
 
+## Coordinator rules
+
+Apply these rules when coordinating in a session or workflow Orchestrate step. Check them before every `wait`.
+
+1. Plan the whole job first, then send every task in one `send_many` at the start. Give a task `dependsOn` only for a real prerequisite: a task whose output it needs. When the briefs carry the shared contract (API shapes, signatures, which files each task owns), there is no prerequisite: everything starts at once.
+2. A dependent depends on its prerequisite's **review** (`dependsOn: ["T1-review"]`), never on its merge. It starts from the prerequisite's branch and, before pushing, rebases its own commits onto main (`git rebase --onto origin/main <prerequisite head>`) once that has merged.
+3. Before every `wait`, read `status {projectId}`. If `idle` is set, or slots are free while you know of work not yet sent (review follow-ups, fixes, a blocker, verification), send it now.
+4. Review findings that don't block a merge become tasks, sent at once when their files are free. Never save them for an issue while slots are free.
+5. A blocker is a task, not a question. A failing or flaky check gets a fix task right away (several in parallel when the cause is unclear). Ask the person only what only a person can decide.
+6. Size each task well under its role's time limit. A long task opens a draft pull request early and pushes every step.
+7. Without `dependsOn` (older server), apply rule 2 by hand: send each dependent the moment its prerequisite's review passes.
+
 ## Plan for parallel work first
 
-Required whenever you coordinate tasks (orchestrating here, or as the coordinator of a workflow's
-Orchestrate step), before the first `send`. mbus is only faster than one agent alone when many
-tasks run at once: a coordinator that sends one task, waits for it, ships it and only then sends
-the next is slower than doing the work itself.
-
-1. **Read the capacity.** `directory {}` (or `mbus roles --online`) shows free slots by role
-   (`freeSlots`) and by agent (`slotsFree`). For an `owner-runners` job, count only the owner's
-   machines. Free slots set the pace at which queued tasks can start.
-2. **Find the seams.** Split the work item into small tasks and, by reading the code, list the
-   files each one changes. Tasks whose files don't overlap run side by side. A file several tasks
-   need (a shared type, a route table, a test fixture or snapshot) becomes its own small first
-   task, or one task owns it and the others wait for that task only. Never serialise the rest
-   because of one shared file.
-3. **Write the plan before you send.** Give each task one line with its goal, role, files and
-   dependencies. Group tasks by wave and show the checklist once
-   ([reference/terminal-output.md](reference/terminal-output.md)).
-   Put the plan in the first `progress` note of an Orchestrate step. In a session, pass the
-   Markdown plan (up to 16 KiB of UTF-8) to `ensure_job`. Job readers can see the saved plan
-   through `find_job` or `job_status`. Check the ensure result before dispatch. If its `notice`
-   says the plan was not saved, put the task number at the start of each task's `title`
-   (`T3 Settings page`).
-4. **Send everything that is ready at once.** Use one `send_many` for multiple ready tasks.
-   The queue holds ready tasks until a slot frees up. Send each dependent task as soon as all its
-   prerequisites are done.
-5. **Each brief names the files the task owns** and tells the worker to change no others (and to
-   say so in its summary if it must). Two tasks never own the same file.
-6. **Each brief says how the work comes back: "push and open a pull request" or "return a git
-   bundle".** Workers that can push ship their own pull requests, in parallel; the others hand back
-   a bundle. Choose per task: say "push and open a pull request" when the target role can push
-   (`describe_role` → `role.runEnvironment.permissionProfile.canPush`) and the repository is on
-   GitHub, unless the user wants the result on a local branch. Give such a task a
-   `{"kind": "repository", "repo": "<owner>/<repo>"}` ref so its run gets the service's short-lived
-   token for that repository. Otherwise say "return a git bundle". A worker that turns out to have
-   no access returns a bundle and says why.
-7. **You are a router, not a funnel.** Every returned branch gets its checks at once, never one
-   branch after another:
-   - *The worker opened a pull request* (or pushed and couldn't open one: open it yourself): the
-     pull request's CI is its check. Turn on auto-merge if the user's or the repository's rules
-     ship through auto-merge (with a merge queue, that queues it), and send any CI failure back to
-     that worker as a `task.fix` (its push updates the same pull request). Nothing else goes
-     through you.
-   - *The worker returned a bundle:* send its checks (rebase, typecheck, affected or full suites,
-     browser specs, and fixing failures inside that branch's files) as a `task.test` to
-     `role:tester`, in parallel with every other branch. If the repository is on GitHub and the
-     user doesn't want a local branch, push it and open its pull request the moment it passes,
-     then treat it as above; otherwise merge it into the work item's branch.
-
-   Resolve a conflict several branches share (fixtures, snapshots) once, in one change the others
-   rebase on. Your own work is planning, briefing, routing, queueing and reporting.
-8. **Show the parallelism.** Before each wait, send any newly ready tasks. Every progress line says
-   how many tasks run on how many machines and how many are queued (`6 running on 3 machines, 4
-   queued`), counted from `status {projectId, compact: true}` (the running tasks' distinct
-   `machineId`s).
-
-**Don't:** hold ready tasks for free slots; wait for merges before starting unrelated work; do the checks
-yourself (builds, tests or browser checks in your own session, one branch at a time); push, open
-or fix branches one after another when their workers can ship them; write the code yourself
-instead of sending it; send a brief without file ownership (workers then change the same files and
-collide).
+- Read free slots by role with `directory {}`. For an `owner-runners` job, count only the owner's machines.
+- Give each task a goal, role, exclusive files and return instructions. Share API shapes and signatures in the briefs so independent tasks can start together. Use `dependsOn` for work that needs another task's output. Check for `taskDependenciesV1` and use rule 7 on older servers.
+- Show the [checklist](reference/terminal-output.md) once. Put it in the first workflow `progress` note or pass it to `ensure_job` in a session (up to 16 KiB of UTF-8). If the service says it could not save the plan, start each title with its task number.
+- Ask workers to push and open a pull request when the role's `permissionProfile.canPush` allows it, the repository is on GitHub and the user did not request a local branch. Include a repository ref so the service can grant access. Otherwise ask for a git bundle.
+- Route each returned branch to checks immediately. Use CI for pull requests and send failures back as `task.fix`. Send bundle checks to `role:tester` in parallel. After checks pass, open the pull request or integrate the bundle into the work item's local branch as requested.
+- Report running tasks, distinct running machines and queued tasks from `status {projectId, compact: true}`.
 
 ### In a workflow's Orchestrate step
 
