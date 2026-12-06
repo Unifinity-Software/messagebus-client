@@ -193,6 +193,12 @@ public sealed record ProjectActivity
 /// <summary>A project grouping the threads for one piece of work.</summary>
 public sealed record ProjectInfo
 {
+    /// <summary>The coordinator's Markdown plan, when present.</summary>
+    public string? Plan { get; init; }
+
+    /// <summary>When the stored plan was last updated.</summary>
+    public DateTimeOffset? PlanUpdatedAt { get; init; }
+
     /// <summary>The execution policy chosen at creation; independent of project visibility and roles.</summary>
     public ProjectExecutionScope ExecutionScope { get; init; }
 

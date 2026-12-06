@@ -866,6 +866,17 @@ internal sealed partial class LocalTools : IAsyncDisposable
     {
         if (input.ClaimedWorkItems is null)
             throw McpToolException.Invalid("claimedWorkItems", "Give a work-item list or omit it.");
+        var planSkipped = false;
+        if (input.Plan is { } plan)
+        {
+            if (!await TargetCapabilities.SupportsAsync(_o.Http, WorkflowCapabilities.JobPlan, ct))
+            {
+                input = input with { Plan = null };
+                planSkipped = true;
+            }
+            else if (Encoding.UTF8.GetByteCount(plan) > 16 * 1024)
+                throw McpToolException.Invalid("plan", "The job plan must be at most 16 KiB UTF-8.");
+        }
         if (input.ClaimedWorkItems.Count > 0)
         {
             await _coordinationInboxGate.WaitAsync(ct);
@@ -911,7 +922,10 @@ internal sealed partial class LocalTools : IAsyncDisposable
             throw new McpToolException(new McpError { Code = McpErrorCodes.Internal, Message = "The service did not confirm acquisition of the requested claims with a coordinator inbox." });
         _sessionProject = result.Project.ProjectId;
         _coordinationAcquired |= result.CoordinationAcquired;
-        return result;
+        if (!planSkipped)
+            return result;
+        const string notice = "The job plan was not saved because the service does not support job plans.";
+        return result with { Notice = string.IsNullOrEmpty(result.Notice) ? notice : $"{result.Notice} {notice}" };
     }
 
     /// <summary>The project this MCP session last ensured, or its assigned runner task's project.</summary>

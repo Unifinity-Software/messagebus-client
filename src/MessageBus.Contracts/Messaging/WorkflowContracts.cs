@@ -9,6 +9,9 @@ public static class WorkflowCapabilities
     /// <summary>The service accepts a separate repository when starting a workflow job.</summary>
     public const string JobRepositorySelection = "jobRepositorySelectionV1";
 
+    /// <summary>The service accepts coordinator plans on hands-on jobs.</summary>
+    public const string JobPlan = "jobPlanV1";
+
     /// <summary>The service accepts signed requests to start a workflow job again from a step.</summary>
     public const string SignedJobRestart = "signedJobRestartV1";
 

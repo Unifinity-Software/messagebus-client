@@ -31,9 +31,13 @@ the next is slower than doing the work itself.
    task, or one task owns it and the others wait for that task only. Never serialise the rest
    because of one shared file.
 3. **Write the plan before you send.** Give each task one line with its goal, role, files and
-   dependencies. Show the checklist once ([reference/terminal-output.md](reference/terminal-output.md)).
-   Put the plan in the first `progress` note of an Orchestrate step. In a session, put the task
-   number at the start of each task's `title` (`T3 Settings page`).
+   dependencies. Group tasks by wave and show the checklist once
+   ([reference/terminal-output.md](reference/terminal-output.md)).
+   Put the plan in the first `progress` note of an Orchestrate step. In a session, pass the
+   Markdown plan (up to 16 KiB of UTF-8) to `ensure_job`. Job readers can see the saved plan
+   through `find_job` or `job_status`. Check the ensure result before dispatch. If its `notice`
+   says the plan was not saved, put the task number at the start of each task's `title`
+   (`T3 Settings page`).
 4. **Send everything that is ready at once.** Use one `send_many` for multiple ready tasks.
    The queue holds ready tasks until a slot frees up. Send each dependent task as soon as all its
    prerequisites are done.
@@ -237,8 +241,9 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    the one you chose, and for `owner-runners` that `executionOwnerSubjectId` is set. If it is
    missing or different (an older server), stop and tell the user the server must be upgraded; never
    dispatch unrestricted, and never use tags or roles as a stand-in for ownership.
-   Repeat with the same inbox, scope and exact item set to resume; inspect status before resending
-   anything. For explicit resume, recovery, scope rules, file-only work and protocol limits, read
+   Repeat with the same inbox, scope and exact item set to resume. Read the saved job plan and
+   inspect status before resending anything. For explicit resume, recovery, scope rules, file-only
+   work and protocol limits, read
    [reference/coordination.md](reference/coordination.md).
 3. **`directory`** `{}`. Note each role's online agents, vendors, machines and free slots. Call
    `describe_role` once for each role you will use for the first time. The directory shows each
@@ -278,7 +283,11 @@ When the user gives a job link or id, read it with `job_status {jobId}`. For a w
    discover the environment and pin the input revision. Include any verification blocker in the plan.
    Plan the required builds, full affected suites and acceptance checks with a suitable remote
    `role:tester` runner by default. Include any required OS, host, toolchain or permissions.
-   Show the plan to the user as the task checklist, then dispatch. If the work item
+   Show the plan to the user as the task checklist. Before dispatch, pass it as `plan` to
+   `ensure_job`, using the same key, inbox, scope and claims. Keep the plan within 16 KiB
+   of UTF-8 and check the result before dispatch. If its `notice` says the plan was not
+   saved, use the numbered task titles described above.
+   To revise the stored plan, send the full replacement. If the work item
    or workflow asks for a person to sign off the design before code is written, send the design
    review first, then `request_approval` with the design's summary and wait for it before the
    implementation tasks.

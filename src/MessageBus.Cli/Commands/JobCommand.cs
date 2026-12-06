@@ -120,7 +120,7 @@ internal static class JobCommand
     {
         var id = new Argument<string>("id") { Description = "The job id." };
         var json = ScriptRunner.JsonOption();
-        var command = new Command("show", "Show a job and each step's progress.") { id, json };
+        var command = new Command("show", "Show a job, its coordinator plan and each step's progress.") { id, json };
         command.Aliases.Add("status");
         command.SetAction((parse, ct) => WorkflowHttp.RunAsync(host, parse, options, parse.GetValue(json), async api =>
         {
@@ -156,6 +156,11 @@ internal static class JobCommand
         host.Out.WriteLine(job["workflow"] is { } workflow
             ? $"Workflow: {workflow["name"]}, version {workflow["version"]}" : "Hands-on job.");
         host.Out.WriteLine($"State: {job["state"]}. Spent: {job["spentUsd"]} / {job["limitUsd"]?.ToString() ?? "no limit"} USD.");
+        if (job["plan"]?.ToString() is { Length: > 0 } plan)
+        {
+            host.Out.WriteLine("Coordinator plan");
+            host.Out.WriteLine("  " + EscapePlanForTerminal(plan));
+        }
         foreach (var step in job["steps"]?.AsArray() ?? [])
         {
             var name = job["path"]?["steps"]?.AsArray().FirstOrDefault(s => s?["id"]?.ToString() == step!["stepId"]?.ToString())?["name"]
@@ -164,6 +169,21 @@ internal static class JobCommand
                 $"{step["agent"]?.ToString() ?? "unassigned"} on {step["machineId"]?.ToString() ?? "unassigned"}; {Duration(host, step)}");
             if (step["waitingOn"] is { } waiting) host.Out.WriteLine("    Waiting on " + Waiting(waiting));
         }
+    }
+
+    private static string EscapePlanForTerminal(string plan)
+    {
+        var escaped = new StringBuilder(plan.Length);
+        foreach (var character in plan.ReplaceLineEndings("\n"))
+        {
+            if (character == '\n')
+                escaped.AppendLine().Append("  ");
+            else if (char.IsControl(character))
+                escaped.Append(CultureInfo.InvariantCulture, $"\\u{(int)character:x4}");
+            else
+                escaped.Append(character);
+        }
+        return escaped.ToString();
     }
 
     private static string Duration(CliHost host, JsonNode step)
