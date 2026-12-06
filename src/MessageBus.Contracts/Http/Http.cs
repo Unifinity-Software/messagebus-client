@@ -35,6 +35,12 @@ public static class MbusHeaders
     public const string RequestId = "X-Mbus-Request-Id";
     /// <summary>Response header with a short machine-readable error code (see <see cref="Mcp.McpErrorCodes"/>).</summary>
     public const string Error = "X-Mbus-Error";
+    /// <summary>
+    /// The delivery (<c>dlv_…</c>) a runner is working on, on job artifact and job-level exhibit requests. The service
+    /// admits the call only while that delivery is leased to the signing machine and bound to the job
+    /// (<see cref="Messaging.WorkflowCapabilities.JobArtifacts"/>).
+    /// </summary>
+    public const string Delivery = "X-Mbus-Delivery";
     /// <summary>W3C trace context header.</summary>
     public const string TraceParent = "traceparent";
     /// <summary>W3C trace state header.</summary>
@@ -94,6 +100,30 @@ public static class ApiRoutes
     public const string AttachmentDownloadLinks = "/api/w/{workspaceId}/deliveries/{deliveryId}/attachment-links";
     /// <summary>POST: a download link (<see cref="Runner.DownloadLink"/>) for one attachment, for its uploader or the person whose thread it is on (a reply's files) (the original issue).</summary>
     public const string AttachmentDownloadLink = "/api/w/{workspaceId}/attachments/{attachmentId}/download-link";
+    /// <summary>
+    /// GET <c>?stepId=&amp;kind=&amp;round=</c>: a job's artifacts (<see cref="Messaging.JobArtifactList"/>); POST
+    /// <see cref="Messaging.CreateJobArtifactRequest"/> creates one and returns <see cref="Messaging.JobArtifactView"/>.
+    /// Requires <see cref="Messaging.WorkflowCapabilities.JobArtifacts"/>.
+    /// </summary>
+    public const string JobArtifacts = "/api/w/{workspaceId}/jobs/{jobId}/artifacts";
+    /// <summary>GET one artifact with its item statuses (<see cref="Messaging.JobArtifactView"/>).</summary>
+    public const string JobArtifact = "/api/w/{workspaceId}/jobs/{jobId}/artifacts/{artifactId}";
+    /// <summary>
+    /// POST <see cref="Messaging.UpdateArtifactItemsRequest"/> with <c>If-Match</c>: change item statuses; returns
+    /// <see cref="Messaging.JobArtifactView"/>, or 409 when another writer changed the items first.
+    /// </summary>
+    public const string JobArtifactItems = "/api/w/{workspaceId}/jobs/{jobId}/artifacts/{artifactId}/items";
+    /// <summary>
+    /// POST multipart <c>exhibit</c> and <c>content</c> with <see cref="MbusHeaders.Delivery"/>: upload a file for an
+    /// artifact the caller is about to create, at job level (no running step required).
+    /// </summary>
+    public const string JobExhibits = "/api/w/{workspaceId}/jobs/{jobId}/exhibits";
+    /// <summary>
+    /// GET a step's conversation (<see cref="Messaging.ConversationTurnList"/>); POST
+    /// <see cref="Messaging.AddConversationTurnRequest"/> adds a turn. Requires
+    /// <see cref="Messaging.WorkflowCapabilities.StepConversations"/>.
+    /// </summary>
+    public const string StepConversation = "/api/w/{workspaceId}/jobs/{jobId}/steps/{stepId}/conversation";
     /// <summary>Runner WebSocket connect path (<see cref="Runner.RunnerProtocol.ConnectPath"/>).</summary>
     public const string RunnerConnect = Runner.RunnerProtocol.ConnectPath;
 }

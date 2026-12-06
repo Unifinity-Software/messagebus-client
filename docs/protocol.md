@@ -542,7 +542,9 @@ review and client-first publication are required before server enforcement or an
 `ApiRoutes` in `src/MessageBus.Contracts/Http/Http.cs` lists them. The client uses: enrollment and the machine's own
 record (`/api/machines/*`), its inventory of agents and tools (`PUT /api/machines/inventory`), public keys and key
 grants (`/api/w/{workspaceId}/keys*`), attachment links (`/api/w/{workspaceId}/attachments/*`,
-`/api/w/{workspaceId}/deliveries/{deliveryId}/attachment-links`) and the MCP endpoint `/mcp`.
+`/api/w/{workspaceId}/deliveries/{deliveryId}/attachment-links`) and the MCP endpoint `/mcp`. With
+`jobArtifactsV1` it also uses the job artifact and job-level exhibit routes, and with `stepConversationsV1` the step
+conversation route ([Job artifacts](#job-artifacts-optional-jobartifactsv1)).
 
 ## MCP tools
 
@@ -1002,6 +1004,9 @@ chunks), and role keys handed to machines as signed grants. The wire form is `En
 ciphertext. Changing an algorithm, a layout or a signed canonical string is a protocol change: old ciphertext must
 still open for as long as it is kept.
 
+End-to-end encryption covers messages between runners only. Job data (job artifacts, their files, item statuses,
+step conversations and exhibits) is readable by the service; see [Job artifacts](#job-artifacts-optional-jobartifactsv1).
+
 ## Attachments
 
 `src/MessageBus.Attachments.Client` packages a repository range as a git bundle (or a patch, or takes a file), seals it
@@ -1251,7 +1256,9 @@ If the service does not advertise `workflows`, the inventory omits all
 - `TaskDelivery.stepContext` is optional service-provided metadata with
   `jobId`, `stepId`, `stepName`, `round`, `allowedOutcomes`, and `inputs`.
   Each input contains `fromStep`, `threadId`, and `what`.
-  Optional `keepExhibitsLocked` requires workspace-key encryption of exhibits; missing means false.
+  Optional `keepExhibitsLocked` requires workspace-key encryption of exhibits; missing means false
+  (deprecated, see [Job artifacts](#deprecated-still-working)). Optional `requiredArtifacts`,
+  `verdictOutcomes`, `closeFindings` and `maxInputRounds` are described under [Job artifacts](#workflow-steps-and-tasks).
   Before launching an agent, a runner reads each `result` or `branch` input's latest
   `.reply` message through the existing thread-messages route, opens its body with
   the machine's keys, and downloads attachments through the existing attachment
@@ -1346,7 +1353,7 @@ If the service does not advertise `workflows`, the inventory omits all
 - A `Ref` of kind `exhibit` carries an `exhibit` object with `name`,
   `mediaType`, `size` in bytes, and optional `caption` and `result` fields.
   The runner sets `result` to `true` for its own result document when the
-  service advertises `runnerResultExhibitsV1`.
+  service advertises `runnerResultExhibitsV1` (deprecated with the result document under `jobArtifactsV1`).
 - `SettleResult.outputs` is an optional object of a workflow step's named
   values: each key the step declares, with text, a number or `true`/`false` for
   a value shown on the job page, or `null` for a private value the agent wrote
@@ -1665,3 +1672,184 @@ plaintext is removed. Files are saved as `<exhibit id>-<name>` under `--out`, or
 `./mbus-exhibits/<job id>/`, without overwriting existing files or trusting paths
 in exhibit names. The CLI's `--json` open result includes `url` and, for saved
 locked exhibits, `path` alongside their metadata.
+
+## Job artifacts (optional, `jobArtifactsV1`)
+
+A job artifact is a structured record a job keeps: a review, a design, a plan, a test report or a document. Agents
+write them, people read and act on them on the dashboard, and later steps receive them as input. The shapes are in
+`src/MessageBus.Contracts/Messaging/JobArtifacts.cs` and the checks both sides run are in `JobArtifactSchemas.cs`.
+Version 1 of this protocol is defined here ahead of the service and runner work that uses it: nothing below changes
+what a client or service does until both sides say they support it.
+
+**Capability gating.** The service advertises `jobArtifactsV1` in `GET /api/server` `capabilities` when it serves
+every route below. A runner that can produce, read and update artifacts reports `artifacts-v1` in
+`MachineInventory.capabilities`. The client calls the artifact routes, sends `X-Mbus-Delivery`, sets `jobId` on
+`send` and offers the artifact tools only when the service advertises `jobArtifactsV1`; otherwise it behaves exactly as
+before. The service dispatches a step that produces or receives artifacts only to a runner reporting `artifacts-v1`
+(and a step that receives artifacts only to a personal runner); it refuses cloud-agent targets for such steps when
+the workflow is saved and at dispatch, naming the step. A new runner against an old service changes nothing.
+
+**Encryption boundary.** Only messages between runners stay end-to-end encrypted: task bodies, replies, their
+attachments and code bundles. Artifacts, their files, item statuses, step conversations and exhibits are job data.
+The service can read them, stores them encrypted at rest, and shows them to people who can see the job and to the
+runners its access rules admit (below). `RequireEndToEndEncryption` governs messages only. There is no workspace-key
+option for job data.
+
+### The record
+
+`JobArtifact` (JSON camelCase, unknown fields ignored):
+
+- `id` (`art_…`), `jobId`, and when a step produced it `stepId`, `round`, `attempt`, `threadId`, `deliveryId`.
+  These come from the caller's delivery binding, never from the request body.
+- `kind`: `review`, `design`, `plan`, `test-report` or `document`. A reader skips kinds it doesn't know.
+- `title` (at most 200 characters), optional `summary` (at most 2,000), `createdAt`, optional `expiresAt`.
+- `createdBy`: `{kind: agent|person|service, agentId?, role?, machineId?, subjectId?, name}`.
+- `schema`: the data shape version, `1` (absent means 1).
+- `data`: the kind's content (below), at most 256 KiB of JSON. Always stored by the service in a blob.
+- `files`: up to 20 `{exhibitId, name, mediaType, size, sha256, caption?}`. Files are exhibits.
+- `sha256`: lowercase hex SHA-256 the service computes over the exact data bytes it stored, followed by one line per
+  file, sorted by exhibit id, of `exhibitId:sha256\n`. Each file's `sha256` is the service's hash of the bytes it
+  stored. Approving a design binds to `{artifactId, sha256}`, so it covers the files. Clients never compute it.
+- `supersedes`: the artifact this one corrects. Artifacts are immutable; a correction is a new artifact.
+- `origin`: `structured` (absent means structured) or `prose`, for a design or document the runner built from a
+  step's prose reply ("Written as prose"). Review, plan and test report are always structured.
+
+Data by kind (lists may be omitted when empty):
+
+- **review** `ReviewData`: `verdict` (`approved` | `changes-needed`), `commit?`, `subject?` (the artifact reviewed),
+  `previousReview?`, `findings` (at most 300) of `{id, file?, line?, severity: blocking|non-blocking|nit, title,
+  detail, suggestion?, carriesFrom?}`, and `resolved` of `{findingRef, disposition: fixed-confirmed|wont-fix-accepted|
+  reopened, note?}`. A finding keeps its id across rounds: `carriesFrom` names the previous round's id. `resolved`
+  settles findings of earlier rounds only; a reviewer can't accept its own round's findings.
+- **design** `DesignData`: `body` (Markdown, at most 200 KiB), `decisions` (at most 100) of `{title, choice, why,
+  alternatives?}`, `openQuestions` (at most 100) of `{id, question, recommendation, answer?, answeredBy?}`, optional
+  `tasks` (plan tasks) and `addresses` (finding ids this version answers). Task and question ids share one namespace.
+- **plan** `PlanData`: `tasks` (1 to 300) of `{id, title, role?, files[], dependsOn[], parallel?, size?}`. Every
+  `dependsOn` id names another task in the list.
+- **test-report** `TestReportData`: `commit?`, `commands` (at most 100) of `{command, exitCode, durationSeconds?}`,
+  `passed`, `failed`, `skipped`, `failures` (at most 300) of `{name, message?}`.
+- **document** `DocumentData`: `body?` (Markdown, at most 200 KiB). A document has a body, files, or both.
+
+**Checks.** `JobArtifactSchemas.Validate` runs in the runner before anything is uploaded and again in the service
+before anything is stored, so both refuse the same things. It accepts `data` as an object or as a string holding one
+(some agents can only pass strings). It returns every problem (up to 20) with a JSON path relative to the request,
+such as `data.findings[3].detail`; the service returns the first as `invalid-input` with that `field`, and the runner's
+tools prefix it with the argument name (`artifact.data.findings[3].detail`). Item ids are letters, digits, `-`, `_`
+and `.`, at most 40 characters, unique in their list. Fields the check doesn't know are ignored. Both sides also
+secret-scan every string and text file with `MessageBus.Crypto.SecretScanner` from the same published package.
+
+### Item statuses
+
+Findings, tasks and open questions are items. Their statuses live in one row per artifact beside the immutable record,
+with an ETag; an item without an entry is `open` (tasks: `todo`). `JobArtifactView.items` maps item id to
+`{status, fixedIn?, note?, answer?, answeredBy?, by, at}`.
+
+- Findings: `open`, `fixed`, `wont-fix-proposed`, `wont-fix`, `reopened`. An agent (any machine caller) may set only
+  `fixed` (with optional `fixedIn` commit) or `wont-fix-proposed` (with a `note` giving the reason). A proposal becomes
+  `wont-fix` only when the next review round resolves it as `wont-fix-accepted` or a person accepts it on the dashboard.
+  A fixing step counts `fixed` and `wont-fix-proposed` as addressed. Approving a later review or a design requires
+  every earlier blocking finding to be `fixed`, confirmed or accepted `wont-fix`; the refusal names the finding ids.
+- Tasks: `todo`, `doing`, `done`, `dropped`.
+- Open questions: `open`, `answered` with `answer`. An agent records an answer only from a person's conversation turn,
+  naming it in `fromTurn`; the service checks that turn was in the agent's input and stores the person as `answeredBy`.
+
+`ItemUpdate` is `{id, status, fixedIn?, note?, answer?, fromTurn?}`; `JobArtifactSchemas.ValidateItemUpdates` checks
+ids, statuses per item and caller, and required fields. At most 300 updates per call; the service refuses a status
+row that would exceed 48 KiB. Each call records one job event.
+
+### Routes
+
+All under `/api/w/{workspaceId}` (`ApiRoutes` in `Http.cs`), all decided by one access policy for artifacts and their
+files:
+
+- `POST jobs/{jobId}/artifacts` with `CreateJobArtifactRequest` `{kind, title, summary?, schema?, data?, files:
+  [{exhibitId, caption?}], supersedes?, origin?}`: one create route for workflow and hands-on jobs. Returns
+  `JobArtifactView` `{artifact, items, etag?, url?}`.
+- `POST jobs/{jobId}/exhibits`: a job-level upload for an artifact's files, with the same multipart parts as the step
+  upload and no running-step requirement. The exhibit stays pending until an artifact attaches it and is swept after
+  24 hours otherwise. The step upload route is unchanged for `add_exhibit` media.
+- `GET jobs/{jobId}/artifacts[?stepId=&kind=&round=]` returns `JobArtifactList` `{artifacts}` of `JobArtifactSummary`
+  `{id, kind, title, summary?, stepId?, round?, attempt?, createdAt, expiresAt?, createdBy, supersedes?,
+  supersededBy?, facts?}`. `facts` holds what a list row shows: `verdict`, `openBlockers`, `findings`, `passed`,
+  `failed`, `skipped`, `tasks`, `tasksDone`, `openQuestions`, `files`, each only when it applies.
+- `GET jobs/{jobId}/artifacts/{artifactId}` returns `JobArtifactView` with the item statuses folded in.
+- `POST jobs/{jobId}/artifacts/{artifactId}/items` with `UpdateArtifactItemsRequest` `{items}` and `If-Match: <etag>`
+  returns the updated `JobArtifactView`. A 409 means another writer changed the items first; the runner reads the
+  artifact again and re-applies, once, only the items the other writer did not change.
+- `POST jobs/{jobId}/artifacts/{artifactId}/items/{itemId}/accept`: people only (dashboard), accepts a proposed
+  `wont-fix` or a `fixed`.
+- Downloading an artifact's file through `GET jobs/{jobId}/exhibits/{exhibitId}` uses the same access policy.
+
+### Who may call them
+
+- **People** read with the existing exhibit read rules (workspace read, factory permission, project visibility) and
+  update items with job write access.
+- **Runners** send `X-Mbus-Delivery: <deliveryId>` (`MbusHeaders.Delivery`) with their signed request. The service
+  admits the call only when that delivery is bound to the job, leased to the signing machine and not expired, its step
+  attempt is the step's current attempt, and the machine's factory serves it. Bindings are written only by the service:
+  when it dispatches a step attempt, or when the job's coordinator sends a task with `jobId`. The project id of a
+  message never creates a binding, and tasks an orchestrating step starts get none in this version.
+- **Reads** are open to personal runners whose owner can see the project. **Writes** (create, file upload, item
+  update) are open to personal runners and to shared runners holding a binding; a shared runner gets back the id and
+  link but can't read artifacts.
+- **The job's coordinator** (the local MCP server on the machine coordinating a hands-on job, without a delivery) may
+  read, create artifacts with no step, and update items while the job hasn't ended.
+- **Refused in this version**: cloud agents (`MbusDelivery` tokens), API keys, shared-runner reads, tasks started by an
+  orchestrating step, and any caller after its lease expired or its delivery completed.
+
+### Workflow steps and tasks
+
+- `StepContext` gains optional `requiredArtifacts` (kinds the step must produce before it may succeed),
+  `verdictOutcomes` `{approved, changesNeeded}` (the outcome word for each review verdict; the service refuses a
+  settle whose outcome doesn't match the review's verdict), `closeFindings` (`blocking` | `all` | `none`: a fixing step
+  can't succeed while matching findings are `open` or `reopened`) and `maxInputRounds` (see step conversations). The
+  workflow step settings that produce them use the same names.
+- A step that must produce an artifact and settles `succeeded` without one is refused with `invalid-input` naming the
+  missing kind while the agent can still add it. If the agent has already exited, the service fails the step with "no
+  `<kind>` artifact was produced" and completes the delivery; the step's normal retry rules apply.
+- `StepInput` gains `what: "artifact"` with `artifactId`; `threadId` is the thread that produced the artifact. The
+  runner writes `.mbus/inputs/<fromStep>/<kind>.json` and a rendered `<kind>.md`, quoted as data with its author and
+  step. A runner without `artifacts-v1` never receives this input.
+- `SettleResult.refs` may carry `{kind: "artifact", id: "art_…", title?}` (`RefKinds.Artifact`).
+- `send` (and each `send_many` message) gains optional `jobId`: the job whose artifacts the receiving runner may use
+  for this task. The service accepts it only from the job's coordinator, on a job that hasn't ended. For a hands-on job
+  this is the id `ensure_job` returned.
+
+### Retention
+
+An artifact, its status row and its files expire together. When the job ends the service sets `expiresAt` to 90 days
+after the end (recordings and traces: 30 days); reopening the job clears it. A job that never ends keeps its data at
+most 180 days from the artifact's creation. Exhibits sealed under the old locked setting keep their 30 days from
+creation.
+
+### Deprecated, still working
+
+Each keeps working for at least one minor release after its replacement ships on both sides:
+
+- `StepContext.keepExhibitsLocked` and the workflow setting `keepExhibitsLocked`: services stop sending `true` once
+  artifacts are on; locked exhibits stay readable with `mbus job open` until they expire.
+- `ExhibitRef.result` and `runnerResultExhibitsV1`: under `jobArtifactsV1` the runner stops uploading its result
+  document.
+- `mbus job open`: removed once the last locked exhibit has expired.
+- Markdown deliverables served as projection threads: replaced by artifacts. Raising `X-Mbus-Min-Client-Version`
+  ends that path.
+
+## Step conversations (optional, `stepConversationsV1`)
+
+A person can talk to the agent at a workflow step: answer its open questions, give direction or push back on a
+review. The conversation is job data (see the encryption boundary above). The service advertises `stepConversationsV1`
+when it serves the routes below; a runner that can take part reports `conversations-v1`.
+
+- `ConversationTurn` (`StepConversations.cs`): `{id, stepId, author: {kind: person|agent, …, name}, text, createdAt,
+  round?, attempt?, artifactRefs[]}`. `text` is at most 16 KiB of UTF-8 and is secret-scanned by the service.
+  `JobArtifactSchemas.Validate(AddConversationTurnRequest)` checks a new turn.
+- `GET /api/w/{workspaceId}/jobs/{jobId}/steps/{stepId}/conversation` returns `ConversationTurnList` `{turns}`, oldest
+  first. `POST` the same route with `AddConversationTurnRequest` `{text, artifactRefs?}` adds a turn: people with job
+  write access, or the step's runner with `X-Mbus-Delivery` (the agent's reply). Access follows the artifact rules.
+- An agent that needs a person finishes with outcome `needs-input` (`StepOutcomes.NeedsInput`). The service offers it
+  in `allowedOutcomes` only to runners reporting `conversations-v1` and only while the step has waited fewer than
+  `maxInputRounds` times (default 10). The step then shows "Waiting for you" and holds no lease or slot.
+- Each person's message starts a new attempt of the same step (same round) with an input `what: "conversation"`
+  (`threadId` is the step's previous thread), plus the step's earlier artifacts and their statuses. The runner writes
+  `.mbus/inputs/conversation.md`, each turn quoted as data with its author. "Discuss" on a finished artifact reopens
+  its step the same way (a new round if the job has moved on; refused once the job has ended).

@@ -142,6 +142,18 @@ public static class CapabilityNames
     public const string OpenPullRequestRepositoriesV1 = "action:open-pull-request-repositories-v1";
 
     /// <summary>
+    /// The runner can produce, read and update job artifacts and read <c>artifact</c> step inputs. The service
+    /// dispatches steps that produce or receive artifacts only to runners that report it.
+    /// </summary>
+    public const string JobArtifactsV1 = "artifacts-v1";
+
+    /// <summary>
+    /// The runner can take part in a step conversation: it reads <c>conversation</c> step inputs and offers the agent a
+    /// way to reply and to finish with <c>needs-input</c>.
+    /// </summary>
+    public const string StepConversationsV1 = "conversations-v1";
+
+    /// <summary>
     /// The kinds a machine's owner may add from the dashboard (the original issue). The others (<c>os:</c>, <c>agent:</c>, <c>tool:</c>) are
     /// only what <c>mbus</c> finds on the machine, so an added one can never pass for them.
     /// </summary>

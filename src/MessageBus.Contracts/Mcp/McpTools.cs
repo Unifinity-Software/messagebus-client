@@ -215,6 +215,13 @@ public sealed record SendInput
     /// <summary>The project; defaults to the project this session last ensured or its assigned runner task's project.</summary>
     public string? ProjectId { get; init; }
 
+    /// <summary>
+    /// The job whose artifacts the receiving runner may read and write for this task. Only the job's coordinator may set
+    /// it, on a job that hasn't ended, and only with <see cref="Messaging.WorkflowCapabilities.JobArtifacts"/>; the project
+    /// alone never grants that access.
+    /// </summary>
+    public string? JobId { get; init; }
+
     /// <summary>Post into this existing thread (a reply or follow-up) instead of starting one.</summary>
     public string? ThreadId { get; init; }
 
