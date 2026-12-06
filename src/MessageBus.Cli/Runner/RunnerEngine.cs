@@ -590,17 +590,22 @@ public sealed class RunnerEngine : IAsyncDisposable
             inventory = inventory with { Agents = [.. found.Where(a => a.Account is null)], Capabilities = [.. inventory.Capabilities.Where(capability => !unavailable.Contains(capability))] };
         }
         const string actionPrefix = "action";
-        var workflows = await _service.SupportsWorkflowsAsync(cancellationToken).ConfigureAwait(false);
+        var service = await _service.CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
+        var workflows = service.Contains(WorkflowCapabilities.Workflows, StringComparer.Ordinal);
         var actionCapabilities = workflows
             ? _actions.AvailableKinds().Select(kind => CapabilityNames.Format(actionPrefix, kind))
                 .Append(CapabilityNames.RunCommandVariablesV1).Append(CapabilityNames.RunCommandSecretsV1).ToList()
             : [];
         if (actionCapabilities.Contains(CapabilityNames.Format(actionPrefix, RunnerActionKinds.OpenPullRequest)))
             actionCapabilities.Add(CapabilityNames.OpenPullRequestRepositoriesV1);
+        // What this runner can do with job data, reported only to a service that keeps it.
+        string[] jobData = [CapabilityNames.JobArtifactsV1, CapabilityNames.StepConversationsV1];
+        if (workflows && service.Contains(WorkflowCapabilities.JobArtifacts, StringComparer.Ordinal)) actionCapabilities.Add(CapabilityNames.JobArtifactsV1);
+        if (workflows && service.Contains(WorkflowCapabilities.StepConversations, StringComparer.Ordinal)) actionCapabilities.Add(CapabilityNames.StepConversationsV1);
         inventory = inventory with
         {
             Capabilities = [.. inventory.Capabilities.Where(capability =>
-                !capability.StartsWith(actionPrefix + ":", StringComparison.OrdinalIgnoreCase)), .. actionCapabilities],
+                !capability.StartsWith(actionPrefix + ":", StringComparison.OrdinalIgnoreCase) && !jobData.Contains(capability)), .. actionCapabilities],
             SecretNames = workflows ? RunnerSecretNames() : null,
         };
         // the original issue: with the stored agent sign-ins, as the agents see them.

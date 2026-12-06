@@ -125,6 +125,11 @@ internal static class ContractSamples
     {
         Id = "F2", Status = ItemStatuses.Fixed, FixedIn = "a1b2c3d", Note = "Compared in UTC.", Answer = "Yes, UTC.", FromTurn = "turn_1",
     };
+    private static readonly AddArtifactInput AddArtifact = new()
+    {
+        JobId = "job_demo", Kind = JobArtifactKinds.Design, Title = "Due dates design", Summary = "Store dates in UTC.",
+        Data = JsonDocument.Parse("""{"decisions":[{"title":"Time zone","choice":"UTC","why":"One clock."}]}""").RootElement.Clone(), Body = "# Design", Files = ["docs/flow.svg"], Supersedes = "art_design1",
+    };
     private static readonly ConversationTurn Turn = new()
     {
         Id = "turn_1", StepId = "design", Author = Reviewer with { Kind = ArtifactAuthorKinds.Person }, Text = "Use UTC.", CreatedAt = T,
@@ -652,6 +657,13 @@ internal static class ContractSamples
         Turn,
         new AddConversationTurnRequest { Text = "Use UTC.", ArtifactRefs = ["art_design1"] },
         new ConversationTurnList { Turns = [Turn] },
+        AddArtifact,
+        new AddArtifactResult { Id = "art_review2", Kind = JobArtifactKinds.Review, Title = "Review of due dates", Url = "https://example.com/w/w101/jobs/job_demo/artifacts/art_review2", Origin = ArtifactOrigins.Prose },
+        new ListArtifactsInput { JobId = "job_demo", StepId = "review", Kind = JobArtifactKinds.Review, Round = 2 },
+        new ReadArtifactInput { JobId = "job_demo", Id = "art_review2" },
+        new UpdateItemsInput { JobId = "job_demo", ArtifactId = "art_review2", Items = [Update] },
+        new UpdateItemsResult { ArtifactId = "art_review2", Items = new Dictionary<string, ItemStatus> { ["F2"] = FindingStatus }, Etag = "W/\"2\"", Skipped = ["F1"], Notice = "F1 changed first." },
+        new ReplyInput { Text = "Which time zone?", ArtifactRefs = ["art_design1"] },
         CommandAction,
         CommandSecret,
         PullRequestAction,
@@ -731,7 +743,7 @@ internal static class ContractSamples
         new InboxResult { Messages = [Received] },
         new ProgressInput { ThreadId = Thr, DeliveryId = Dlv, LeaseId = "lease_example", Message = "Running tests", Percent = 60, Request = CodeRequest },
         new ProgressResult { LeaseExpiresAt = T.AddMinutes(30), CancelRequested = true },
-        new SettleInput { ThreadId = Thr, DeliveryId = Dlv, Attempt = 2, LeaseId = "lease_example", Friction = [Friction], Result = Result, Reply = PlainBody, SealedReply = Sealed, ReplyOnly = true, FrictionOnly = true, Attach = [AttachSpec], Attachments = [Attachment] },
+        new SettleInput { ThreadId = Thr, DeliveryId = Dlv, Attempt = 2, LeaseId = "lease_example", Friction = [Friction], Result = Result, Reply = PlainBody, SealedReply = Sealed, ReplyOnly = true, FrictionOnly = true, Attach = [AttachSpec], Attachments = [Attachment], Artifact = AddArtifact },
         new FetchAttachmentInput { ThreadId = Thr, AttachmentId = Att, DeliveryId = Dlv, Repository = "/src/app", Into = "refs/remotes/mbus/feature", Path = "/tmp/a.patch" },
         new FetchAttachmentResult { AttachmentId = Att, Format = AttachmentFormat.GitBundle, Commit = "0123abcd", Ref = "refs/remotes/mbus/feature", Path = "/tmp/a.patch" },
         new SettleOutput { Status = ThreadStatus.Replied, ReplyMessageId = Msg },

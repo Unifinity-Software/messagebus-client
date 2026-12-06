@@ -314,7 +314,10 @@ internal sealed class AgentRun
             var prompt = "";
             if (_action is null)
             {
-                prompt = Resume is null ? TaskPrompt.Build(Delivery, _s.Host.MachineName, _restricted) : TaskPrompt.BuildResume(Delivery, _s.Host.MachineName);
+                // A step against a service that keeps job artifacts records what it produces as artifacts.
+                var jobArtifacts = Resume is null && Delivery.StepContext is not null
+                    && (await _s.Service.CapabilitiesAsync(_stop.Token).ConfigureAwait(false)).Contains(WorkflowCapabilities.JobArtifacts, StringComparer.Ordinal);
+                prompt = Resume is null ? TaskPrompt.Build(Delivery, _s.Host.MachineName, _restricted, jobArtifacts) : TaskPrompt.BuildResume(Delivery, _s.Host.MachineName);
                 if (verifier is not null && !NodeVerification.IsReview(Delivery))
                     prompt += $"\n\nFor required verification, commit your result on the current {NodeVerification.Branch} branch. "
                         + "Keep the approved package manifest, lockfile and Git attributes unchanged. Settle with your reply. The runner returns the checked commit.";

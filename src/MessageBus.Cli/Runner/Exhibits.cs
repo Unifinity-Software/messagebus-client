@@ -45,13 +45,30 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
     /// <summary>The successfully uploaded exhibits to include in the step's settle refs.</summary>
     public IReadOnlyList<Ref> References { get { lock (_references) return _references.ToArray(); } }
 
+    /// <summary>
+    /// The agent's task, when the agent's own <c>add_exhibit</c> calls come through here: with
+    /// <see cref="WorkflowCapabilities.JobArtifacts"/>, a document, plan, diagram or other file becomes a document
+    /// artifact holding it, recorded in <see cref="Artifacts"/>. Null for a runner action's folder pickup.
+    /// </summary>
+    internal string? DeliveryId { get; init; }
+
+    /// <summary>Where artifacts made from exhibits are recorded for the run's settle.</summary>
+    internal RunArtifacts? Artifacts { get; init; }
+
     internal static Exhibits? Create(LocalServerOptions options, StepContext? step, string workingDirectory) =>
         step is null ? null : new Exhibits(options.Http, options.WorkspaceId!, step, workingDirectory, async ct =>
         {
             using var keys = new MachineKeys(options.Http, options.WorkspaceId!, options.MachineId,
                 options.ConfigDirectory, options.Log, options.Time, options.MachineKeyPem);
             return await keys.RecipientAsync(null, ct).ConfigureAwait(false);
-        }, options.TempDirectory!);
+        }, options.TempDirectory!)
+        {
+            DeliveryId = options.Delivery is { } delivery ? options.Scope?.DeliveryId ?? delivery.DeliveryId : null,
+            Artifacts = options.Artifacts,
+        };
+
+    /// <summary>Whether the service keeps job artifacts, which replace the runner's result document.</summary>
+    internal Task<bool> JobArtifactsAsync(CancellationToken ct) => TargetCapabilities.SupportsAsync(http, WorkflowCapabilities.JobArtifacts, ct);
 
     /// <summary>Uploads one file immediately, returning its stored id and display metadata.</summary>
     public async Task<Ref> UploadAsync(string path, string? caption = null, string? kind = null, CancellationToken ct = default)
@@ -136,6 +153,9 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             if (!await TargetCapabilities.SupportsWorkflowsAsync(http, ct).ConfigureAwait(false))
                 throw McpToolException.Unavailable("The service does not support workflow exhibits.");
             var locked = step.KeepExhibitsLocked == true;
+            if (!runnerResult && !locked && DeliveryId is { } deliveryId && kind is "document" or "plan" or "diagram" or "file"
+                && await JobArtifactsAsync(ct).ConfigureAwait(false))
+                return await DocumentArtifactAsync(deliveryId, file, name, mediaType, caption, kind, ct).ConfigureAwait(false);
             // Sealing uses scratch storage, never an in-memory copy of a potentially large recording.
             await using var sealedFile = locked ? new FileStream(Path.Combine(tempDirectory, "exhibit-" + Guid.NewGuid().ToString("N")),
                 FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.DeleteOnClose) : null;
@@ -172,6 +192,25 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             return reference;
         }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// A document, plan, diagram or other file the agent attached, kept as a document artifact holding it (job data,
+    /// like the artifact): uploaded through the job-level exhibit route under the task's delivery, then attached.
+    /// Recordings, traces and screenshots stay plain step exhibits.
+    /// </summary>
+    private async Task<Ref> DocumentArtifactAsync(string deliveryId, Stream file, string name, string mediaType, string? caption, string kind, CancellationToken ct)
+    {
+        var title = (string.IsNullOrWhiteSpace(caption) ? name : caption).Trim();
+        if (title.Length > JobArtifactSchemas.MaxTitleLength) title = title[..JobArtifactSchemas.MaxTitleLength];
+        var client = new JobArtifactsClient(http, workspaceId, deliveryId);
+        var exhibitId = await client.UploadAsync(step.JobId, file, name, mediaType, kind, caption, step.Round, ct).ConfigureAwait(false);
+        var view = await client.CreateAsync(step.JobId, new CreateJobArtifactRequest
+        {
+            Kind = JobArtifactKinds.Document, Title = title, Files = [new ArtifactFileAttach { ExhibitId = exhibitId, Caption = caption }],
+        }, "", ct).ConfigureAwait(false);
+        Artifacts?.Add(new AddArtifactResult { Id = view.Artifact.Id, Kind = view.Artifact.Kind, Title = view.Artifact.Title, Url = view.Url });
+        return new Ref { Kind = RefKinds.Artifact, Id = view.Artifact.Id, Title = view.Artifact.Title, Url = view.Url };
     }
 
     /// <summary>Uploads every file left in a command's exhibits folder, using each file name as its caption.</summary>

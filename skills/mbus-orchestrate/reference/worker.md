@@ -123,6 +123,12 @@ steps own publication and merge. The service follows the outcome to the next ste
      this machine on `<branch>`; the orchestrator will follow up.
    - Review tasks: no code; put the verdict and each finding (file, line, why, fix) in `reply`,
      blocking findings first.
+   - **When your mbus tools include `add_artifact`**, record what you produce there instead of as
+     Markdown: a review (verdict and findings), a design, a plan, a test report or a document. If it
+     refuses the call, fix the `field` it names and call again. A task that hands you findings
+     (`.mbus/inputs/<step>/review.md`) wants each one marked with `update_items`: `fixed` with the
+     commit, or `wont-fix-proposed` with the reason. Never more than that; a person or the next
+     review decides the rest.
 
 Never approve or merge a pull request, push to a default branch, force-push a branch this task
 didn't create, or put a credential in a message.

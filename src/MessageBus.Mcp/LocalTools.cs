@@ -61,6 +61,8 @@ internal sealed partial class LocalTools : IAsyncDisposable
     private readonly SentCode _sentCode;
     // the original issue: attachment id to fetched commit, persisted beside sent-code.json.
     private readonly SentCode _fetchedCode;
+    // Artifacts this run (shared by every connection to the run's tools) or this session recorded.
+    private readonly RunArtifacts _artifacts;
 
     internal string? CoordinatorInboxId => _session?.InboxId;
 
@@ -75,6 +77,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
         _proposalCoordinatorRecordId = options.Session?.CoordinatorRecordId;
         _sentCode = new SentCode(options.ConfigDirectory, options.Time);
         _fetchedCode = new SentCode(options.ConfigDirectory, options.Time, "fetched-code.json");
+        _artifacts = options.Artifacts ?? new RunArtifacts();
     }
 
     public async Task<CallToolResult> CallAsync(string? clientName, string name, IDictionary<string, JsonElement>? arguments, CancellationToken ct)
@@ -113,6 +116,12 @@ internal sealed partial class LocalTools : IAsyncDisposable
             if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.Factories
                 && !await FactoriesSupportedAsync(ct))
                 return McpToolCatalog.Error(new McpError { Code = McpErrorCodes.Unsupported, Message = FactoriesUnavailable });
+            if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.JobArtifacts
+                && !await ArtifactsSupportedAsync(ct))
+                return McpToolCatalog.Error(new McpError { Code = McpErrorCodes.Unsupported, Message = ArtifactsUnavailable });
+            if (McpToolCatalog.Find(name)?.Features == McpCatalogFeatures.StepConversations
+                && !await ConversationsSupportedAsync(ct))
+                return McpToolCatalog.Error(new McpError { Code = McpErrorCodes.Unsupported, Message = ConversationsUnavailable });
             using var git = Git.PrepareWith(_o.PrepareGit);
             _clientKind ??= AgentKindOf(clientName);
             _agent ??= _o.Agent ?? _o.Session?.AgentId ?? Delivery?.AgentId ?? _clientKind;
@@ -135,6 +144,11 @@ internal sealed partial class LocalTools : IAsyncDisposable
                 McpToolNames.RulesSearch => Ok(await RulesSearchAsync(Read<RulesSearchInput>(arguments), ct)),
                 McpToolNames.RulesPropose => Ok(await RulesProposeAsync(Read<RulesProposeInput>(arguments), ct)),
                 McpToolNames.ListFactories => Ok(await ListFactoriesAsync(ct)),
+                McpToolNames.AddArtifact => Ok(await AddArtifactAsync(Read<AddArtifactInput>(arguments), ct)),
+                McpToolNames.ListArtifacts => Ok(await ListArtifactsAsync(Read<ListArtifactsInput>(arguments), ct)),
+                McpToolNames.ReadArtifact => Ok(await ReadArtifactAsync(Read<ReadArtifactInput>(arguments), ct)),
+                McpToolNames.UpdateItems => Ok(await UpdateItemsAsync(Read<UpdateItemsInput>(arguments), ct)),
+                McpToolNames.Reply => Ok(await ReplyAsync(Read<ReplyInput>(arguments), ct)),
                 McpToolNames.FindJob => await PassThroughAsync(McpToolNames.FindProject, arguments, ct),
                 McpToolNames.EnsureProject or McpToolNames.EnsureJob => Ok(await EnsureProjectAsync(Read<EnsureProjectInput>(arguments), ct)),
                 McpToolNames.FetchAttachment => Ok(await FetchAttachmentAsync(Read<FetchAttachmentInput>(arguments), ct)),
@@ -382,6 +396,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
     {
         if (input.Verification is not null)
             await RequireVerifiedSendAsync(McpToolNames.SendVerified, ct);
+        await RequireJobBindingAsync([(input.JobId, "jobId")], ct);
         var bundles = new List<SentBundle>();
         var tool = input.Verification is null ? McpToolNames.Send : McpToolNames.SendVerified;
         var sent = await ForwardAsync<SendInput, SendResult>(tool, await PrepareAsync(WithSessionReplyTo(input), null, ct, bundles), ct);
@@ -395,6 +410,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
         if (input.Messages is not { Count: > 0 }) throw McpToolException.Invalid("messages", "Send between 1 and 100 messages.");
         if (input.Messages.Any(message => message.Verification is not null))
             await RequireVerifiedSendAsync(McpToolNames.SendManyVerified, ct);
+        await RequireJobBindingAsync(input.Messages.Select((message, i) => (message?.JobId, $"messages[{i}].jobId")), ct);
         var project = input.ProjectId;
         var prepared = new List<SendInput>();
         var parents = new Dictionary<string, StatusResult>(StringComparer.Ordinal);
@@ -1292,7 +1308,10 @@ internal sealed partial class LocalTools : IAsyncDisposable
         if (input.Result is null) throw McpToolException.Invalid("result", "Give a result.");
         input = input with { Result = input.Result with { Outcome = null, Outputs = input.Result.Outputs ?? TopLevelOutputs(arguments) } };
         if (!runnerTask)
+        {
+            if (input.Artifact is not null) await RecordSettleArtifactsAsync(input, null, runnerTask: false, ct);
             return await SettleCoreAsync(input, runnerTask: false, ct);
+        }
 
         string? outcome = null;
         if (Delivery!.StepContext is { } step)
@@ -1314,6 +1333,7 @@ internal sealed partial class LocalTools : IAsyncDisposable
             if (outcome is null ? succeeded : !allowed.Contains(outcome, StringComparer.Ordinal))
                 throw McpToolException.Invalid("outcome", outcomeGuidance);
         }
+        await RecordSettleArtifactsAsync(input, outcome, runnerTask: true, ct);
 
         // A pinned settle must clear any fallback written by an earlier call.
         await _runnerSettleGate.WaitAsync(ct);
@@ -1339,13 +1359,15 @@ internal sealed partial class LocalTools : IAsyncDisposable
 
     private async Task<SettleOutput> SettleCoreAsync(SettleInput input, bool runnerTask, CancellationToken ct)
     {
-        input = ClearExhibitResultMarkers(input) with { Attempt = TrustedAttempt(input), LeaseId = null };
-        if (IsRunnerTask(input.ThreadId, input.DeliveryId) && _o.ExhibitRefs?.Invoke() is { Count: > 0 } exhibits)
+        input = ClearExhibitResultMarkers(input) with { Attempt = TrustedAttempt(input), LeaseId = null, Artifact = null };
+        if (IsRunnerTask(input.ThreadId, input.DeliveryId)
+            && (_o.ExhibitRefs?.Invoke() ?? []).Concat(_artifacts.References).ToList() is { Count: > 0 } exhibits)
         {
+            // Exhibits and artifacts this run recorded, as the service stored them; the agent's copies of them are replaced.
             var refs = input.Result.Refs ?? [];
             input = input with { Result = input.Result with
             {
-                Refs = [.. refs.Where(r => !exhibits.Any(e => r.Kind == RefKinds.Exhibit && r.Id == e.Id)), .. exhibits],
+                Refs = [.. refs.Where(r => !exhibits.Any(e => r.Kind == e.Kind && r.Id == e.Id)), .. exhibits],
             } };
         }
         var fullBundleFriction = runnerTask && input.Attach?.Any(spec => spec?.Format == AttachmentFormat.GitBundle) == true

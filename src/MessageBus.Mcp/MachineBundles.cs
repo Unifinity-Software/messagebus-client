@@ -50,6 +50,33 @@ public sealed class MachineBundles : IDisposable
     /// <summary>Longest single inbox call while waiting for earlier history; the wait is made of several.</summary>
     public TimeSpan PollChunk { get; init; } = TimeSpan.FromSeconds(50);
 
+    /// <summary>
+    /// Reads an <see cref="StepInputKinds.Artifact"/> input with its item statuses, under the task's delivery
+    /// (<see cref="WorkflowCapabilities.JobArtifacts"/>). Artifacts are job data, so there is nothing to decrypt.
+    /// </summary>
+    public async Task<JobArtifactView> ReadStepArtifactAsync(TaskDelivery delivery, StepInput input, CancellationToken ct)
+    {
+        if (delivery.Envelope.WorkspaceId != _workspaceId || delivery.StepContext is not { } step)
+            throw new InvalidOperationException("The step input belongs to another workspace or no workflow step.");
+        if (string.IsNullOrWhiteSpace(input.ArtifactId)) throw new InvalidOperationException("The artifact input names no artifact.");
+        if (!await TargetCapabilities.SupportsAsync(_api, WorkflowCapabilities.JobArtifacts, ct))
+            throw new InvalidOperationException("The service does not confirm support for job artifacts.");
+        var view = await new JobArtifactsClient(_api, _workspaceId, delivery.DeliveryId).ReadAsync(step.JobId, input.ArtifactId, ct);
+        if (view.Artifact.Id != input.ArtifactId || view.Artifact.JobId != step.JobId)
+            throw new InvalidOperationException("The service returned a different artifact.");
+        return view;
+    }
+
+    /// <summary>Reads a <see cref="StepInputKinds.Conversation"/> input: the step's conversation so far, oldest first.</summary>
+    public async Task<ConversationTurnList> ReadStepConversationAsync(TaskDelivery delivery, StepInput input, CancellationToken ct)
+    {
+        if (delivery.Envelope.WorkspaceId != _workspaceId || delivery.StepContext is not { } step)
+            throw new InvalidOperationException("The step input belongs to another workspace or no workflow step.");
+        if (!await TargetCapabilities.SupportsAsync(_api, WorkflowCapabilities.StepConversations, ct))
+            throw new InvalidOperationException("The service does not confirm support for step conversations.");
+        return await new JobArtifactsClient(_api, _workspaceId, delivery.DeliveryId).ReadConversationAsync(step.JobId, input.FromStep, ct);
+    }
+
     /// <summary>Reads the latest result reply with this machine's keys, retaining sealed attachment metadata for download.</summary>
     public async Task<ReceivedMessage?> ReadStepResultAsync(TaskDelivery delivery, StepInput input, CancellationToken ct)
     {

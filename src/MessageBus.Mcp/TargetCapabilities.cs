@@ -21,7 +21,11 @@ public static class TargetCapabilities
     /// As <see cref="SupportsAsync"/>, but null when the service couldn't be asked (unreachable, an error status or an
     /// answer that isn't the service's), so a caller can fall back to what it last knew.
     /// </summary>
-    public static async Task<bool?> TrySupportsAsync(HttpClient http, string capability, CancellationToken ct)
+    public static async Task<bool?> TrySupportsAsync(HttpClient http, string capability, CancellationToken ct) =>
+        await TryListAsync(http, ct).ConfigureAwait(false) is { } capabilities ? capabilities.Contains(capability, StringComparer.Ordinal) : null;
+
+    /// <summary>Every capability the service advertises, read fresh; null when it couldn't be asked (as <see cref="TrySupportsAsync"/>).</summary>
+    public static async Task<IReadOnlyList<string>?> TryListAsync(HttpClient http, CancellationToken ct)
     {
         try
         {
@@ -31,7 +35,7 @@ public static class TargetCapabilities
             if (!response.IsSuccessStatusCode) return null;
             var info = MessageBusJson.Deserialize<ServerCapabilitiesResponse>(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
             if (info is not { Product: "messagebus.ai", Capabilities: { } capabilities }) return null;
-            return capabilities.All(value => value is not null) && capabilities.Contains(capability, StringComparer.Ordinal);
+            return capabilities.All(value => value is not null) ? capabilities : [];
         }
         catch (Exception e) when (e is HttpRequestException or JsonException || e is OperationCanceledException && !ct.IsCancellationRequested)
         {

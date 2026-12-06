@@ -107,6 +107,12 @@ internal sealed partial class LocalTools
             features |= McpCatalogFeatures.Factories;
         if (allowed.Contains(McpToolNames.RestartJob) && await JobRestartSupportedAsync(ct))
             features |= McpCatalogFeatures.SignedJobRestart;
+        // send's jobId and settle's artifact belong to the artifact feature too.
+        if (allowed.Overlaps([McpToolNames.Send, McpToolNames.SendMany, McpToolNames.Settle, .. McpToolNames.ArtifactTools])
+            && await ArtifactsSupportedAsync(ct))
+            features |= McpCatalogFeatures.JobArtifacts;
+        if (allowed.Contains(McpToolNames.Reply) && await ConversationsSupportedAsync(ct))
+            features |= McpCatalogFeatures.StepConversations;
         return McpToolCatalog.Tools(local: true, allowed, features);
     }
 

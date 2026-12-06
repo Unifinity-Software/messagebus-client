@@ -101,6 +101,19 @@ public static class McpToolNames
     public const string RulesPropose = "rules_propose";
     /// <summary>List the factories the caller can see.</summary>
     public const string ListFactories = "list_factories";
+    /// <summary>Record a job artifact (<see cref="AddArtifactInput"/>). Local server only: it checks, scans and uploads files from this machine.</summary>
+    public const string AddArtifact = "add_artifact";
+    /// <summary>List a job's artifacts.</summary>
+    public const string ListArtifacts = "list_artifacts";
+    /// <summary>Read one job artifact with its item statuses.</summary>
+    public const string ReadArtifact = "read_artifact";
+    /// <summary>Change the statuses of an artifact's findings, tasks or open questions.</summary>
+    public const string UpdateItems = "update_items";
+    /// <summary>Post the agent's turn in a workflow step's conversation.</summary>
+    public const string Reply = "reply";
+
+    /// <summary>The job artifact tools.</summary>
+    public static IReadOnlyList<string> ArtifactTools { get; } = [AddArtifact, ListArtifacts, ReadArtifact, UpdateItems];
 
     /// <summary>Every tool name.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -109,11 +122,13 @@ public static class McpToolNames
         EnsureProject, FindProject, CompleteProject, Directory, DescribeRole, Subscribe, FetchAttachment, Retry,
         RequestApproval, WaitApproval, OpenInbox, SendVerified, SendManyVerified, ProposeRole, GetRoleProposal, WaitRoleProposal,
         ListWorkflows, StartJob, JobStatus, RestartJob, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose, ListFactories,
+        AddArtifact, ListArtifacts, ReadArtifact, UpdateItems, Reply,
     ];
 
     /// <summary>Tools only the local <c>mbus mcp</c> server has (the remote endpoint can't decrypt or touch this machine's files).</summary>
     public static IReadOnlyList<string> LocalOnly { get; } =
-        [FetchAttachment, Retry, ProposeRole, GetRoleProposal, WaitRoleProposal, ListWorkflows, StartJob, JobStatus, RestartJob, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose];
+        [FetchAttachment, Retry, ProposeRole, GetRoleProposal, WaitRoleProposal, ListWorkflows, StartJob, JobStatus, RestartJob, FindJob, EnsureJob, CompleteJob, RulesSearch, RulesPropose,
+         AddArtifact, ListArtifacts, ReadArtifact, UpdateItems, Reply];
 
     /// <summary>Tools that require a hosted service implementation and are never exposed by the local server.</summary>
     public static IReadOnlyList<string> ServiceOnly { get; } = [SendVerified, SendManyVerified];
@@ -563,6 +578,12 @@ public sealed record SettleInput
 
     /// <summary>Set by the local tool when it created an answer solely to hold encrypted friction notes; never deliver it.</summary>
     public bool FrictionOnly { get; init; }
+
+    /// <summary>
+    /// Local server only, with <see cref="Messaging.WorkflowCapabilities.JobArtifacts"/>: one artifact to record before
+    /// settling (as <c>add_artifact</c> would), added to the result's refs. Never forwarded to the service.
+    /// </summary>
+    public AddArtifactInput? Artifact { get; init; }
 }
 
 /// <summary>Result of <c>settle</c>.</summary>

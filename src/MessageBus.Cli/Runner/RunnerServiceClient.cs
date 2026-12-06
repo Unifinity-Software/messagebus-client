@@ -30,6 +30,9 @@ public interface IRunnerServiceClient
     /// <summary>Whether the configured service advertises workflow support.</summary>
     Task<bool> SupportsWorkflowsAsync(CancellationToken cancellationToken) => Task.FromResult(false);
 
+    /// <summary>Every capability the configured service advertises; empty when it couldn't be asked.</summary>
+    Task<IReadOnlyList<string>> CapabilitiesAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<string>>([]);
+
     /// <summary>This machine's work policy (the original issue); null when the service doesn't say (one older than the original issue).</summary>
     Task<RunnerWorkPolicy?> PolicyAsync(CancellationToken cancellationToken) => Task.FromResult<RunnerWorkPolicy?>(null);
 
@@ -104,6 +107,10 @@ public sealed class HttpRunnerServiceClient(HttpClient http) : IRunnerServiceCli
     /// <inheritdoc />
     public Task<bool> SupportsWorkflowsAsync(CancellationToken cancellationToken) =>
         MessageBus.Mcp.TargetCapabilities.SupportsWorkflowsAsync(http, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<string>> CapabilitiesAsync(CancellationToken cancellationToken) =>
+        await MessageBus.Mcp.TargetCapabilities.TryListAsync(http, cancellationToken).ConfigureAwait(false) ?? [];
 
     /// <inheritdoc />
     public async Task<RunnerWorkPolicy?> PolicyAsync(CancellationToken cancellationToken)

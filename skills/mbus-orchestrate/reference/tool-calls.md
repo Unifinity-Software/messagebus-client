@@ -217,6 +217,22 @@ Send work that also changes code under another type, so its agent counts as an a
   resend without the exclusion on your own; tell the user (they can add an agent to the role, or
   agree to a review by the author) and record the step as not passed until they decide.
 
+### Job artifacts
+
+Only when your tools list `add_artifact` (the service keeps job artifacts), and only for a hands-on
+job you coordinate: a workflow's Orchestrate step sends without `jobId`. Send each task with
+`"jobId"` set to the job's id (for a hands-on job, the project id `ensure_job` returned), so the
+agent records its review, design, plan or test report on the job, where people see them:
+
+```json
+send { "to": "role:code-reviewer", "type": "task.review.code", "projectId": "prj_…", "jobId": "prj_…", … }
+```
+
+Read what came back with `list_artifacts { "kind": "review" }` and `read_artifact { "id": "art_…" }`
+rather than parsing replies; settle refs name them (`{"kind": "artifact", "id": "art_…"}`). Record
+your own plan with `add_artifact { "kind": "plan", … }`, and mark findings a fix addressed with
+`update_items` (`fixed` or `wont-fix-proposed` only; a person accepts a won't-fix).
+
 ## Waiting
 
 ```json

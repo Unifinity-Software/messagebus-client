@@ -16,6 +16,14 @@ public interface IBundleSource
     Task<ReceivedMessage?> ReadStepResultAsync(TaskDelivery delivery, StepInput input, CancellationToken cancellationToken) =>
         Task.FromResult<ReceivedMessage?>(null);
 
+    /// <summary>Reads an <c>artifact</c> step input with its item statuses, or null when this source can't.</summary>
+    Task<JobArtifactView?> ReadStepArtifactAsync(TaskDelivery delivery, StepInput input, CancellationToken cancellationToken) =>
+        Task.FromResult<JobArtifactView?>(null);
+
+    /// <summary>Reads a <c>conversation</c> step input (the step's conversation so far), or null when this source can't.</summary>
+    Task<ConversationTurnList?> ReadStepConversationAsync(TaskDelivery delivery, StepInput input, CancellationToken cancellationToken) =>
+        Task.FromResult<ConversationTurnList?>(null);
+
     /// <summary>Downloads and decrypts a result attachment to the supplied path, or returns null when unavailable.</summary>
     Task<string?> FetchStepAttachmentAsync(AttachmentRef attachment, string path, CancellationToken cancellationToken) =>
         Task.FromResult<string?>(null);

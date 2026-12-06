@@ -127,7 +127,7 @@ internal sealed partial class LocalTools
     }
 
     /// <summary>The service's refusal text and optional field, with a fallback for short plain-text bodies.</summary>
-    private static async Task<(string? Message, string? Field)> ServiceErrorAsync(HttpResponseMessage response, CancellationToken ct)
+    internal static async Task<(string? Message, string? Field)> ServiceErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
         var text = (await response.Content.ReadAsStringAsync(ct)).Trim();
         if (text.Length == 0) return default;

@@ -40,9 +40,15 @@ internal static class StepInputs
         IReadOnlyList<PreparedPullRequestBranch> pullRequestBranches = [];
         var pullRequestSource = delivery.RunnerAction?.OpenPullRequest?.BranchFrom;
         var prepared = new List<(StepInput Input, MessageBus.Contracts.Mcp.ReceivedMessage Result)>();
+        var records = new List<StepInput>();
         foreach (var input in delivery.StepContext?.Inputs ?? [])
         {
             if (input.What == "work-item") continue;
+            if (input.What is StepInputKinds.Artifact or StepInputKinds.Conversation)
+            {
+                records.Add(input);
+                continue;
+            }
             if (input.What is not ("result" or "branch"))
             {
                 workspace.GitLog?.Invoke($"Ignoring step input '{input.What}' from '{input.FromStep}'.");
@@ -144,7 +150,59 @@ internal static class StepInputs
                 throw new UnreadableStepInputException(input.FromStep, ex);
             }
         }
+        // Job data (artifacts, the step's conversation) after everything else, under names nothing else takes.
+        foreach (var input in records)
+        {
+            try
+            {
+                SafeName(input.FromStep);
+                if (input.What == StepInputKinds.Conversation)
+                {
+                    var turns = source is null ? null : await source.ReadStepConversationAsync(delivery, input, ct).ConfigureAwait(false);
+                    if (turns is null) throw new IOException("The step's conversation is unavailable.");
+                    EnsureDirectory(workspace.WorkTree, ".mbus", "inputs");
+                    await ExcludeAsync(workspace, ct).ConfigureAwait(false);
+                    files.Add(await WriteFreeAsync(Path.Combine(workspace.WorkTree, ".mbus", "inputs"), ".mbus/inputs", "conversation", ".md",
+                        ArtifactInputs.Conversation(delivery.StepContext!, turns), ct).ConfigureAwait(false));
+                    continue;
+                }
+                var view = source is null ? null : await source.ReadStepArtifactAsync(delivery, input, ct).ConfigureAwait(false);
+                if (view is null) throw new IOException("The artifact is unavailable.");
+                // A reader skips kinds it doesn't know.
+                if (!JobArtifactKinds.All.Contains(view.Artifact.Kind))
+                {
+                    workspace.GitLog?.Invoke($"Ignoring a {view.Artifact.Kind} artifact from '{input.FromStep}'.");
+                    continue;
+                }
+                var directory = Path.Combine(workspace.WorkTree, ".mbus", "inputs", input.FromStep);
+                EnsureDirectory(workspace.WorkTree, ".mbus", "inputs", input.FromStep);
+                await ExcludeAsync(workspace, ct).ConfigureAwait(false);
+                var relative = $".mbus/inputs/{input.FromStep}";
+                var json = await WriteFreeAsync(directory, relative, view.Artifact.Kind, ".json", MessageBusJson.Serialize(view), ct).ConfigureAwait(false);
+                files.Add(json);
+                files.Add(await WriteFreeAsync(directory, relative, Path.GetFileNameWithoutExtension(json), ".md",
+                    ArtifactInputs.Render(view, input.FromStep), ct).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new UnreadableStepInputException(input.FromStep, ex);
+            }
+        }
         return new PreparedStepInputs(files, branches, branchReport, pullRequestNotes) { RepositoryBranches = pullRequestBranches };
+    }
+
+    /// <summary>Writes <paramref name="text"/> as <c>name.ext</c>, or <c>name-2.ext</c> and so on when that is taken; returns its relative path.</summary>
+    private static async Task<string> WriteFreeAsync(string directory, string relative, string name, string extension, string text, CancellationToken ct)
+    {
+        for (var n = 1; ; n++)
+        {
+            var file = (n == 1 ? name : $"{name}-{n}") + extension;
+            var path = Path.Combine(directory, file);
+            if (File.Exists(path) || Directory.Exists(path)) continue;
+            EnsureNewFile(path);
+            await File.WriteAllTextAsync(path, text, ct).ConfigureAwait(false);
+            return relative + "/" + file;
+        }
     }
 
     private static void SafeName(string name)
