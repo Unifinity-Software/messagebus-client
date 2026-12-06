@@ -119,9 +119,9 @@ send {
 }
 ```
 
-A task briefed to push and open a pull request also gets `{ "kind": "repository", "repo":
-"<owner>/<repo>" }` in `refs`: from it the runner asks the service for that repository's
-short-lived token.
+Every dependent task and every task briefed to push and open a pull request includes
+`{ "kind": "repository", "repo": "<owner>/<repo>" }` in `refs`. The runner uses it to
+request a short-lived token for that repository.
 
 `details` (Markdown) always has these sections, filled from the work item, never invented:
 
@@ -200,7 +200,8 @@ reviewed branch.
 send_many { "projectId": "prj_…", "messages": [
   { "to": "role:backend-developer", "type": "task.implement", "labels": { "task": "T1" }, … },
   { "to": "role:frontend-developer", "type": "task.implement", "labels": { "task": "T2" }, … },
-  { "to": "role:docs-writer", "type": "task.docs", "labels": { "task": "T3" }, "dependsOn": ["T1-review"], … }
+  { "to": "role:docs-writer", "type": "task.docs", "labels": { "task": "T3" },
+    "dependsOn": ["T1-review"], "refs": [{ "kind": "repository", "repo": "<owner>/<repo>" }], … }
 ] }
 ```
 
