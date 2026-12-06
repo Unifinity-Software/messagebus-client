@@ -37,8 +37,11 @@ steps own publication and merge. The service follows the outcome to the next ste
    the message has a `git-bundle` attachment:
    `fetch_attachment {threadId, deliveryId, attachmentId, repository: "."}`, then
    `git switch -c <branch> refs/remotes/mbus/<branch>`.
-   For a queued dependent, find the prerequisite's pull request with `gh pr list --state all --head <branch>`.
-   Fetch and start from its branch if open, or from `origin/main` if merged. For a bundle-only handoff,
+   For a queued dependent, the task includes a `repository` ref so the runner can get a Git
+   credential. Use that repository as `origin`. Run `git fetch origin <prerequisite branch>`
+   and start your branch from `FETCH_HEAD`. If the prerequisite branch was deleted after its
+   pull request merged, fetch `origin/main` with `git fetch origin` and start from `origin/main`.
+   Report authentication or network errors if they prevent the fetch. For a bundle-only handoff,
    use your task's attachment and verify its head against the reviewed SHA in your brief.
 3. **Keep the task alive:** `progress {threadId, deliveryId, message: "<one line>", percent}` when
    you start, at each milestone, and at least every few minutes. If it returns

@@ -23,6 +23,7 @@ the API's reviewed implementation for its examples. When T1 can push and open a 
 and [dependency gating](tool-calls.md#parallel-tasks) is available, queue T3 in the same batch.
 Otherwise use the [manual dispatch fallback](tool-calls.md#manual-dispatch-fallback).
 Each code brief includes its branch, file ownership, checks and return instructions.
+T3 includes a repository ref so the runner can get a Git credential for the fetch.
 
 ```json
 send_many { "projectId": "prj_01", "messages": [
@@ -30,14 +31,15 @@ send_many { "projectId": "prj_01", "messages": [
   { "to": "role:frontend-developer", "type": "task.implement", "labels": { "task": "T2" }, … },
   { "to": "role:docs-writer", "type": "task.docs", "labels": { "task": "T3" },
     "dependsOn": ["T1-review"],
-    "body": { "summary": "Document the due-date API", "details": "Own README.md. In <owner>/<repo>, find the prerequisite PR with gh pr list --state all --head add-due-dates-api. Fetch and start from its branch if open, or from origin/main if merged. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle." }, … }
+    "refs": [{ "kind": "repository", "repo": "<owner>/<repo>" }],
+    "body": { "summary": "Document the due-date API", "details": "Own README.md. Use <owner>/<repo> as origin. Run git fetch origin add-due-dates-api and start from FETCH_HEAD. If that branch was deleted after its PR merged, run git fetch origin and start from origin/main. Document dueDate, clearDueDate and isOverdue. Return your README commit as a git bundle." }, … }
 ] }
 ```
 
 For bundle-only work, send T3 after T1 passes review. Give T3 the reviewed SHA in its brief and
 attach the matching bundle to T3's task.
 
-If T3 started from the open PR branch, rebase after T1 merges with
+If T3 started from the prerequisite branch, rebase after T1 merges with
 `git rebase --onto origin/main <T1 starting commit>` before pushing.
 
 ## Review and verify
