@@ -189,8 +189,9 @@ For verification-only tasks, use the return instructions below and omit `returns
 
 ## Parallel tasks
 
-When `GET /api/server` lists `taskDependenciesV1`, use `dependsOn` in `send` or in each
-dependent message in `send_many`. The service reads the field from the request JSON.
+When `GET /api/server` lists `taskDependenciesV1` and the send tools expose the field, use
+`dependsOn` in `send` or in each dependent message in `send_many`. The service reads the
+field from the request JSON.
 Send the batch at the start. For example, T1 and T2 can start together, while T3 needs T1's
 reviewed branch.
 
@@ -210,7 +211,7 @@ also counts as unmet, so you can send `T1-review` after T1 returns. If a prerequ
 or is cancelled, the reason becomes `prerequisite-failed`. The dependent stays queued until
 a later round succeeds or the dependent is cancelled.
 
-On older servers, send the independent tasks together and send each dependent as soon as
+When dependencies are unavailable, send the independent tasks together and send each dependent as soon as
 its prerequisite review passes, using [rule 7](../SKILL.md#coordinator-rules).
 
 Keep the `threadId` for each entry in `results[]`, which follows message order. Use

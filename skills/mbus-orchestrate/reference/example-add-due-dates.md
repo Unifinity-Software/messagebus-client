@@ -21,7 +21,7 @@ the API and frontend briefs both specify the same due-date fields and behavior.
 
 T1 and T2 have separate files and a shared contract, so they start together. T3 needs
 the API's reviewed implementation for its examples. On a service with
-`taskDependenciesV1`, queue T3 in the same batch, even though T1's review has yet to be sent.
+`taskDependenciesV1` and send tools that expose `dependsOn`, queue T3 in the same batch, even though T1's review has yet to be sent.
 Each code brief includes its branch, file ownership, checks and bundle instructions.
 
 ```json

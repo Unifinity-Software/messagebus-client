@@ -9,13 +9,23 @@ description: "Start a work item with a fitting messagebus.ai workflow, or orches
 
 Apply these rules when coordinating in a session or workflow Orchestrate step. Check them before every `wait`.
 
-1. Plan the whole job first, then send every task in one `send_many` at the start. Give a task `dependsOn` only for a real prerequisite: a task whose output it needs. When the briefs carry the shared contract (API shapes, signatures, which files each task owns), there is no prerequisite: everything starts at once.
-2. A dependent depends on its prerequisite's **review** (`dependsOn: ["T1-review"]`), never on its merge. It starts from the prerequisite's branch and, before pushing, rebases its own commits onto main (`git rebase --onto origin/main <prerequisite head>`) once that has merged.
-3. Before every `wait`, read `status {projectId}`. If `idle` is set, or slots are free while you know of work not yet sent (review follow-ups, fixes, a blocker, verification), send it now.
-4. Review findings that don't block a merge become tasks, sent at once when their files are free. Never save them for an issue while slots are free.
-5. A blocker is a task, not a question. A failing or flaky check gets a fix task right away (several in parallel when the cause is unclear). Ask the person only what only a person can decide.
-6. Size each task well under its role's time limit. A long task opens a draft pull request early and pushes every step.
-7. Without `dependsOn` (older server), apply rule 2 by hand: send each dependent the moment its prerequisite's review passes.
+1. Plan the whole job first, then send every task in one `send_many` at the start. Give a task `dependsOn`
+   only for a real prerequisite: a task whose output it needs. When the briefs carry the shared contract
+   (API shapes, signatures, which files each task owns), there is no prerequisite: everything starts at
+   once.
+2. A dependent depends on its prerequisite's **review** (`dependsOn: ["T1-review"]`), never on its merge. It
+   starts from the prerequisite's branch and, before pushing, rebases its own commits onto main (`git rebase
+   --onto origin/main <prerequisite head>`) once that has merged.
+3. Before every `wait`, read `status {projectId}`. If `idle` is set, or slots are free while you know of
+   work not yet sent (review follow-ups, fixes, a blocker, verification), send it now.
+4. Review findings that don't block a merge become tasks, sent at once when their files are free. Never save
+   them for an issue while slots are free.
+5. A blocker is a task, not a question. A failing or flaky check gets a fix task right away (several in
+   parallel when the cause is unclear). Ask the person only what only a person can decide.
+6. Size each task well under its role's time limit. A long task opens a draft pull request early and pushes
+   every step.
+7. Without `dependsOn` (older server), apply rule 2 by hand: send each dependent the moment its
+   prerequisite's review passes.
 
 Two ways drive a job: a **workflow** runs its published steps on the service and keeps going after
 this session closes; **orchestrate it here** keeps planning, dispatch, review and verification in
@@ -30,7 +40,7 @@ worker: follow [reference/worker.md](reference/worker.md) instead. If your servi
 ## Plan for parallel work first
 
 - Read free slots by role with `directory {}`. For an `owner-runners` job, count only the owner's machines.
-- Give each task a goal, role, exclusive files and return instructions. Share API shapes and signatures in the briefs so independent tasks can start together. Use `dependsOn` for work that needs another task's output. Check for `taskDependenciesV1` and use rule 7 on older servers.
+- Give each task a goal, role, exclusive files and return instructions. Share API shapes and signatures in the briefs so independent tasks can start together. Use `dependsOn` for work that needs another task's output. Check for `taskDependenciesV1` and for `dependsOn` in your send tools. Apply rule 7 when dependencies are unavailable.
 - Show the [checklist](reference/terminal-output.md) once. Put it in the first workflow `progress` note or pass it to `ensure_job` in a session (up to 16 KiB of UTF-8). If the service says it could not save the plan, start each title with its task number.
 - Ask workers to push and open a pull request when the role's `permissionProfile.canPush` allows it, the repository is on GitHub and the user did not request a local branch. Include a repository ref so the service can grant access. Otherwise ask for a git bundle.
 - Route each returned branch to checks immediately. Use CI for pull requests and send failures back as `task.fix`. Send bundle checks to `role:tester` in parallel. After checks pass, open the pull request or integrate the bundle into the work item's local branch as requested.
