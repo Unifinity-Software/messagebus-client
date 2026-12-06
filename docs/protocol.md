@@ -1289,8 +1289,9 @@ If the service does not advertise `workflows`, the inventory omits all
 - `TaskDelivery.stepContext` is optional service-provided metadata with
   `jobId`, `stepId`, `stepName`, `round`, `allowedOutcomes`, and `inputs`.
   Each input contains `fromStep`, `threadId`, and `what`.
-  Optional `keepExhibitsLocked` requires workspace-key encryption of exhibits; missing means false
-  (deprecated, see [Job artifacts](#deprecated-still-working)). Optional `requiredArtifacts`,
+  Optional `keepExhibitsLocked` is obsolete: a service that advertises `jobArtifactsV1` no longer sends it, and a
+  runner seals exhibits for it only against a service without `jobArtifactsV1`; missing means false
+  (see [Job artifacts](#deprecated-still-working)). Optional `requiredArtifacts`,
   `verdictOutcomes`, `closeFindings` and `maxInputRounds` are described under [Job artifacts](#workflow-steps-and-tasks).
   Before launching an agent, a runner reads each `result` or `branch` input's latest
   `.reply` message through the existing thread-messages route, opens its body with
@@ -1586,7 +1587,9 @@ credentials and multipart parts `exhibit` (JSON: `round`, `kind`, `name`, `capti
 `mediaType`, plaintext `size`, `locked`, `result?`) and `content` (application/octet-stream).
 Success (200/201) returns the stored exhibit, including its `id`. Refusals preserve
 the service's JSON `message` or plain-text body. Text files are scanned for secrets
-before upload. Locked content is `mbus-sealed-exhibit/1\n`, one line of compact
+before upload. An upload is locked only when the step context carries `keepExhibitsLocked: true` and the
+service does not advertise `jobArtifactsV1`; against a service with job artifacts every upload goes up unsealed
+as job data with `locked: false`, whatever the flag says. Locked content is `mbus-sealed-exhibit/1\n`, one line of compact
 `EncryptionInfo` JSON and `\n`, then the `MessageCrypto.SealAsync` stream sealed to
 the workspace public key. Commands leave files in `<working folder>/.mbus/exhibits/`
 (`MBUS_EXHIBITS_DIR`); folder pickup captions each file with its name.
@@ -1617,7 +1620,7 @@ Routes below are relative to `/api/w/{workspaceId}/`:
   optional `publishedVersion`, `hasDraft` and `settings`. `GET workflows/{id}`
   also returns optional `draft` and `published` paths. Settings include
   `startsWhen`, `runsOn`, optional `spendingLimitUsd`, `loopLimit`, `whoCanStart`,
-  `asks` and `keepExhibitsLocked`. Paths have `schema`, `steps` and `arrows`.
+  `asks` and the obsolete `keepExhibitsLocked` (no effect on a service with `jobArtifactsV1`). Paths have `schema`, `steps` and `arrows`.
   The optional `workItem=<key>` query filters workflows to the factory owning
   the work item's repository; it leaves the list unfiltered when no factory owns
   that repository and combines with `factory=<id>`. Older servers ignore `workItem`.
@@ -1725,8 +1728,8 @@ the workflow is saved and at dispatch, naming the step. A new runner against an 
 **Encryption boundary.** Only messages between runners stay end-to-end encrypted: task bodies, replies, their
 attachments and code bundles. Artifacts, their files, item statuses, step conversations and exhibits are job data.
 The service can read them, stores them encrypted at rest, and shows them to people who can see the job and to the
-runners its access rules admit (below). `RequireEndToEndEncryption` governs messages only. There is no workspace-key
-option for job data.
+runners its access rules admit (below). `RequireEndToEndEncryption` covers messages between runners only; it does
+not seal exhibits, artifacts or any other job data. There is no workspace-key option for job data.
 
 ### The record
 
@@ -1912,8 +1915,10 @@ creation.
 
 Each keeps working for at least one minor release after its replacement ships on both sides:
 
-- `StepContext.keepExhibitsLocked` and the workflow setting `keepExhibitsLocked`: services stop sending `true` once
-  artifacts are on; locked exhibits stay readable with `mbus job open` until they expire.
+- `StepContext.keepExhibitsLocked` and the workflow setting `keepExhibitsLocked` are obsolete: a service with
+  `jobArtifactsV1` no longer sends them, and the runner no longer seals uploads for that service even when the flag
+  arrives, so every exhibit is job data. The field stays in the contract, and a runner still seals for it against a
+  service without `jobArtifactsV1`. Exhibits sealed before stay readable with `mbus job open` until they expire.
 - `ExhibitRef.result` and `runnerResultExhibitsV1`: under `jobArtifactsV1` the runner stops uploading its result
   document.
 - `mbus job open`: removed once the last locked exhibit has expired.

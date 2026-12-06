@@ -152,7 +152,11 @@ public sealed class Exhibits(HttpClient http, string workspaceId, StepContext st
             await ScanFileAsync(file, mediaType, ct).ConfigureAwait(false);
             if (!await TargetCapabilities.SupportsWorkflowsAsync(http, ct).ConfigureAwait(false))
                 throw McpToolException.Unavailable("The service does not support workflow exhibits.");
-            var locked = step.KeepExhibitsLocked == true;
+            // A service with job artifacts keeps exhibits as job data and no longer sends keepExhibitsLocked, so a
+            // flag that still arrives seals the file only for a service without them.
+#pragma warning disable CS0618
+            var locked = step.KeepExhibitsLocked == true && !await JobArtifactsAsync(ct).ConfigureAwait(false);
+#pragma warning restore CS0618
             if (!runnerResult && !locked && DeliveryId is { } deliveryId && kind is "document" or "plan" or "diagram" or "file"
                 && await JobArtifactsAsync(ct).ConfigureAwait(false))
                 return await DocumentArtifactAsync(deliveryId, file, name, mediaType, caption, kind, ct).ConfigureAwait(false);

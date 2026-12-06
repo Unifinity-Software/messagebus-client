@@ -22,11 +22,13 @@ public sealed class ExhibitsTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private const string Route = "/api/w/ws_test/jobs/job_test/steps/design/exhibits";
+#pragma warning disable CS0618 // The obsolete lock flag is still honoured against a service without job artifacts.
     private static StepContext Step(bool locked = false) => new()
     {
         JobId = "job_test", StepId = "design", StepName = "Design", Round = 2,
         Inputs = [], AllowedOutcomes = ["done"], KeepExhibitsLocked = locked,
     };
+#pragma warning restore CS0618
 
     [Theory]
     [InlineData(0, true)]
@@ -212,6 +214,25 @@ public sealed class ExhibitsTests
         Assert.DoesNotContain("A private workflow diagram", uploaded.BodyText);
         Assert.Equal(original, await OpenContentAsync(uploaded, info.KeyId, ring, Ct));
         Assert.Empty(Directory.EnumerateFiles(machine.Home, "exhibit-*"));
+    }
+
+    [Fact]
+    public async Task Obsolete_lock_flag_uploads_plain_job_data_on_a_service_with_job_artifacts()
+    {
+        using var machine = new TestMachine();
+        using var http = new HttpClient(machine.Server, false) { BaseAddress = new Uri(FakeServer.Url + "/") };
+        machine.Server.On(HttpMethod.Get, "/api/server", _ => FakeServer.Json(new ServerCapabilitiesResponse
+        { Product = "messagebus.ai", Capabilities = [WorkflowCapabilities.Workflows, WorkflowCapabilities.JobArtifacts] }));
+        machine.Server.On(HttpMethod.Post, Route, _ => new(HttpStatusCode.Created) { Content = new StringContent("""{"id":"ex_test"}""") });
+        var exhibits = new Exhibits(http, "ws_test", Step(true), machine.Home,
+            _ => throw new InvalidOperationException("Job data is never sealed to the workspace key."), machine.Home);
+        var folder = Directory.CreateDirectory(Path.Combine(machine.Home, ".mbus", "exhibits")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(folder, "recording.txt"), "Job data", Ct);
+        Assert.Single(await exhibits.UploadFolderAsync(folder, Ct));
+        var uploaded = machine.Server.Single(HttpMethod.Post, Route);
+        using var metadata = Metadata(uploaded);
+        Assert.False(metadata.RootElement.GetProperty("locked").GetBoolean());
+        Assert.Equal("Job data", Encoding.UTF8.GetString(Content(uploaded)));
     }
 
     internal static async Task<byte[]> OpenContentAsync(RecordedRequest request, string keyId, KeyRing ring, CancellationToken ct)

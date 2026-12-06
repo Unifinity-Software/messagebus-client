@@ -56,6 +56,7 @@ internal static class ContractSamples
         Name = "Code.md", MediaType = "text/markdown", Size = 80, Caption = "Code", Result = true,
     };
     private static readonly StepInput ReviewInput = new() { FromStep = "code", ThreadId = Thr, What = "branch", ArtifactId = "art_design1" };
+#pragma warning disable CS0618 // The obsolete field still round-trips for older services and runners.
     private static readonly StepContext ReviewContext = new()
     {
         JobId = "job_demo", StepId = "review", StepName = "Review", Round = 2,
@@ -63,6 +64,7 @@ internal static class ContractSamples
         RequiredArtifacts = [JobArtifactKinds.Review], CloseFindings = CloseFindingsModes.Blocking, MaxInputRounds = 10,
         VerdictOutcomes = new VerdictOutcomes { Approved = "approved", ChangesNeeded = "changes-needed" },
     };
+#pragma warning restore CS0618
     private static readonly ArtifactAuthor Reviewer = new()
     {
         Kind = ArtifactAuthorKinds.Agent, AgentId = Agt, Role = "reviewer", MachineId = Mch, SubjectId = Subject, Name = "Build PC · Claude Code",
