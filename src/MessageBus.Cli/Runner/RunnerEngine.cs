@@ -155,7 +155,7 @@ public sealed class RunnerEngine : IAsyncDisposable
 
     /// <summary>Creates the engine.</summary>
     public RunnerEngine(RunnerOptions options, IRunnerHostContext host, IRunnerServiceClient service, TimeProvider time, TextWriter log, RunnerExtensions? extensions = null)
-        : this(options, host, service, time, log, extensions, Environment.ProcessorCount, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes)
+        : this(options, host, service, time, log, extensions, Environment.ProcessorCount, MachineMemory.TotalBytes())
     {
     }
 
