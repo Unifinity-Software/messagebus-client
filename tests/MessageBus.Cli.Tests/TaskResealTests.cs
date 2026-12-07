@@ -21,10 +21,8 @@ public sealed class TaskResealTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Replay_command_refuses_old_service_without_content_requests_or_replacement_uploads(bool sameKeyBody)
+    [Fact]
+    public async Task Replay_command_refuses_old_service_without_content_requests_or_replacement_uploads()
     {
         Assert.SkipWhen(InsideRun.Now, InsideRun.MachineKeyReason);
         using var machine = new TestMachine();
@@ -38,8 +36,7 @@ public sealed class TaskResealTests
         var destination = Key(newPair, "ek_new", "new-role");
         using var unused = Configure(machine, destination);
         var file = MessageCrypto.Seal("private file"u8, Key(oldPair, "ek_old", "old-role"));
-        var body = sameKeyBody ? BodyCrypto.Seal(new MessageBody { Summary = "Already readable" }, destination).ToSealedBody() : null;
-        var envelope = Envelope(body, [FileRef("att_original", file.Ciphertext) with { Encryption = file.Encryption }]);
+        var envelope = Envelope(null, [FileRef("att_original", file.Ciphertext) with { Encryption = file.Encryption }]);
         machine.Server.On(HttpMethod.Get, "/api/w/ws_test/deadletters", _ => FakeServer.Json<IReadOnlyList<DeadLetter>>([new()
         {
             Id = "dead_test", Envelope = envelope, Role = "old-role", Reason = DeadLetterReason.Expired,
@@ -123,7 +120,8 @@ public sealed class TaskResealTests
         var reference = FileRef("att_original", file.Ciphertext) with { Encryption = file.Encryption };
         ConfigureDownload(machine, reference, file.Ciphertext);
         var body = BodyCrypto.Seal(new MessageBody { Summary = "Already readable" }, destination).ToSealedBody();
-        var envelope = Envelope(body, [reference]);
+        // Replayed to its own role: the body stays as it is and only the file changes key.
+        var envelope = Envelope(body, [reference]) with { Target = new RoleTarget { Role = "new-role" } };
         machine.Server.On(HttpMethod.Get, "/api/server", _ => new(HttpStatusCode.OK)
         { Content = new StringContent("{\"product\":\"messagebus.ai\",\"capabilities\":[\"approvalAffectedV1\",\"replayIndependentInputsV1\",\"settleAttemptV1\"]}") });
         var target = new RoleTarget { Role = "new-role" };
@@ -360,6 +358,36 @@ public sealed class TaskResealTests
         using var destination = new KeyRing().Add(newKey.KeyId, KeyPair.FromPem(newPair.ExportPem()));
         Assert.Equal(original.Details, BodyCrypto.Open(Convert.FromBase64String(result.Body!.Body.Data!), result.Body.Encryption, destination).Details);
         Assert.DoesNotContain(machine.Server.Requests, r => r.Uri.AbsolutePath.Contains("attachments"));
+    }
+
+    [Fact]
+    public async Task A_task_moving_to_another_role_under_the_same_key_is_sealed_again_without_new_service_support()
+    {
+        using var machine = new TestMachine();
+        using var pair = KeyPair.GenerateP256();
+        var key = Key(pair, "ek_shared", "new-role");
+        using var http = Configure(machine, key);
+        using var links = AttachmentTransfers.CreateTestHttpClient(machine.Server, disposeHandler: false);
+        using var keys = new MachineKeys(http, "ws_test", null, machine.Home, TextWriter.Null, machine.Time);
+        keys.Ring.Add(key.KeyId, KeyPair.FromPem(pair.ExportPem()));
+        var sealedFile = await SealFile("payload"u8.ToArray(), key);
+        var file = FileRef("att_shared", sealedFile.Ciphertext) with { Encryption = sealedFile.Encryption };
+        ConfigureDownload(machine, file, sealedFile.Ciphertext);
+        var envelope = Envelope(BodyCrypto.Seal(new MessageBody { Summary = "Do the work" }, key).ToSealedBody(), [file]);
+        var target = new RoleTarget { Role = "new-role" };
+
+        var recipient = await TaskReseal.PrepareReplayAsync(keys, http, envelope, target, Ct);
+        var result = await TaskReseal.ResealAsync(keys, http, new AttachmentClient(http, links, "ws_test"), envelope, target, Ct,
+            tempDirectory: machine.Home, recipientKey: recipient, resealAll: TaskReseal.MovesEncryptedBody(envelope, target));
+
+        Assert.Equal("Do the work", BodyCrypto.Open(Convert.FromBase64String(result.Body!.Body.Data!), result.Body.Encryption, keys.Ring).Summary);
+        var replacement = Assert.Single(result.Attachments!);
+        Assert.NotEqual(file.Id, replacement.Id);
+        using var encrypted = new MemoryStream(machine.Server.Single(HttpMethod.Put, "/blobs/replacement").Body);
+        using var plaintext = new MemoryStream();
+        await MessageCrypto.OpenAsync(encrypted, plaintext, replacement.Encryption!, keys.Ring, Ct);
+        Assert.Equal("payload"u8.ToArray(), plaintext.ToArray());
+        Assert.DoesNotContain(machine.Server.Requests, r => r.Uri.AbsolutePath == "/api/server");
     }
 
     private static async Task<SealedBytes> SealFile(byte[] plaintext, PublicKeyInfo key)
