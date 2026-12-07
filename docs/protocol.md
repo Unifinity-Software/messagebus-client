@@ -1909,7 +1909,12 @@ step, and content can't close the block. The agent's prompt names the required k
 An artifact, its status row and its files expire together. When the job ends the service sets `expiresAt` to 90 days
 after the end (recordings and traces: 30 days); reopening the job clears it. A job that never ends keeps its data at
 most 180 days from the artifact's creation. Exhibits sealed under the old locked setting keep their 30 days from
-creation.
+creation. A step's conversation turns follow the same rule as the job's artifacts, counted from each turn's creation
+while the job runs.
+
+An artifact's data counts toward the job's file storage limit, as its exhibits do. `POST jobs/{jobId}/artifacts` over
+the limit returns 413 with the exhibit upload's problem body (`message` says why); the local tools report it as
+`too-large`. A create racing another upload for the same job can return 409; retry it.
 
 ### Deprecated, still working
 
