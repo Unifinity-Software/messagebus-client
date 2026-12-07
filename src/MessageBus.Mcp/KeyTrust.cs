@@ -83,6 +83,16 @@ public static class KeyTrust
                 $"messagebus.ai shows version {key.Version} of the {what}, older than version {latest.Version} this computer already uses.", latest);
 
         var signer = SignerOf(key, directory, workspaceId);
+        if (signer is { Scope: KeyScope.Workspace })
+        {
+            if (latest is null) return new TrustCheck(TrustStatus.New);
+            // Replaced by a computer that held an earlier version: a version this computer trusts vouches for it.
+            return VouchedByTrustedVersion(seen, key, directory, workspaceId)
+                ? new TrustCheck(TrustStatus.Rotated, Previous: latest)
+                : new TrustCheck(TrustStatus.Changed,
+                    $"The {what} was replaced (version {latest.Version} → {key.Version}, now {Short(key.Fingerprint)}), but not signed by a version this computer trusts.",
+                    latest);
+        }
         var signerTrust = signer is null ? (TrustStatus?)null : CheckSigner(pins, signer, ownKeyId).Status;
         if (signerTrust == TrustStatus.Changed)
             return new TrustCheck(TrustStatus.Changed,
@@ -106,11 +116,30 @@ public static class KeyTrust
                 $"Admin computer {signer.Owner} now shows a different key: it was {Short(pinned.Fingerprint)}, it is now {Short(signer.Fingerprint)}.");
     }
 
-    /// <summary>The machine key that validly signed <paramref name="key"/>, or null when it isn't signed (or the signature doesn't check out).</summary>
+    /// <summary>
+    /// The key that validly signed <paramref name="key"/> (a machine key, or for a workspace key an earlier workspace version),
+    /// or null when it isn't signed (or the signature doesn't check out).
+    /// </summary>
     public static PublicKeyInfo? SignerOf(PublicKeyInfo key, KeyDirectory directory, string workspaceId) =>
-        key.SigningKeyId is { } id && directory.Find(id) is { Scope: KeyScope.Machine } signer && KeySignatures.Verify(key, workspaceId, signer)
+        key.SigningKeyId is { } id && directory.Find(id) is { } signer && KeySignatures.Verify(key, workspaceId, signer)
             ? signer
             : null;
+
+    /// <summary>
+    /// Whether a chain of workspace key versions, each validly signed by the one before, leads from a version this computer
+    /// accepted to <paramref name="key"/>.
+    /// </summary>
+    private static bool VouchedByTrustedVersion(IReadOnlyList<TrustedKey> seen, PublicKeyInfo key, KeyDirectory directory, string workspaceId)
+    {
+        var current = key;
+        for (var step = 0; step < 64 && SignerOf(current, directory, workspaceId) is { Scope: KeyScope.Workspace } signer
+             && signer.Version < current.Version; step++)
+        {
+            if (seen.Any(k => k.KeyId == signer.KeyId && k.Fingerprint == signer.Fingerprint)) return true;
+            current = signer;
+        }
+        return false;
+    }
 
     /// <summary>Records <paramref name="key"/> (replacing a different key recorded for its version) and its signer.</summary>
     public static void Accept(TrustedWorkspace pins, PublicKeyInfo key, PublicKeyInfo? signer)

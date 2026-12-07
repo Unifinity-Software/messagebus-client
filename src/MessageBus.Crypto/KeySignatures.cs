@@ -7,7 +7,8 @@ namespace MessageBus.Crypto;
 /// An admin's computer signs each role or workspace key it makes (the original issue), so another computer can tell a
 /// rotation by an admin it already trusts from a key the service put there itself. The signature (ES256,
 /// by the admin's device key) covers <see cref="CanonicalString"/>: the workspace, the scope, the owner and
-/// the key's fingerprint. The version isn't signed (the service numbers versions); computers refuse a
+/// the key's fingerprint. A new workspace key version may instead be signed with the version before it: only a computer
+/// that holds that version can do so, and a computer that trusts it can trust the new one. The version isn't signed (the service numbers versions); computers refuse a
 /// fingerprint they have already seen for an older version instead.
 /// </summary>
 public static class KeySignatures
@@ -37,7 +38,7 @@ public static class KeySignatures
     /// <summary>True when <paramref name="key"/> carries a valid signature by <paramref name="signerKey"/>.</summary>
     /// <param name="key">A role or workspace key as the service lists it.</param>
     /// <param name="workspaceId">The workspace.</param>
-    /// <param name="signerKey">The machine key named by <see cref="PublicKeyInfo.SigningKeyId"/>.</param>
+    /// <param name="signerKey">The key named by <see cref="PublicKeyInfo.SigningKeyId"/>: a machine key, or for a workspace key an earlier workspace key version.</param>
     public static bool Verify(PublicKeyInfo key, string workspaceId, PublicKeyInfo signerKey) =>
         Verify(workspaceId, key.Scope, key.Owner, key.Fingerprint, key.SigningKeyId, key.Signature, signerKey);
 
@@ -45,7 +46,8 @@ public static class KeySignatures
     public static bool Verify(string workspaceId, KeyScope scope, string? owner, string fingerprint, string? signingKeyId, string? signature,
         PublicKeyInfo signerKey)
     {
-        if (scope == KeyScope.Machine || signature is null || signingKeyId != signerKey.KeyId || signerKey.Scope != KeyScope.Machine) return false;
+        if (scope == KeyScope.Machine || signature is null || signingKeyId != signerKey.KeyId) return false;
+        if (signerKey.Scope != KeyScope.Machine && !(scope == KeyScope.Workspace && signerKey.Scope == KeyScope.Workspace)) return false;
         if (scope == KeyScope.Role && owner is null) return false;
         try
         {

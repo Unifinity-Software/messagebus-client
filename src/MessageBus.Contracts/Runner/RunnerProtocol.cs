@@ -127,6 +127,12 @@ public static class RunnerRoutes
     /// without this route answer 404, which the service ignores.
     /// </summary>
     public const string AgentKeys = "/agent-keys";
+
+    /// <summary>
+    /// POST, empty body: a machine waits for the workspace key (docs/protocol.md, "Key grants"). A runner that holds the key
+    /// grants it to every machine that lacks it. Answered with 204 at once; the grants happen in the background.
+    /// </summary>
+    public const string KeyGrants = "/key-grants";
 }
 
 /// <summary>Routes on the service the runner calls over HTTPS (machine-authenticated).</summary>

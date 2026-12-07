@@ -55,6 +55,7 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
     private PublicKeyInfo? _machineKeyInfo;
     private string? _subjectId;
     private bool _canManageKeys;
+    private bool _holders;
     private bool _started;
 
     public KeyRing Ring { get; } = new();
@@ -86,6 +87,7 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
             await RefreshDirectoryAsync(ct);
             await LoadGrantsCoreAsync(ct);
             _started = true;
+            await ShareWorkspaceKeyCoreAsync(ct);
         }
         finally
         {
@@ -239,7 +241,8 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
         await _gate.WaitAsync(ct);
         try
         {
-            var role = (target as RoleTarget)?.Role;
+            // One key per workspace when the service supports it (docs/security-model.md): roles only route.
+            var role = _holders ? null : (target as RoleTarget)?.Role;
             var scope = role is null ? KeyScope.Workspace : KeyScope.Role;
             var state = await StateAsync(scope, role, ct);
             PublicKeyInfo key;
@@ -249,7 +252,8 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
             }
             else if (state.RotationNeeded)
             {
-                if (!CanManageKeys) throw McpToolException.Forbidden(RotationNeededMessage(state));
+                if (!CanManageKeys && !(CanShare(state.Key) && Ring.Find(state.Key.KeyId) is not null))
+                    throw McpToolException.Forbidden(RotationNeededMessage(state));
                 key = await RotateCoreAsync(state, ct);
             }
             else
@@ -331,7 +335,7 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
             .Where(m => (string?)m?["machineId"] is not null)
             .ToDictionary(m => (string)m!["machineId"]!, m => (string?)m?["name"], StringComparer.Ordinal);
         var signers = _directory.All.Where(k => k.Scope != KeyScope.Machine && k.RetiredAt is null)
-            .Select(k => KeyTrust.SignerOf(k, _directory, workspaceId)).OfType<PublicKeyInfo>().ToList();
+            .Select(k => KeyTrust.SignerOf(k, _directory, workspaceId)).OfType<PublicKeyInfo>().Where(k => k.Scope == KeyScope.Machine).ToList();
         if (signers.Count > 0 && signers.All(k => k.RetiredAt is not null))
             throw McpToolException.NotFound("The workspace's keys were signed by computer keys that are no longer in use. Ask an admin to replace each key (mbus keys rotate <role-or-workspace>), then run mbus keys trust --admins.");
         return signers
@@ -507,7 +511,9 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
             ? $"{m.MachineId} was removed from the workspace"
             : $"{m.Name ?? m.MachineId} no longer holds the role"));
         return $"Nothing was sent: the {what} has to be replaced first, because {who} but was given the current key. " +
-               $"A workspace admin's mbus replaces it on its next send, or an admin can run `mbus keys rotate {(state.Scope == KeyScope.Workspace ? "workspace" : state.Owner)}`.";
+               (state.Scope == KeyScope.Workspace
+                   ? "mbus on a computer that holds the workspace key replaces it on its next send, or a workspace admin can run `mbus keys rotate workspace`."
+                   : $"A workspace admin's mbus replaces it on its next send, or an admin can run `mbus keys rotate {state.Owner}`.");
     }
 
     private async Task<PublicKeyInfo> RotateCoreAsync(KeyRotationState state, CancellationToken ct)
@@ -518,24 +524,27 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
             using var revoked = await http.DeleteAsync(Route($"keys/grants/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(machine.MachineId)}"), ct);
             await EnsureAsync(revoked, $"revoke {machine.MachineId}'s key grant", ct);
         }
-        var key = await CreateAsync(state.Scope, state.Owner, ct);
+        // A workspace key this machine holds signs its successor, so every computer that trusts it accepts the new one.
+        var previous = state.Scope == KeyScope.Workspace && state.Key is { } current && Ring.Find(current.KeyId) is not null ? current : null;
+        var key = await CreateAsync(state.Scope, state.Owner, ct, previous);
         var lost = state.MustLoseAccess.Count > 0 ? "; " + string.Join(", ", state.MustLoseAccess.Select(m => m.MachineId)) + " can't read what is sealed to it" : "";
         await log.WriteLineAsync($"mbus mcp: replaced the {(state.Scope == KeyScope.Workspace ? "workspace key" : $"{state.Owner} role's key")} " +
                                  $"(version {state.Key?.Version} → {key.Version}){lost}.");
         return key;
     }
 
-    private async Task<PublicKeyInfo> CreateAsync(KeyScope scope, string? role, CancellationToken ct)
+    private async Task<PublicKeyInfo> CreateAsync(KeyScope scope, string? role, CancellationToken ct, PublicKeyInfo? previous = null)
     {
         var what = role is null ? "The workspace" : $"The role '{role}'";
-        if (!CanManageKeys)
+        if (!CanManageKeys && previous is null)
             throw McpToolException.Forbidden($"{what} has no encryption key yet, and only a workspace admin's enrolled machine can make one. " +
                                              "Ask an admin to send the first message to it with mbus.");
         var pair = KeyPair.GenerateP256();
+        var (signerInfo, signerKey) = previous is not null ? (previous, Ring.Find(previous.KeyId)!) : (_machineKeyInfo!, _machineKey!);
         var request = new PublishKeyRequest
         {
             Scope = scope, Owner = role, PublicKey = pair.PublicKey.ToBase64(),
-            SigningKeyId = _machineKeyInfo!.KeyId, Signature = KeySignatures.Sign(workspaceId, scope, role, pair.PublicKey, _machineKey!),
+            SigningKeyId = signerInfo.KeyId, Signature = KeySignatures.Sign(workspaceId, scope, role, pair.PublicKey, signerKey),
         };
         using var response = await http.PostAsync(Route("keys"), JsonContent.Create(request, MessageBusJson.Options.GetTypeInfo(typeof(PublishKeyRequest))), ct);
         await EnsureAsync(response, $"publish the {(role is null ? "workspace" : role)} key", ct);
@@ -544,16 +553,19 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
         await RefreshDirectoryAsync(ct);
         // Made here, so it is the key this machine trusts for that role from now on.
         var pins = KeyTrust.Load(configDirectory, workspaceId, http.BaseAddress!.AbsoluteUri);
-        KeyTrust.Accept(pins, info, _machineKeyInfo);
+        KeyTrust.Accept(pins, info, previous is null ? _machineKeyInfo : null);
         KeyTrust.Save(configDirectory, workspaceId, pins, http.BaseAddress!.AbsoluteUri);
         await log.WriteLineAsync($"mbus mcp: made {(role is null ? "the workspace" : $"the {role} role's")} encryption key (version {info.Version}).");
         return info;
     }
 
-    /// <summary>Grants <paramref name="key"/> to each machine (and this one) that doesn't hold it yet. Needs the private key here.</summary>
+    /// <summary>
+    /// Grants <paramref name="key"/> to each machine (and this one) that doesn't hold it yet, sealed to its current machine key.
+    /// Needs the private key here; an admin's computer grants any key, any holder the workspace key.
+    /// </summary>
     private async Task GrantAsync(PublicKeyInfo key, IReadOnlyList<string> machines, CancellationToken ct)
     {
-        if (!CanManageKeys) return;
+        if (!CanManageKeys && !CanShare(key)) return;
         if (Ring.Find(key.KeyId) is not { } privateKey) return; // someone else made it; they (or an admin) grant it
         var owner = GrantCrypto.OwnerOf(key);
         foreach (var target in machines.Append(machineId!).Distinct())
@@ -561,7 +573,8 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
             if (_granted.Contains((key.KeyId, target))) continue;
             if (_directory.Current(KeyScope.Machine, target) is not { } targetKey) continue; // hasn't registered a key
             var existing = await GrantsAsync(target, ct);
-            if (!existing.Any(g => g.Role == owner && g.KeyVersion == key.Version && g.RevokedAt is null))
+            // A grant sealed to an older machine key (the machine signed in again with a new one) can't be opened: grant again.
+            if (!existing.Any(g => g.Role == owner && g.KeyVersion == key.Version && g.RevokedAt is null && SealedTo(g) == targetKey.KeyId))
             {
                 var grant = GrantCrypto.Create(workspaceId, key, privateKey, targetKey, _machineKeyInfo!, _machineKey!, _subjectId!, time.GetUtcNow());
                 using var response = await http.PostAsync(Route("keys/grants"),
@@ -573,6 +586,69 @@ public sealed partial class MachineKeys(HttpClient http, string workspaceId, str
                 }
             }
             _granted.Add((key.KeyId, target));
+        }
+    }
+
+    /// <summary>Whether this machine may give <paramref name="key"/> to others as a holder (the workspace key, on a service that allows it).</summary>
+    private bool CanShare(PublicKeyInfo? key) =>
+        _holders && key is { Scope: KeyScope.Workspace } && _machineKeyInfo is not null && _machineKey is not null && _subjectId is not null && machineId is not null;
+
+    private static string? SealedTo(KeyGrant grant)
+    {
+        try { return GrantCrypto.SealedToKeyId(grant); }
+        catch (CryptographicException) { return null; }
+    }
+
+    /// <summary>
+    /// Gives the workspace key to every machine that lacks it (docs/protocol.md, "Key grants"), or, when this machine lacks it
+    /// itself, asks the connected holders for it. The runner calls it when the service asks (<c>POST /key-grants</c>).
+    /// </summary>
+    public async Task ShareWorkspaceKeyAsync(CancellationToken ct)
+    {
+        await StartAsync(ct);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await RefreshDirectoryAsync(ct);
+            await LoadGrantsCoreAsync(ct);
+            await ShareWorkspaceKeyCoreAsync(ct);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Reads which machines lack the workspace key. A service that answers lets holders grant and replace it
+    /// (<c>workspaceKeyHoldersV1</c>); one that doesn't know the route keeps the admin-only rules and a key per role.
+    /// </summary>
+    private async Task ShareWorkspaceKeyCoreAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var response = await http.GetAsync(Route("keys/grants/missing"), ct);
+            _holders = response.IsSuccessStatusCode;
+            if (!_holders || _machineKeyInfo is null || machineId is null || _directory.Current(KeyScope.Workspace) is not { } key) return;
+            var missing = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))?.AsArray()
+                .Select(m => (string?)m?["machineId"]).OfType<string>().ToList() ?? [];
+            if (Ring.Find(key.KeyId) is null)
+            {
+                if (!missing.Contains(machineId)) return;
+                using var asked = await http.PostAsync(Route("keys/grants/request"), new StringContent("{}", System.Text.Encoding.UTF8, "application/json"), ct);
+                var count = asked.IsSuccessStatusCode ? (int?)JsonNode.Parse(await asked.Content.ReadAsStringAsync(ct))?["asked"] : null;
+                await log.WriteLineAsync(count is > 0
+                    ? $"mbus mcp: this computer has no workspace key yet; asked {count} computer(s) that hold it."
+                    : "mbus mcp: this computer has no workspace key yet, and no computer that holds it is connected. It gets it when one starts.");
+                return;
+            }
+            var others = missing.Where(m => m != machineId).ToList();
+            if (others.Count > 0) await GrantAsync(key, others, ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException
+                                  || e is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            await log.WriteLineAsync($"mbus mcp: couldn't share the workspace key: {e.Message}");
         }
     }
 

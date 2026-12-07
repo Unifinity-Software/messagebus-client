@@ -9,11 +9,14 @@ service side only handles public keys and sealed grants.
 
 ## In one paragraph
 
-Every role has a key pair, and so does the workspace. A sender encrypts each body or file with a fresh
-random key and locks that key with the target role's public key. Only machines that hold the role's
-private key can unlock it. A machine gets a role's private key through a **key grant**: an admin's
-machine encrypts the role key to that machine's own key and signs the result. The service stores public
-keys and grants, neither of which lets it read anything.
+The workspace has a key pair. A sender encrypts each body or file with a fresh random key and locks that key with the
+workspace's public key. Only machines that hold the workspace's private key can unlock it. A machine gets it through a
+**key grant**: a machine that already holds it encrypts it to that machine's own key and signs the result. The service
+stores public keys and grants, neither of which lets it read anything. Roles only decide who gets a task.
+
+On a service without `workspaceKeyHoldersV1` (see protocol.md, "Key grants"), every role also has its own key pair, a
+role target is locked with the role's key, and only an admin's machine makes and grants keys. Messages sealed to role
+keys stay readable with the role-key grants machines already hold until they expire.
 
 ## Keys
 
@@ -47,9 +50,12 @@ keys and grants, neither of which lets it read anything.
 4. The result travels as `EncryptionInfo` (algorithms, key id, wrapped key, nonce, ephemeral public key)
    next to the ciphertext.
 
-Which key a message is sealed to (`KeyDirectory.RecipientFor`): a role target uses the role's current
-key; agent, capability and inbox targets use the workspace key, because any machine in the workspace
-may serve them.
+Which key a message is sealed to: the workspace key, for every target. On a service without
+`workspaceKeyHoldersV1`, a role target uses the role's current key (`KeyDirectory.RecipientFor`).
+
+**What this gives up.** Any machine enrolled in the workspace can read any role's tasks. With a key per role, only
+machines that ran a role could read its tasks. Job data was never end-to-end encrypted, so the role boundary protected
+task messages only, and it made every new or re-enrolled machine wait for an admin's computer.
 
 Known-answer tests pin the primitives to published vectors: RFC 3394 §4.6 (key wrap), RFC 7518
 appendix C (Concat KDF) and the GCM specification's test case 14.
@@ -76,9 +82,11 @@ A grant gives one machine one version of a role key (or the workspace key).
 2. It signs, with its own device key (ES256), the text built by `GrantCrypto.CanonicalString`: workspace
    id, role, key version, the role key's fingerprint, machine id, the SHA-256 of the sealed key, the
    granting person and the signing key id.
-3. The service accepts the grant only from a workspace admin, signed by a machine key that same person
-   registered, sealed to the receiving machine's current key, for a key version that exists. It stores
-   it and records `keys.granted`.
+3. The service accepts the grant from a workspace admin, signed by a machine key that same person
+   registered, or, for the workspace key, from any machine that holds that version, signed with its own
+   machine key. The grant must be sealed to the receiving machine's current key, for a key version that
+   exists. It stores it and records `keys.granted`. A holder's `mbus` grants the workspace key to every
+   machine that lacks it whenever it loads its keys, and when the service asks (protocol.md, "Key grants").
 4. The receiving machine fetches its grants, checks the signature, decrypts the role key with its own
    device key and checks the decrypted key matches the role key's published fingerprint before using it.
 
@@ -87,8 +95,9 @@ A grant gives one machine one version of a role key (or the workspace key).
 - Publishing a new version of a workspace or role key retires the previous version. A retired version
   is no longer used for new messages but still decrypts for `MessageLimits.MessageRetentionDays`
   (30 days), the time messages sealed to it are kept. `keys.rotated` is recorded.
-- Machine keys rotate the same way: the machine publishes a new version of its own key, and admins grant
-  role keys to it again. Only a machine enrolled in the workspace has a machine key: `POST /keys` refuses a
+- Machine keys rotate the same way: the machine publishes a new version of its own key, and a holder grants
+  the workspace key to it again (on an older service, admins grant role keys to it again). A grant sealed to
+  the machine's old key doesn't count as held. Only a machine enrolled in the workspace has a machine key: `POST /keys` refuses a
   machine id that isn't one.
 
 ### When a machine leaves a role or is removed
@@ -113,7 +122,8 @@ that should hold the next version.
    `mbus` replaces the key before sealing anything: revokes the grants of the machines that lost access
    (`keys.grant-revoked`), makes and signs the next version, publishes it (`keys.rotated`) and grants it to
    the machines that should hold it and to itself. `mbus keys rotate <role|workspace>` does the same on
-   demand.
+   demand. For the workspace key, any computer that holds it does this on its next send, and signs the new
+   version with the current one; other computers accept it because a version they trust vouches for it.
 3. Until then, `mbus` on any other computer refuses to seal to that key, with a message that names the
    machines and the command to run. So no message sent through `mbus` is sealed to a key a machine that lost
    access still holds.

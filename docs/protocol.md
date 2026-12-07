@@ -1040,6 +1040,35 @@ still open for as long as it is kept.
 End-to-end encryption covers messages between runners only. Job data (job artifacts, their files, item statuses,
 step conversations and exhibits) is readable by the service; see [Job artifacts](#job-artifacts-optional-jobartifactsv1).
 
+### Key grants: one key per workspace (optional, `workspaceKeyHoldersV1`)
+
+A service that lists `workspaceKeyHoldersV1` in `GET /api/server` lets any machine that holds the workspace key do the
+key work that only an admin's computer could do before. `mbus` switches when `GET /api/w/{workspaceId}/keys/grants/missing`
+answers (an older service answers 404, and `mbus` keeps a key per role and the admin-only rules).
+
+- **Sealing.** Every target, roles included, is sealed to the current workspace key. Roles only route. Messages sealed to
+  role keys before the switch still open with the role-key grants machines hold.
+- `GET keys/grants/missing` returns `[{machineId, machineKeyId}]`: the enrolled, approved machines with no live grant of the
+  current workspace key sealed to their current machine key. A machine that signed in again with a new key is listed.
+  Members, machines and API keys (read or send) may call it.
+- `POST keys/grants` accepts a workspace-key grant from a machine that holds that version (a live grant of it, or of the
+  version that signed it), signed with its own machine key. Shared runners count. Role keys still need a key manager.
+  The same grant again, sealed to the same machine key, answers 200 and stores nothing, so several holders may answer.
+- `POST keys/grants/request` (`{}`), from a machine with no grant of the current version, answers `{asked}`: how many
+  connected holders the service told. The service tells them with `POST /key-grants` (`RunnerRoutes.KeyGrants`, `{}`)
+  over the runner connection, at most once per 30 s per machine. The runner answers 204 at once, then reads the
+  missing list and grants. A runner without the route answers 404, which the service ignores.
+- `mbus` runs the same pass whenever it loads its keys (a send, a runner scan or reconnect): it grants the workspace key
+  to every machine in the missing list, or, when it lacks the key itself, asks for it.
+- **Replacing.** When `GET keys/rotation` says the workspace key must be replaced (a machine was removed), a holder's
+  `mbus` revokes the lost machines' grants (`DELETE keys/grants/-/{machineId}`, allowed to a holder only for a machine
+  in `mustLoseAccess`), makes the next version and publishes it with `POST keys` signed **with the current workspace key**
+  (`signingKeyId` is its key id; the signature covers `KeySignatures.CanonicalString`). The service accepts a holder's
+  publication only then. Key managers may sign a new workspace key the same way. `mbus keys rotate` stays admin-only.
+- **Trust.** A computer accepts a new workspace key version without asking when a chain of versions, each signed by the
+  one before, leads back to a version it already accepted (`KeyTrust`). Anything else is refused until a person runs
+  `mbus keys trust workspace`, as before.
+
 ## Attachments
 
 `src/MessageBus.Attachments.Client` packages a repository range as a git bundle (or a patch, or takes a file), seals it
