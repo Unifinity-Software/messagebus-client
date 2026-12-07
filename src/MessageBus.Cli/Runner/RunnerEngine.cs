@@ -573,6 +573,19 @@ public sealed class RunnerEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>The service says a machine waits for the workspace key: give it, if this machine holds it (docs/protocol.md, "Key grants").</summary>
+    public async Task ShareWorkspaceKeyAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _host.ShareWorkspaceKeyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            await _log.WriteLineAsync($"Couldn't share the workspace key: {ex.Message}").ConfigureAwait(false);
+        }
+    }
+
     private async Task RescanAsync(bool readAgentKeys, CancellationToken cancellationToken)
     {
         var slots = Volatile.Read(ref _slots);

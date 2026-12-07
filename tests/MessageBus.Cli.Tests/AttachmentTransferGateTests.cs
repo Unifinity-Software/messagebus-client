@@ -450,6 +450,8 @@ public sealed class AttachmentTransferGateTests
                 return FakeServer.Json<IReadOnlyList<PublicKeyInfo>>([Recipient]);
             if (request.RequestUri.AbsolutePath.EndsWith("/keys/rotation", StringComparison.Ordinal))
                 return FakeServer.Json<IReadOnlyList<KeyRotationState>>([new() { Scope = KeyScope.Workspace, Key = Recipient }]);
+            if (request.RequestUri.AbsolutePath.EndsWith("/keys/grants/missing", StringComparison.Ordinal))
+                return new(HttpStatusCode.NotFound);
             Assert.EndsWith("/attachments/upload-link", request.RequestUri.AbsolutePath);
             AfterLink?.Invoke();
             return FakeServer.Json(new UploadLink { AttachmentId = "att_fixture", Url = Link, MaxBytes = long.MaxValue, ExpiresAt = DateTimeOffset.MaxValue });

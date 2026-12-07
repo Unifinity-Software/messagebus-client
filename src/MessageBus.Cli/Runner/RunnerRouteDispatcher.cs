@@ -48,11 +48,13 @@ public sealed class RunnerRouteDispatcher(RunnerEngine engine, TextWriter log)
                 ("POST", RunnerRoutes.Rescan) => Do(() => _ = RescanInBackground()),
                 // Answered at once; the keys are read again (and the inventory sent when they changed) in the background.
                 ("POST", RunnerRoutes.AgentKeys) => AgentKeysChanged(),
+                // Answered at once; the grants happen in the background.
+                ("POST", RunnerRoutes.KeyGrants) => KeyGrantsRequested(),
                 ("GET", RunnerRoutes.Status) => Ok(engine.GetStatus()),
                 ("POST", RunnerRoutes.Slots) => Ok(engine.SetSlots(Read<SlotsRequest>(body))),
                 ("POST", RunnerRoutes.Policy) => Do(() => engine.ApplyPolicy(Read<RunnerWorkPolicy>(body))),
                 (_, RunnerRoutes.Deliver or RunnerRoutes.Cancel or RunnerRoutes.Drain or RunnerRoutes.Update or RunnerRoutes.Rescan or RunnerRoutes.Status
-                    or RunnerRoutes.Slots or RunnerRoutes.Policy or RunnerRoutes.AgentKeys)
+                    or RunnerRoutes.Slots or RunnerRoutes.Policy or RunnerRoutes.AgentKeys or RunnerRoutes.KeyGrants)
                     => new RunnerRouteResponse(405, null),
                 _ => new RunnerRouteResponse(404, null),
             });
@@ -112,6 +114,12 @@ public sealed class RunnerRouteDispatcher(RunnerEngine engine, TextWriter log)
     private RunnerRouteResponse AgentKeysChanged()
     {
         _ = Task.Run(() => engine.RefreshAgentKeysAsync(CancellationToken.None));
+        return new RunnerRouteResponse(204, null);
+    }
+
+    private RunnerRouteResponse KeyGrantsRequested()
+    {
+        _ = Task.Run(() => engine.ShareWorkspaceKeyAsync(CancellationToken.None));
         return new RunnerRouteResponse(204, null);
     }
 

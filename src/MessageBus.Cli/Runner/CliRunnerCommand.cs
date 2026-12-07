@@ -360,6 +360,9 @@ namespace MessageBus.Cli.Runner
                 ? (File.Exists(command) ? command : null)
                 : ExecutableLocator.Find(context.Host, command)?.Path;
 
+        public Task ShareWorkspaceKeyAsync(CancellationToken cancellationToken) =>
+            MessageBus.Cli.Readiness.RoleKeyChecks.ShareWorkspaceKeyAsync(context, cancellationToken);
+
         public async Task<IReadOnlyDictionary<string, bool>?> CheckRoleKeysAsync(CancellationToken cancellationToken) =>
             await MessageBus.Cli.Readiness.RoleKeyChecks.ReadAsync(context, cancellationToken).ConfigureAwait(false);
 

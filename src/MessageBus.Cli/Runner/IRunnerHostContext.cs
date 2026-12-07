@@ -62,6 +62,12 @@ public interface IRunnerHostContext
     /// <summary>Full path of a command the way a shell would find it (PATH, PATHEXT, known install folders), or null.</summary>
     string? LocateCommand(string command);
 
+    /// <summary>
+    /// Gives the workspace key to the machines that lack it, when this machine holds it (docs/protocol.md, "Key grants":
+    /// the service's <c>POST /key-grants</c>). Nothing by default.
+    /// </summary>
+    Task ShareWorkspaceKeyAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>Fresh role-key readability without scanning agents or machine tools; null when unavailable.</summary>
     Task<IReadOnlyDictionary<string, bool>?> CheckRoleKeysAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyDictionary<string, bool>?>(null);
