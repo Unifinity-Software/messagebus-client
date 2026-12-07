@@ -19,9 +19,11 @@ internal static class TaskReseal
     {
         if (envelope.Encryption is null && envelope.Attachments.All(a => a.Encryption is null)) return null;
         var key = await keys.RecipientAsync(to, ct);
-        var bodyChanges = envelope.Encryption is { } body && body.KeyId != key.KeyId;
-        var filesChange = envelope.Attachments.Any(a => a.Encryption is { } file && file.KeyId != key.KeyId);
-        var legacyBodyMove = envelope.Encryption is not null && envelope.Target is RoleTarget from && from.Role != to.Role;
+        var legacyBodyMove = MovesEncryptedBody(envelope, to);
+        // A task that moves to another role is sealed again even under the same key (one key per workspace): a service
+        // without replayIndependentInputsV1 expects a new body and new files with every encrypted move.
+        var bodyChanges = envelope.Encryption is { } body && (body.KeyId != key.KeyId || legacyBodyMove);
+        var filesChange = envelope.Attachments.Any(a => a.Encryption is { } file && (file.KeyId != key.KeyId || legacyBodyMove));
         var independent = filesChange && !(legacyBodyMove && bodyChanges)
             || bodyChanges && !legacyBodyMove || legacyBodyMove && !bodyChanges;
         if (independent && !await TargetCapabilities.SupportsAsync(http, "replayIndependentInputsV1", ct))
@@ -33,9 +35,13 @@ internal static class TaskReseal
         return key;
     }
 
+    /// <summary>An encrypted task moving to another role: a service without <c>replayIndependentInputsV1</c> needs its body and files sealed again.</summary>
+    internal static bool MovesEncryptedBody(MessageEnvelope envelope, RoleTarget to) =>
+        envelope.Encryption is not null && envelope.Target is RoleTarget from && from.Role != to.Role;
+
     internal static async Task<(SealedBody? Body, IReadOnlyList<AttachmentRef>? Attachments)> ResealAsync(
         MachineKeys keys, HttpClient http, AttachmentClient attachments, MessageEnvelope envelope, MessageTarget to, CancellationToken ct,
-        string? expectedRecipientKeyId = null, string? tempDirectory = null, PublicKeyInfo? recipientKey = null)
+        string? expectedRecipientKeyId = null, string? tempDirectory = null, PublicKeyInfo? recipientKey = null, bool resealAll = false)
     {
         if (envelope.Encryption is null && envelope.Attachments.All(a => a.Encryption is null)) return (null, null);
         var key = recipientKey ?? await keys.RecipientAsync(to, ct);
@@ -45,8 +51,8 @@ internal static class TaskReseal
                 Code = McpErrorCodes.Conflict,
                 Message = "The destination key changed after the preview. Preview again before retargeting. No replacements were uploaded.",
             });
-        var bodyChanges = envelope.Encryption is { } bodyEncryption && bodyEncryption.KeyId != key.KeyId;
-        var changedFiles = envelope.Attachments.Where(a => a.Encryption is { } encryption && encryption.KeyId != key.KeyId).ToArray();
+        var bodyChanges = envelope.Encryption is { } bodyEncryption && (bodyEncryption.KeyId != key.KeyId || resealAll);
+        var changedFiles = envelope.Attachments.Where(a => a.Encryption is { } encryption && (encryption.KeyId != key.KeyId || resealAll)).ToArray();
         if (!bodyChanges && changedFiles.Length == 0) return (null, null);
 
         // Check every old key before downloading or uploading anything. In particular a missing key on
@@ -82,7 +88,7 @@ internal static class TaskReseal
         var moved = new List<AttachmentRef>();
         foreach (var attachment in envelope.Attachments)
         {
-            if (attachment.Encryption is null || attachment.Encryption.KeyId == key.KeyId)
+            if (attachment.Encryption is null || attachment.Encryption.KeyId == key.KeyId && !resealAll)
             {
                 moved.Add(attachment);
                 continue;
