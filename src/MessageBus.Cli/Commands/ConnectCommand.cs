@@ -44,6 +44,7 @@ internal static class ConnectCommand
         var keyCheck = await WorkspaceKeyReadiness.CheckAsync(context, ct);
         // A runner here offers again the models and agents it marked after failed runs (it reads this at its next scan or offer).
         context.Store.AgentHealth.Clear();
+        context.Host.CopilotModels.Cache.RefreshNext(); // an explicit scan: read the Copilot model list again
         var inventory = await AgentScanner.BuildInventoryAsync(context.Host, context.Settings.Stored.MachineId, context.Settings.Location, ct);
         inventory = WorkspaceKeyReadiness.Apply(inventory, keyCheck);
         var sent = await TrySendInventoryAsync(context, inventory, ct);

@@ -30,8 +30,9 @@ internal sealed record AgentModels(string? Default, IReadOnlyList<string> Models
 /// the models with <c>visibility: list</c> being the ones its picker offers); it caches the same in <c>~/.codex/models_cache.json</c>.
 /// Its default is <c>model</c> at the top of <c>config.toml</c>.</item>
 /// <item>Copilot CLI reports its <c>--model</c> choices from <c>--help</c> when available. With no choices (from 1.0.114),
-/// the models the signed-in account can use, from GitHub's Copilot service (<see cref="CopilotModels"/>); when that fails,
-/// its configured default from <c>COPILOT_MODEL</c> or the user settings and the models it used recently.</item>
+/// the models the signed-in account can use, from GitHub's Copilot service (<see cref="CopilotModels"/>, cached for six hours);
+/// when that fails, the list read last, else its configured default from <c>COPILOT_MODEL</c> or the user settings and the
+/// models it used recently.</item>
 /// <item>OpenCode: the runner's configured models (a partial catalog), without inference.</item>
 /// </list>
 /// </summary>

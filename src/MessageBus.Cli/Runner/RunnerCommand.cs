@@ -115,6 +115,7 @@ public static class RunnerCommand
             }
             try
             {
+                host.RefreshModelLists(); // the start-up scan is an explicit one
                 await engine.RescanAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)

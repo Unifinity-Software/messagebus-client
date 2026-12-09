@@ -286,6 +286,9 @@ public sealed class EnvironmentRunnerHostContext : IRunnerHostContext
     public string? LocateCommand(string command) => CommandLocator.Find(command, _env, _extraDirectories);
 
     /// <inheritdoc />
+    public void RefreshModelLists() => CopilotModels.Cache.RefreshNext();
+
+    /// <inheritdoc />
     // Container runners use environment configuration and have no persisted workspace trust to check.
     public async Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken)
     {
