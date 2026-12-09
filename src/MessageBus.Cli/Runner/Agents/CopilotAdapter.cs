@@ -121,6 +121,11 @@ public sealed class CopilotAdapter(Mcp.McpLaunchCommand? mbus = null, string? co
         {
             args.Add("--model=" + model); // The task model or the resolved role default (including overflow).
         }
+        else if (context.ScannedDefaultModel == MessageBus.Cli.Agents.CopilotModels.Auto)
+        {
+            // The scan found Copilot's configured default (or none) isn't one the account can use: run auto, as it reported.
+            args.Add("--model=" + MessageBus.Cli.Agents.CopilotModels.Auto);
+        }
         return new AgentLaunch(args, null);
     }
 

@@ -21,16 +21,22 @@ public sealed class CopilotModelsTests
           {"id":"admin-off","capabilities":{"type":"chat"},"model_picker_enabled":true,"policy":{"state":"disabled"}},
           {"id":"needs-enabling","capabilities":{"type":"chat"},"model_picker_enabled":true,"policy":{"state":"unconfigured"}},
           {"id":"hidden-chat","capabilities":{"type":"chat"},"model_picker_enabled":false},
+          {"id":"enabled-hidden","capabilities":{"type":"chat"},"model_picker_enabled":false,"policy":{"state":"enabled"}},
           {"id":"text-embedding-test","capabilities":{"type":"embeddings"},"model_picker_enabled":true},
           {"id":"gpt-test-1","capabilities":{"type":"chat"},"model_picker_enabled":true}
         ]}
         """;
 
     [Fact]
-    public void Only_chat_models_the_picker_shows_and_policy_allows_are_reported()
+    public void Only_chat_models_the_picker_shows_and_policy_allows_are_reported_then_auto()
     {
-        Assert.Equal(["gpt-test-1", "claude-test-2"], CopilotModels.ParseModels(Models));
-        Assert.Null(CopilotModels.ParseModels("""{"data":[{"id":"x","capabilities":{"type":"embeddings"},"model_picker_enabled":true}]}"""));
+        Assert.Equal(["gpt-test-1", "claude-test-2", "auto"], CopilotModels.ParseModels(Models));
+        // No usable model is still an answer: Copilot accepts auto.
+        Assert.Equal(["auto"], CopilotModels.ParseModels("""
+            {"data":[{"id":"x","capabilities":{"type":"chat"},"model_picker_enabled":false,"policy":{"state":"enabled"}},
+                     {"id":"y","capabilities":{"type":"chat"},"model_picker_enabled":false,"policy":{"state":"disabled"}},
+                     {"id":"z","capabilities":{"type":"embeddings"},"model_picker_enabled":true}]}
+            """));
         Assert.Null(CopilotModels.ParseModels("""{"models":[]}"""));
         Assert.Null(CopilotModels.ParseModels("<html>"));
     }
@@ -67,7 +73,7 @@ public sealed class CopilotModelsTests
         var scan = await AgentScanner.ScanMachineAsync(machine.CreateHost(), TestContext.Current.CancellationToken);
 
         var copilot = Assert.Single(scan.Agents, a => a.Agent is { Kind: AgentKind.Copilot, Found: true }).Agent;
-        Assert.Equal(["claude-test-2", "gpt-test-1"], copilot.Models); // the default first
+        Assert.Equal(["claude-test-2", "gpt-test-1", "auto"], copilot.Models); // the default first
         Assert.Equal("claude-test-2", copilot.DefaultModel);
         Assert.False(copilot.ModelsPartial);
         Assert.Equal(["https://example-tenant.ghe.com:test-user"], accounts);
@@ -77,7 +83,7 @@ public sealed class CopilotModelsTests
         Assert.Equal(CopilotModels.IntegrationId, Assert.Single(models.Headers.GetValues("Copilot-Integration-Id")));
         Assert.Equal(CopilotModels.ApiVersion, Assert.Single(models.Headers.GetValues("X-GitHub-Api-Version")));
         var doctor = await machine.RunAsync("doctor");
-        Assert.Contains("GitHub Copilot CLI models: claude-test-2, gpt-test-1 · default: claude-test-2" + Environment.NewLine, doctor.Output);
+        Assert.Contains("GitHub Copilot CLI models: claude-test-2, gpt-test-1, auto · default: claude-test-2" + Environment.NewLine, doctor.Output);
         Assert.DoesNotContain(Token, doctor.Output + doctor.Error + JsonSerializer.Serialize(scan.Agents.Select(a => a.Agent)), StringComparison.Ordinal);
     }
 
@@ -154,7 +160,7 @@ public sealed class CopilotModelsTests
             Assert.Equal(partial, read.Partial);
             Assert.Equal((keyringReads, modelCalls), (keyring, calls));
         }
-        string[] listed = ["claude-test-2", "gpt-test-1"];
+        string[] listed = ["claude-test-2", "gpt-test-1", "auto"];
 
         Expect(await Scan(source), listed, partial: false, keyringReads: 1, modelCalls: 1);
         machine.Time.Advance(TimeSpan.FromHours(1));
@@ -178,6 +184,33 @@ public sealed class CopilotModelsTests
         var saved = File.ReadAllText(Path.Combine(machine.MbusFolder, CopilotModelCache.FileName));
         Assert.Contains("gpt-test-1", saved, StringComparison.Ordinal);
         Assert.DoesNotContain(Token, saved, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("admin-off")]
+    [InlineData(null)]
+    public async Task The_default_is_auto_when_the_account_cant_use_the_configured_one(string? configured)
+    {
+        using var machine = new TestMachine();
+        var env = new SignInEnvironment(name => name == "COPILOT_GITHUB_TOKEN" ? Token : null, new Dictionary<string, string>());
+        var locations = new AgentLocations(machine.CreateHost(), env.Get);
+        var answer = Models;
+        var source = new CopilotModelSource(() => new Service(request =>
+            request.RequestUri!.AbsolutePath == "/models" ? Json(answer) : new HttpResponseMessage(HttpStatusCode.NotFound)),
+            (_, _) => Task.FromResult<string?>(null), machine.Time);
+
+        var read = await CopilotModels.ReadAsync(configured, locations, env, source, TestContext.Current.CancellationToken);
+
+        Assert.Equal("auto", read.Default);
+        Assert.Equal(["auto", "gpt-test-1", "claude-test-2"], read.Models);
+        Assert.False(read.Partial);
+
+        answer = """{"data":[{"id":"gpt-test-1","capabilities":{"type":"chat"},"model_picker_enabled":false,"policy":{"state":"enabled"}}]}""";
+        source.Cache.RefreshNext();
+        read = await CopilotModels.ReadAsync(configured, locations, env, source, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("auto", false), (read.Default, read.Partial));
+        Assert.Equal(["auto"], read.Models); // not the recent models: the service answered
     }
 
     [Fact]

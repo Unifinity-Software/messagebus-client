@@ -331,7 +331,8 @@ public sealed class RunnerEngine : IAsyncDisposable
                 resume is { OriginAuthority: MessageBus.Mcp.ProposalAuthority.Interactive, CoordinatorRecordId.Length: > 0 }
                     && resume.MachineId is not null && resume.MachineId == _host.MachineId
                     && resume.AgentId == delivery.AgentId && resume.InboxId == (delivery.Envelope.Target as InboxTarget)?.InboxId
-                    ? MessageBus.Mcp.ProposalAuthority.ResumedCoordinator : MessageBus.Mcp.ProposalAuthority.Worker);
+                    ? MessageBus.Mcp.ProposalAuthority.ResumedCoordinator : MessageBus.Mcp.ProposalAuthority.Worker,
+                LastInventory?.Agents.FirstOrDefault(a => a.Kind == agent.Adapter.Kind && a.Account == agent.Account?.Id && a.Found)?.DefaultModel);
             StartRun(run);
             // the original issue: a line when a task starts, as there is when it finishes.
             _log.WriteLine($"{delivery.DeliveryId}: started{(delivery.Role is { Length: > 0 } role ? $" for {role}" : "")} with {AgentKinds.DisplayName(agent.Adapter.Kind)}"
