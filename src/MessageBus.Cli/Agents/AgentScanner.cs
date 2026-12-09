@@ -231,7 +231,8 @@ internal static partial class AgentScanner
         // The agent's own answer when it has a status command; its saved files only when it can't say.
         var checking = spec.CheckSignIn is null ? Task.FromResult<SignInCheck?>(null) : spec.CheckSignIn(located.Path, env, cancellationToken);
         // the original issue: its default model and the models it lists, read alongside the sign-in check.
-        var models = await ModelCatalog.ReadAsync(spec.Kind, located.Path, version, locations, env, cancellationToken).ConfigureAwait(false);
+        var models = await ModelCatalog.ReadAsync(spec.Kind, located.Path, version, locations, env, cancellationToken,
+            host.CopilotModels with { Time = host.Time }).ConfigureAwait(false);
         var check = await checking.ConfigureAwait(false);
         if (spec.Kind == AgentKind.OpenCode)
         {

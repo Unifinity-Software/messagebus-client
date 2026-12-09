@@ -114,7 +114,8 @@ public sealed class ModelCatalogTests
         File.WriteAllText(Path.Combine(locations.CopilotDirectory, settingsFile), CopilotSettings);
 
         var unavailable = Path.Combine(machine.Bin, "copilot-unavailable");
-        var catalog = await ModelCatalog.ReadAsync(AgentKind.Copilot, unavailable, version, locations, env, TestContext.Current.CancellationToken);
+        var catalog = await ModelCatalog.ReadAsync(AgentKind.Copilot, unavailable, version, locations, env, TestContext.Current.CancellationToken,
+            TestMachine.NoCopilotService);
 
         Assert.Equal(expected, catalog.Default);
         Assert.Equal(expected is null ? [] : new[] { expected }, catalog.Models);

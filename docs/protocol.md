@@ -21,9 +21,12 @@ and populate `notReady` using the existing machine-not-ready handling.
 
 Copilot CLI model inventory uses the existing `models`, `defaultModel` and `modelsPartial` fields. Model IDs keep
 their original spelling, including dots. When `copilot --help` lists choices for `--model`, inventory reports those
-choices and adds the configured default if it is missing from the list. When choices cannot be read, including
-when the help omits them as in 1.0.114, inventory reports only the configured default, when known, with
-`modelsPartial: true`.
+choices and adds the configured default if it is missing from the list. When the help omits them (from 1.0.114), the
+client asks GitHub's Copilot service which models the signed-in account can use, with the token Copilot CLI itself
+would use (its environment variables, else the token `copilot login` saved in the OS keyring), and reports the chat
+models its model picker shows that policy allows, the configured default first. When that fails (no token, an
+unreadable keyring, an HTTP error, an unexpected answer), inventory reports the configured default and Copilot's
+recently used models, with `modelsPartial: true`.
 
 OpenCode configured-model inventory uses existing fields only. `models`/`defaultModel` may contain configured
 OpenCode IDs (including additional slashes); `modelsPartial` remains true because configuration is not the complete

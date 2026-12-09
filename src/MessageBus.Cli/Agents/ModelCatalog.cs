@@ -29,8 +29,9 @@ internal sealed record AgentModels(string? Default, IReadOnlyList<string> Models
 /// <item>Codex 0.169 prints its model catalog with <c>codex debug models</c> (<c>{"models":[{"slug", "visibility", "priority"}]}</c>,
 /// the models with <c>visibility: list</c> being the ones its picker offers); it caches the same in <c>~/.codex/models_cache.json</c>.
 /// Its default is <c>model</c> at the top of <c>config.toml</c>.</item>
-/// <item>Copilot CLI reports its <c>--model</c> choices from <c>--help</c> when available. With no choices
-/// (as in 1.0.114), it reports only its configured default from <c>COPILOT_MODEL</c> or the user settings.</item>
+/// <item>Copilot CLI reports its <c>--model</c> choices from <c>--help</c> when available. With no choices (from 1.0.114),
+/// the models the signed-in account can use, from GitHub's Copilot service (<see cref="CopilotModels"/>); when that fails,
+/// its configured default from <c>COPILOT_MODEL</c> or the user settings and the models it used recently.</item>
 /// <item>OpenCode: the runner's configured models (a partial catalog), without inference.</item>
 /// </list>
 /// </summary>
@@ -47,7 +48,7 @@ internal static partial class ModelCatalog
     /// fails in any way, so a broken catalog never stops the scan.
     /// </summary>
     public static async Task<AgentModels> ReadAsync(AgentKind kind, string executable, string? version, AgentLocations locations,
-        SignInEnvironment env, CancellationToken cancellationToken)
+        SignInEnvironment env, CancellationToken cancellationToken, CopilotModelSource? copilot = null)
     {
         try
         {
@@ -55,7 +56,7 @@ internal static partial class ModelCatalog
             {
                 AgentKind.ClaudeCode => Claude(locations, env, version),
                 AgentKind.Codex => await CodexAsync(executable, locations, env, cancellationToken).ConfigureAwait(false),
-                AgentKind.Copilot => await CopilotAsync(executable, locations, env, version, cancellationToken).ConfigureAwait(false),
+                AgentKind.Copilot => await CopilotAsync(executable, locations, env, version, copilot ?? CopilotModelSource.System, cancellationToken).ConfigureAwait(false),
                 AgentKind.OpenCode => OpenCodeSettings.Read(env.Get, locations.HomeDirectory, version).Inventory,
                 AgentKind.Antigravity => await AntigravityAsync(executable, locations, env, cancellationToken).ConfigureAwait(false),
                 _ => AgentModels.Unknown,
@@ -189,7 +190,7 @@ internal static partial class ModelCatalog
     // ── GitHub Copilot CLI ──────────────────────────────────────────────────────
 
     private static async Task<AgentModels> CopilotAsync(string executable, AgentLocations locations, SignInEnvironment env,
-        string? version, CancellationToken cancellationToken)
+        string? version, CopilotModelSource source, CancellationToken cancellationToken)
     {
         var fromEnv = env.Get("COPILOT_MODEL");
         // 1.0.35 split user settings from runtime state in config.json.
@@ -200,7 +201,7 @@ internal static partial class ModelCatalog
         var listed = await CommandRunner.RunAsync(executable, ["--help"], cancellationToken, CodexListTimeout, environment: env.Added).ConfigureAwait(false) is { ExitCode: 0 } run
             ? ParseCopilotModels(run.Output)
             : null;
-        if (listed is null) return AgentModels.OnlyDefault(configured);
+        if (listed is null) return await CopilotModels.ReadAsync(configured, locations, env, source, cancellationToken).ConfigureAwait(false);
         if (configured is not null && !listed.Contains(configured, StringComparer.Ordinal)) listed.Insert(0, configured);
         return new AgentModels(configured, listed, Partial: false);
     }

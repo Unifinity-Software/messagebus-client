@@ -103,9 +103,12 @@ Run `mbus doctor` on the runner machine to see the models reported for GitHub Co
 The runner startup summary shows the same information. When `copilot --help` lists model choices,
 `mbus` reports those choices and the configured default, if set.
 
-Some versions, including Copilot CLI 1.0.114, omit the choices from help. In that case, `mbus` marks
-the list as `partial` and shows only the configured default, if set. A partial list can leave out models
-that Copilot can run. `mbus` reads the default from `COPILOT_MODEL` first, then from Copilot's settings.
+Copilot CLI 1.0.114 and later omit the choices from help. Then `mbus` asks GitHub's Copilot service which models
+the signed-in account can use, with the same sign-in Copilot uses (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or
+`GITHUB_TOKEN`, else the `copilot login` token in the system keyring), and lists the models Copilot's model picker
+offers, the configured default first. If that fails, `mbus` marks the list as `partial` and shows the configured
+default and the models Copilot used recently. A partial list can leave out models that Copilot can run. `mbus`
+reads the default from `COPILOT_MODEL` first, then from Copilot's settings.
 
 ## OpenCode with LM Studio
 

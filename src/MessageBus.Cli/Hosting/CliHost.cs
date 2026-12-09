@@ -65,6 +65,9 @@ public sealed class CliHost
 
     internal Func<HttpMessageHandler> CreateAntigravityHttpHandler { get; init; } = Agents.AntigravityReadiness.Handler;
 
+    /// <summary>The handler and keyring the Copilot model list is read with; tests use fakes.</summary>
+    internal Agents.CopilotModelSource CopilotModels { get; init; } = Agents.CopilotModelSource.System;
+
     /// <summary>Clock for request signatures and scan times.</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
