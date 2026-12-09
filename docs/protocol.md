@@ -1040,6 +1040,25 @@ still open for as long as it is kept.
 End-to-end encryption covers messages between runners only. Job data (job artifacts, their files, item statuses,
 step conversations and exhibits) is readable by the service; see [Job artifacts](#job-artifacts-optional-jobartifactsv1).
 
+### Refused sends on the job (optional, `sendRefusalsV1`)
+
+A service that lists `sendRefusalsV1` in `GET /api/server` keeps a job's refused sends, so the job's page says why no
+task arrived. It records the `send` and `send_many` calls it refuses itself. The local server reports the ones it
+refuses on the machine before anything is sent (a key that has to be replaced first, a body that looks like a secret,
+a repository that can't be sent, a malformed `dependsOn`):
+
+- `POST /api/w/{ws}/projects/{projectId}/send-refusals` with `{to?, type?, title?, code?, message}`: `to` is the target
+  as text (`role:tester`), `code` the tool error code, `message` its text. The job is the send's `projectId`, else its
+  `jobId`, else the session's job; for `send_many`, the batch's `projectId` or the first message's. The caller needs
+  permission to send and must see the job: `invalid-input` without a message, `not-found` for a job it can't see.
+- The local server reports only to a service that lists the capability, waits at most 5 seconds, and ignores every
+  failure: the agent gets the same refusal either way. It doesn't report `unavailable` or `unsupported` errors, or
+  anything the service answered (the service has recorded those).
+- `GET jobs/{id}` adds optional `sendRefusals`: the latest five, oldest first, each `{at, source: service|mbus, code,
+  message, to?, type?, title?, machineId?, count, firstAt?}`. The same refusal again counts up `count` instead of adding
+  one. It also adds optional `coordinator: {agentKind?, agentId?, machineId?, checkedInAt}` for the session that
+  coordinates the job.
+
 ### Key grants: one key per workspace (optional, `workspaceKeyHoldersV1`)
 
 A service that lists `workspaceKeyHoldersV1` in `GET /api/server` lets any machine that holds the workspace key do the
