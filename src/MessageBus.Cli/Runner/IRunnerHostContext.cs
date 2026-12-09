@@ -103,6 +103,9 @@ public interface IRunnerHostContext
 
     /// <summary>Capacity observations in this runner settings scope.</summary>
     AgentCapacityStore CapacityStore => new Configuration.ConfigStore(GetEnvironmentVariable("MBUS_HOME") ?? Path.Combine(HomeDirectory, ".mbus")).AgentCapacity;
+
+    /// <summary>Models and agents the runner marked after failed runs, in this runner settings scope (for mbus doctor).</summary>
+    Readiness.AgentHealthStore HealthStore => new Configuration.ConfigStore(GetEnvironmentVariable("MBUS_HOME") ?? Path.Combine(HomeDirectory, ".mbus")).AgentHealth;
 }
 
 /// <summary>Whose work a machine accepts (set by its owner; see <see cref="AcceptsWorkFrom"/>).</summary>

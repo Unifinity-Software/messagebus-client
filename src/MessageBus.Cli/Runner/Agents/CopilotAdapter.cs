@@ -11,6 +11,10 @@ internal static partial class CopilotModelDiagnostic
     [System.Text.RegularExpressions.GeneratedRegex("""^(?:The agent(?: stopped unexpectedly and)? exited with code 1\. (?:Its last message: )?)?(?:Execution failed: )?Model "(?<model>[A-Za-z0-9._/-]{1,128})" is not available\.$""")]
     private static partial System.Text.RegularExpressions.Regex Unavailable();
 
+    /// <summary>The model Copilot said isn't available, or null when the message says something else.</summary>
+    internal static string? Model(string? message) =>
+        message is null || Unavailable().Match(message.Trim()) is not { Success: true } match ? null : match.Groups["model"].Value;
+
     internal static string? Explain(string? message)
     {
         if (message is null) return null;

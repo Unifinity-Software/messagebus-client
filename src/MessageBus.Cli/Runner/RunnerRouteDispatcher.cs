@@ -103,7 +103,7 @@ public sealed class RunnerRouteDispatcher(RunnerEngine engine, TextWriter log)
     {
         try
         {
-            await engine.RescanAsync(CancellationToken.None).ConfigureAwait(false);
+            await engine.RescanRequestedAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
         {

@@ -95,10 +95,6 @@ public sealed class RunnerReadinessTests
         await using var runner = await Runner.StartAsync(h);
         await h.Service.NextInventoryAsync();
         var task = h.Task("dlv_model", "copilot", directives: d => d["mode"] = "copilot-model-unavailable");
-        var explicitModel = task with { DeliveryId = "dlv_explicit", Model = "example-unavailable" };
-        Assert.True((await runner.DeliverAsync(explicitModel)).Accepted);
-        Assert.Null((await h.Service.SettledAsync(explicitModel.DeliveryId)).Declined);
-
         Assert.True((await runner.DeliverAsync(task)).Accepted);
         Assert.Equal(DeclineReason.MachineNotReady, (await h.Service.SettledAsync(task.DeliveryId)).Declined);
         var inventory = await h.Service.NextInventoryAsync();
@@ -110,6 +106,88 @@ public sealed class RunnerReadinessTests
         Assert.True((await runner.DeliverAsync(fallback)).Accepted);
         Assert.Equal(SettleStatus.Succeeded, (await h.Service.SettledAsync(fallback.DeliveryId)).Result.Status);
         Assert.Contains("example-approved", File.ReadAllLines(Path.Combine(h.WorkTreeOf(fallback.DeliveryId), "fake-agent-args.txt")));
+    }
+
+    [Fact]
+    public async Task A_model_the_agent_cannot_use_leaves_its_models_until_an_hour_passes_or_an_explicit_rescan()
+    {
+        await using var h = new RunnerHarness();
+        await using var runner = await Runner.StartAsync(h, scan: inventory => inventory with
+        {
+            Agents = [.. inventory.Agents.Select(a => a.Kind == AgentKind.Copilot ? a with { Models = ["example-unavailable", "example-approved"] } : a)],
+        });
+        Assert.Contains("example-unavailable", Copilot(await h.Service.NextInventoryAsync()).Models);
+        TaskDelivery Task(string id) => h.Task(id, "copilot", directives: d => d["mode"] = "copilot-model-unavailable") with { Model = "example-unavailable" };
+
+        Assert.True((await runner.DeliverAsync(Task("dlv_model_1"))).Accepted);
+        var settled = await h.Service.SettledAsync("dlv_model_1");
+        // Not handed back as the machine's fault (the service retries the failed run); Copilot stays ready for its other models.
+        Assert.Null(settled.Declined);
+        Assert.NotEqual(SettleStatus.Succeeded, settled.Result.Status);
+        var told = await h.Service.NextInventoryAsync();
+        Assert.Equal(["example-approved"], Copilot(told).Models);
+        Assert.Null(Copilot(told).NotReady);
+        Assert.Contains("agent:copilot", told.Capabilities);
+
+        // An offer made from an older view is declined, and the scan that starts keeps the model out.
+        Assert.Equal((false, DeclineReason.MachineNotReady), await Decision(runner, Task("dlv_model_2")));
+        Assert.Equal(["example-approved"], Copilot(await h.Service.NextInventoryAsync()).Models);
+
+        h.Time.Advance(RunnerReadiness.ModelUnavailableFor);
+        Assert.Contains("example-unavailable", Copilot(await h.Service.NextInventoryAsync()).Models);
+
+        Assert.True((await runner.DeliverAsync(Task("dlv_model_3"))).Accepted);
+        await h.Service.SettledAsync("dlv_model_3");
+        Assert.DoesNotContain("example-unavailable", Copilot(await h.Service.NextInventoryAsync()).Models);
+        await runner.RescanAsync();
+        Assert.Contains("example-unavailable", Copilot(await h.Service.NextInventoryAsync()).Models);
+    }
+
+    [Fact]
+    public async Task An_agent_that_keeps_failing_to_start_is_not_ready_until_an_explicit_rescan()
+    {
+        await using var h = new RunnerHarness();
+        var home = Directory.CreateDirectory(Path.Combine(h.Scratch, "home")).FullName;
+        await using var runner = await Runner.StartAsync(h, home);
+        await h.Service.NextInventoryAsync();
+        var health = new MessageBus.Cli.Configuration.ConfigStore(Path.Combine(home, ".mbus")).AgentHealth;
+        var missing = Path.Combine(h.Scratch, "missing.txt");
+        async Task<RunnerSettle> Run(string id, bool fail)
+        {
+            Assert.True((await runner.DeliverAsync(h.Task(id, directives: d => { if (fail) d["read"] = missing; }))).Accepted);
+            return await h.Service.SettledAsync(id);
+        }
+
+        // A success between failed starts begins the count again, so the fourth failure is still run.
+        Assert.Equal("not-started", (await Run("dlv_start_1", fail: true)).Result.FailureCategory);
+        await Run("dlv_start_2", fail: true);
+        Assert.Equal(SettleStatus.Succeeded, (await Run("dlv_start_ok", fail: false)).Result.Status);
+        await Run("dlv_start_3", fail: true);
+        await Run("dlv_start_4", fail: true);
+        await Run("dlv_start_5", fail: true);
+
+        var told = await h.Service.NextInventoryAsync();
+        var claude = told.Agents.Single(a => a.Kind == AgentKind.ClaudeCode).NotReady;
+        Assert.StartsWith("Claude Code failed to start 3 times in 30 minutes. Last error: ", claude);
+        Assert.EndsWith(". Fix it, then run mbus connect --rescan.", claude);
+        Assert.DoesNotContain("agent:claude-code", told.Capabilities);
+        Assert.Contains(health.Describe(h.Time.GetUtcNow()), line => line is { What: "Claude Code", Blocks: true });
+
+        // A rescan the runner starts itself (after this decline) keeps the mark; an explicit one clears it.
+        Assert.Equal((false, DeclineReason.MachineNotReady), await Decision(runner, h.Task("dlv_start_6")));
+        Assert.NotNull((await h.Service.NextInventoryAsync()).Agents.Single(a => a.Kind == AgentKind.ClaudeCode).NotReady);
+        await runner.RescanAsync();
+        Assert.Null((await h.Service.NextInventoryAsync()).Agents.Single(a => a.Kind == AgentKind.ClaudeCode).NotReady);
+        Assert.Empty(health.Describe(h.Time.GetUtcNow()));
+        Assert.Equal(SettleStatus.Succeeded, (await Run("dlv_start_7", fail: false)).Result.Status);
+    }
+
+    private static DetectedAgent Copilot(MachineInventory inventory) => inventory.Agents.Single(a => a.Kind == AgentKind.Copilot);
+
+    private static async Task<(bool, DeclineReason?)> Decision(Runner runner, TaskDelivery delivery)
+    {
+        var decision = await runner.DeliverAsync(delivery);
+        return (decision.Accepted, decision.Reason);
     }
 
     [Fact]

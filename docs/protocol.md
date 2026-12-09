@@ -25,6 +25,13 @@ choices and adds the configured default if it is missing from the list. When cho
 when the help omits them as in 1.0.114, inventory reports only the configured default, when known, with
 `modelsPartial: true`.
 
+After failed runs the runner changes only these existing fields, and sends the inventory at once. A model a task named
+that Copilot says isn't available is left out of that agent's `models` (and `defaultModel`) for an hour; the agent stays
+ready, and an offer for that model in the meantime is declined as `machine-not-ready`. An agent whose process exited
+with an error, without using its model, on 3 runs within 30 minutes (settled `failureCategory: "not-started"` with an
+exit code) gets `notReady` and loses its `agent:` capability for 30 minutes; a success resets the count. Both marks
+outlast the runner's own rescans and clear on a requested rescan (`/rescan`, `mbus connect --rescan`) or a restart.
+
 OpenCode configured-model inventory uses existing fields only. `models`/`defaultModel` may contain configured
 OpenCode IDs (including additional slashes); `modelsPartial` remains true because configuration is not the complete
 catalog. `signedIn: true` can indicate saved cloud authentication or a loaded authless local candidate; it does not

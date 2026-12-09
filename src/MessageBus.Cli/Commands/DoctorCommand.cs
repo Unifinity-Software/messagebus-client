@@ -172,6 +172,12 @@ internal static class DoctorCommand
 
         foreach (var capacity in context.Store.AgentCapacity.Describe(context.Host.Time.GetUtcNow()))
             console.MarkupLineInterpolated($"{capacity}");
+        // What a runner here stopped offering for a while after failed runs.
+        foreach (var (what, blocks, detail) in context.Store.AgentHealth.Describe(context.Host.Time.GetUtcNow()))
+        {
+            if (blocks) Bad(what, detail);
+            else Note(what, detail);
+        }
 
         // This machine and messagebus.ai.
         if ((view.BindingRefused || view.Suspended) && view.Problem is { } serverProblem)

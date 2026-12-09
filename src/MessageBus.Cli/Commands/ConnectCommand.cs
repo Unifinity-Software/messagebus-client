@@ -42,6 +42,8 @@ internal static class ConnectCommand
     private static async Task<int> RescanAsync(CommandContext context, bool json, CancellationToken ct)
     {
         var keyCheck = await WorkspaceKeyReadiness.CheckAsync(context, ct);
+        // A runner here offers again the models and agents it marked after failed runs (it reads this at its next scan or offer).
+        context.Store.AgentHealth.Clear();
         var inventory = await AgentScanner.BuildInventoryAsync(context.Host, context.Settings.Stored.MachineId, context.Settings.Location, ct);
         inventory = WorkspaceKeyReadiness.Apply(inventory, keyCheck);
         var sent = await TrySendInventoryAsync(context, inventory, ct);
