@@ -182,6 +182,164 @@ public sealed class RunnerReadinessTests
         Assert.Equal(SettleStatus.Succeeded, (await Run("dlv_start_7", fail: false)).Result.Status);
     }
 
+    [Fact]
+    public async Task Failed_starts_count_once_per_delivery_per_account_and_not_when_the_account_hit_its_usage_limit()
+    {
+        await using var h = new RunnerHarness();
+        var ct = TestContext.Current.CancellationToken;
+        var readiness = new RunnerReadiness(TextWriter.Null, h.Time);
+        readiness.Scanned(Machine(Agent(AgentKind.ClaudeCode), Agent(AgentKind.ClaudeCode, "second")), _ => null);
+        var service = new SettleService();
+        var watched = readiness.Watch(service);
+        async Task FailedStart(string id, string? account = null, int failedSends = 0)
+        {
+            Assert.Null(readiness.Admit(h.Task(id), AgentKind.ClaudeCode, account));
+            service.FailSettles = failedSends;
+            for (var sent = false; !sent;)
+            {
+                try { await watched.SettleAsync(Crash(id), ct); sent = true; }
+                catch (HttpRequestException) { }
+            }
+        }
+
+        // A usage limit the run reported is the account's capacity, not a broken agent.
+        Assert.Null(readiness.Admit(h.Task("dlv_limit"), AgentKind.ClaudeCode, null));
+        await watched.CapacityAsync(new AgentCapacityReport { AgentKind = "claude-code", LimitHit = new CapacityLimitHit { At = h.Time.GetUtcNow() } }, ct);
+        await watched.SettleAsync(Crash("dlv_limit"), ct);
+        h.Time.Advance(TimeSpan.FromMinutes(2));
+
+        await FailedStart("dlv_retried", failedSends: 2); // reviewed three times, counted once
+        await FailedStart("dlv_other_account", "second");
+        await FailedStart("dlv_second");
+        Assert.Empty(service.Inventories);
+
+        await FailedStart("dlv_third");
+        var told = Assert.Single(service.Inventories);
+        Assert.StartsWith("Claude Code failed to start 3 times", told.Agents.Single(a => a.Account is null).NotReady);
+        Assert.Null(told.Agents.Single(a => a.Account == "second").NotReady);
+        Assert.Contains("agent:claude-code", told.Capabilities);
+        Assert.NotNull(readiness.Admit(h.Task("dlv_own"), AgentKind.ClaudeCode, null));
+        Assert.Null(readiness.Admit(h.Task("dlv_account"), AgentKind.ClaudeCode, "second"));
+    }
+
+    [Fact]
+    public async Task A_model_a_task_named_that_keeps_failing_to_start_is_left_out_while_the_agent_stays_ready()
+    {
+        await using var h = new RunnerHarness();
+        var ct = TestContext.Current.CancellationToken;
+        var readiness = new RunnerReadiness(TextWriter.Null, h.Time);
+        readiness.Scanned(Machine(Agent(AgentKind.Codex) with { DefaultModel = "example-default", Models = ["example-default", "example-other"] }), _ => null);
+        var service = new SettleService();
+        var watched = readiness.Watch(service);
+        TaskDelivery Task(string id, string? model) => h.Task(id, "codex") with { Model = model };
+
+        foreach (var id in new[] { "dlv_1", "dlv_2", "dlv_3" })
+        {
+            Assert.Null(readiness.Admit(Task(id, "example-other"), AgentKind.Codex));
+            await watched.SettleAsync(Crash(id), ct);
+        }
+
+        var codex = Assert.Single(service.Inventories).Agents.Single();
+        Assert.Equal(["example-default"], codex.Models);
+        Assert.Null(codex.NotReady);
+        Assert.NotNull(readiness.Admit(Task("dlv_other", "example-other"), AgentKind.Codex));
+        Assert.Null(readiness.Admit(Task("dlv_default", null), AgentKind.Codex));
+    }
+
+    [Fact]
+    public async Task A_default_model_the_agent_cannot_use_also_declines_tasks_that_name_no_model_until_its_mark_runs_out()
+    {
+        await using var h = new RunnerHarness();
+        var ct = TestContext.Current.CancellationToken;
+        var readiness = new RunnerReadiness(TextWriter.Null, h.Time);
+        var rescanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        readiness.RescanWith(_ => { rescanned.TrySetResult(); return System.Threading.Tasks.Task.CompletedTask; });
+        readiness.Scanned(Machine(Agent(AgentKind.Copilot) with { DefaultModel = "example-unavailable", Models = ["example-unavailable", "example-approved"] }), _ => null);
+        var service = new SettleService();
+        var watched = readiness.Watch(service);
+        TaskDelivery Task(string id, string? model) => h.Task(id, "copilot") with { Model = model };
+
+        // Copilot crashed (Abandoned) saying the model the task named isn't available.
+        Assert.Null(readiness.Admit(Task("dlv_named", "example-unavailable"), AgentKind.Copilot));
+        await watched.SettleAsync(Crash("dlv_named", "The agent stopped unexpectedly and exited with code 1. Execution failed: Model \"example-unavailable\" is not available."), ct);
+        var copilot = Assert.Single(service.Inventories).Agents.Single();
+        Assert.Equal(["example-approved"], copilot.Models);
+        Assert.Equal((null, null), (copilot.DefaultModel, copilot.NotReady));
+
+        // A task that names no model would run that default, fail and hand the agent back again and again.
+        Assert.Contains("default model", readiness.Admit(Task("dlv_none", null), AgentKind.Copilot));
+        Assert.Null(readiness.Admit(Task("dlv_approved", "example-approved"), AgentKind.Copilot));
+
+        // When the mark runs out the runner scans again, so the service hears the model is back.
+        h.Time.Advance(RunnerReadiness.ModelUnavailableFor);
+        await rescanned.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Assert.Null(readiness.Admit(Task("dlv_later", null), AgentKind.Copilot));
+    }
+
+    [Fact]
+    public async Task Marks_are_read_again_before_a_save_and_kept_in_memory_when_the_file_cannot_be_written()
+    {
+        await using var h = new RunnerHarness();
+        var ct = TestContext.Current.CancellationToken;
+        async Task<RunnerReadiness> Refuse(AgentHealthStore store, params string[] models)
+        {
+            var readiness = new RunnerReadiness(TextWriter.Null, h.Time, health: store);
+            readiness.Scanned(Machine(Agent(AgentKind.Copilot) with { Models = models }), _ => null);
+            var watched = readiness.Watch(new SettleService());
+            foreach (var model in models)
+            {
+                if (model == "example-b") store.Clear(); // mbus connect --rescan in another process, between two marks
+                var id = "dlv_" + model;
+                Assert.Null(readiness.Admit(h.Task(id, "copilot") with { Model = model }, AgentKind.Copilot));
+                await watched.SettleAsync(Crash(id, $"Execution failed: Model \"{model}\" is not available."), ct);
+            }
+            return readiness;
+        }
+
+        var shared = new AgentHealthStore(Directory.CreateDirectory(Path.Combine(h.Scratch, "health")).FullName, File.WriteAllText);
+        await Refuse(shared, "example-a", "example-b");
+        Assert.Equal(["example-b"], shared.Load()!.Models.Select(m => m.Model));
+
+        var unwritable = new AgentHealthStore(Path.Combine(h.Scratch, "unwritable"), (_, _) => throw new IOException("The disk is full."));
+        var readiness = await Refuse(unwritable, "example-a");
+        Assert.NotNull(readiness.Admit(h.Task("dlv_again", "copilot") with { Model = "example-a" }, AgentKind.Copilot));
+    }
+
+    /// <summary>A quick exit with no answer and no tokens, as AgentRun settles it.</summary>
+    private static RunnerSettle Crash(string id, string error = "The agent stopped unexpectedly and exited with code 1.") => new()
+    {
+        DeliveryId = id,
+        Result = new SettleResult { Status = SettleStatus.Abandoned, FailureCategory = "not-started", ExitCode = 1, Error = error },
+    };
+
+    private static DetectedAgent Agent(AgentKind kind, string? account = null) => new() { Kind = kind, Found = true, SignedIn = true, Account = account };
+
+    private static MachineInventory Machine(params DetectedAgent[] agents) => new()
+    {
+        MachineId = "mch_test", HostName = "test-machine", Os = MachineOs.Linux, Architecture = CpuArchitecture.X64, CliVersion = "0.1.0",
+        ScannedAt = DateTimeOffset.UnixEpoch, Agents = agents,
+        Capabilities = [.. agents.Select(a => CapabilityNames.Format(CapabilityNames.AgentPrefix, MessageBus.Cli.Runner.Agents.AgentKinds.Name(a.Kind))).Distinct()],
+    };
+
+    /// <summary>The service as RunnerReadiness.Watch sees it: records what is sent; the next few settles can fail.</summary>
+    private sealed class SettleService : IRunnerServiceClient
+    {
+        public int FailSettles { get; set; }
+        public List<MachineInventory> Inventories { get; } = [];
+        public Task<HeartbeatAck> HeartbeatAsync(RunnerHeartbeat heartbeat, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task ProgressAsync(RunnerProgress progress, CancellationToken cancellationToken) => System.Threading.Tasks.Task.CompletedTask;
+        public Task UpdateProgressAsync(MessageBus.Contracts.Releases.RunnerUpdateProgress progress, CancellationToken cancellationToken) => System.Threading.Tasks.Task.CompletedTask;
+
+        public Task SettleAsync(RunnerSettle settle, CancellationToken cancellationToken) =>
+            FailSettles-- > 0 ? throw new HttpRequestException("The service is unreachable.") : System.Threading.Tasks.Task.CompletedTask;
+
+        public Task<IReadOnlyList<AgentInfo>> InventoryAsync(MachineInventory inventory, CancellationToken cancellationToken)
+        {
+            Inventories.Add(inventory);
+            return System.Threading.Tasks.Task.FromResult<IReadOnlyList<AgentInfo>>([]);
+        }
+    }
+
     private static DetectedAgent Copilot(MachineInventory inventory) => inventory.Agents.Single(a => a.Kind == AgentKind.Copilot);
 
     private static async Task<(bool, DeclineReason?)> Decision(Runner runner, TaskDelivery delivery)

@@ -44,6 +44,12 @@ internal static class ConnectCommand
         var keyCheck = await WorkspaceKeyReadiness.CheckAsync(context, ct);
         // A runner here offers again the models and agents it marked after failed runs (it reads this at its next scan or offer).
         context.Store.AgentHealth.Clear();
+        // The Windows runner service keeps its own in its settings folder, which only an elevated terminal can change.
+        if (context.Host.WindowsServiceSettings() is { } serviceSettings && !new AgentHealthStore(serviceSettings, static (_, _) => { }).Clear())
+        {
+            await context.Host.Error.WriteLineAsync("This terminal can't clear what the Windows runner service stopped offering after failed runs. "
+                + "Restart the runner service, use Rescan in the dashboard, or run this again in an elevated terminal.");
+        }
         var inventory = await AgentScanner.BuildInventoryAsync(context.Host, context.Settings.Stored.MachineId, context.Settings.Location, ct);
         inventory = WorkspaceKeyReadiness.Apply(inventory, keyCheck);
         var sent = await TrySendInventoryAsync(context, inventory, ct);

@@ -178,6 +178,21 @@ internal static class DoctorCommand
             if (blocks) Bad(what, detail);
             else Note(what, detail);
         }
+        // The Windows runner service keeps its own marks in its settings folder, which only an elevated terminal can read.
+        if (context.Host.WindowsServiceSettings() is { } serviceSettings)
+        {
+            var serviceHealth = new AgentHealthStore(serviceSettings, static (_, _) => { });
+            if (serviceHealth.Load() is null)
+            {
+                Note("runner service", "this terminal can't read what the Windows runner service stopped offering after failed runs. "
+                    + "Run mbus doctor in an elevated terminal to see it; restarting the service or Rescan in the dashboard clears it.");
+            }
+            foreach (var (what, blocks, detail) in serviceHealth.Describe(context.Host.Time.GetUtcNow()))
+            {
+                if (blocks) Bad($"{what} (runner service)", detail);
+                else Note($"{what} (runner service)", detail);
+            }
+        }
 
         // This machine and messagebus.ai.
         if ((view.BindingRefused || view.Suspended) && view.Problem is { } serverProblem)

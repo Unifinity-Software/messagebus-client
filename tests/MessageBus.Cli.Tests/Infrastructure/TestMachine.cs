@@ -171,6 +171,7 @@ public sealed class TestMachine : IDisposable
             McpServer = McpServer,
             SleepSettings = _ => Task.FromResult<string?>(MessageBus.Cli.Readiness.MacSleepSettings.Describe(" sleep 10", " PreventUserIdleSystemSleep 0")),
             RunnerServices = RunnerServices ?? (() => throw new InvalidOperationException("This test would register a real service.")),
+            WindowsServiceSettings = () => null,
         };
 
     public void Dispose()

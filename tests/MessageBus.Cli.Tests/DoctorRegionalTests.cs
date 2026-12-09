@@ -101,6 +101,7 @@ public sealed class DoctorRegionalTests
             Skills = basis.Skills, McpServer = basis.McpServer, Time = machine.Time,
             ExtraAgentDirectories = basis.ExtraAgentDirectories, SleepSettings = basis.SleepSettings,
             CreateReleaseHttpClient = basis.CreateReleaseHttpClient, RunnerServices = basis.RunnerServices,
+            WindowsServiceSettings = basis.WindowsServiceSettings,
             CreateDiscoveryHttpHandler = () => new CancellationHandler(async (request, ct) =>
             {
                 Assert.Null(request.Headers.Authorization);

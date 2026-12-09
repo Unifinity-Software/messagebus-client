@@ -87,6 +87,9 @@ public sealed class CliHost
     internal Func<CancellationToken, Task<string?>> SleepSettings { get; init; } = async ct =>
         OperatingSystem.IsMacOS() ? await Readiness.MacSleepSettings.ReadAsync(ct).ConfigureAwait(false) : null;
 
+    /// <summary>The Windows runner service's settings folder when it is installed here, for its marks; tests give none.</summary>
+    internal Func<string?> WindowsServiceSettings { get; init; } = Readiness.AgentHealthStore.WindowsServiceSettings;
+
     /// <summary>The service manager <c>mbus runner install</c> registers with (the original issue); tests give a fake one.</summary>
     public Func<Runner.Service.ServiceManager> RunnerServices { get; init; } = Runner.Service.ServiceManager.ForThisMachine;
 

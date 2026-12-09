@@ -912,9 +912,10 @@ internal sealed class AgentRun
             var answered = outcome is { ReportedError: true } || outcome?.FinalText is not null || claimed is not null;
             var failed = Result(answered ? SettleStatus.Failed : SettleStatus.Abandoned,
                 $"{(answered ? "The agent" : "The agent stopped unexpectedly and")} exited with code {exitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}. {errorText}".Trim());
-            // An agent that printed an error and quit at once, without using its model or settling, never worked on the
-            // task (a model it can't use, a broken install): not-started, so the service tries another agent with the role.
-            return answered && FailedToStart(exitCode, usage, claimed, agentRanFor) ? failed with { FailureCategory = "not-started" } : failed;
+            // An agent that quit at once with an error, without using its model or settling, never worked on the task (a
+            // model it can't use, a broken install that prints only to stderr): not-started, so the service tries another
+            // agent with the role.
+            return FailedToStart(exitCode, usage, claimed, agentRanFor) ? failed with { FailureCategory = "not-started" } : failed;
         }
         if (outcome is { ReportedError: true })
         {

@@ -45,6 +45,11 @@ public sealed class RunErrorTextTests
             ThreadId = "thr_settled", Result = new SettleResult { Status = SettleStatus.Failed, Error = "Tests fail." },
         }).FailureCategory);
         Assert.Null(Run(error, TimeSpan.FromSeconds(4), exit: 0).FailureCategory);
+
+        // A crash with no answer at all (a broken install printing only to stderr) never started either.
+        var crash = AgentRun.Compose(StopReason.None, null, null, 1, new AgentOutcome(), null, ["node: bad option"], TimeSpan.FromMinutes(10),
+            agentRanFor: TimeSpan.FromSeconds(2));
+        Assert.Equal((SettleStatus.Abandoned, "not-started"), (crash.Status, crash.FailureCategory));
     }
 
     [Fact]
