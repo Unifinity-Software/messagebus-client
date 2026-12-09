@@ -561,6 +561,7 @@ public sealed class RunnerEngine : IAsyncDisposable
     public Task RescanRequestedAsync(CancellationToken cancellationToken)
     {
         _ext.Readiness?.ClearMarks();
+        _host.RefreshModelLists();
         return RescanAsync(readAgentKeys: true, cancellationToken);
     }
 

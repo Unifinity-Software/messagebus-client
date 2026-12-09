@@ -71,6 +71,7 @@ public sealed class CopilotModelsTests
         Assert.Equal("claude-test-2", copilot.DefaultModel);
         Assert.False(copilot.ModelsPartial);
         Assert.Equal(["https://example-tenant.ghe.com:test-user"], accounts);
+        Assert.Single(requests, r => r.RequestUri!.AbsolutePath == "/models"); // one call per scan
         var models = requests.Last();
         Assert.Equal("Bearer " + Token, models.Headers.Authorization?.ToString());
         Assert.Equal(CopilotModels.IntegrationId, Assert.Single(models.Headers.GetValues("Copilot-Integration-Id")));
@@ -122,6 +123,61 @@ public sealed class CopilotModelsTests
         if (failure is Failure.NoToken or Failure.UnsupportedToken) Assert.Empty(calls);
         else Assert.Contains(new Uri("https://api.githubcopilot.com/models"), calls); // github.com's default host when GitHub doesn't say
         Assert.DoesNotContain(token, JsonSerializer.Serialize(read), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_list_is_read_again_only_when_six_hours_old_or_on_an_explicit_scan_and_a_failure_reuses_the_last_one()
+    {
+        using var machine = new TestMachine();
+        var ct = TestContext.Current.CancellationToken;
+        var env = new SignInEnvironment(_ => null, new Dictionary<string, string>());
+        var locations = new AgentLocations(machine.CreateHost(), env.Get);
+        Directory.CreateDirectory(locations.CopilotDirectory);
+        Directory.CreateDirectory(machine.MbusFolder);
+        File.WriteAllText(locations.CopilotConfig, """{"lastLoggedInUser":{"host":"https://github.com","login":"test-user"},"recentModelIds":["recent-a"]}""");
+        int keyring = 0, calls = 0;
+        var failing = false;
+        var source = new CopilotModelSource(() => new Service(request =>
+        {
+            if (request.RequestUri!.AbsolutePath != "/models") return new HttpResponseMessage(HttpStatusCode.NotFound);
+            calls++;
+            return failing ? throw new HttpRequestException("unreachable") : Json(Models);
+        }), (_, _) =>
+        {
+            keyring++;
+            return Task.FromResult<string?>(Token);
+        }, machine.Time) { StateDirectory = machine.MbusFolder };
+        Task<AgentModels> Scan(CopilotModelSource from) => CopilotModels.ReadAsync("claude-test-2", locations, env, from, ct);
+        void Expect(AgentModels read, string[] models, bool partial, int keyringReads, int modelCalls)
+        {
+            Assert.Equal(models, read.Models);
+            Assert.Equal(partial, read.Partial);
+            Assert.Equal((keyringReads, modelCalls), (keyring, calls));
+        }
+        string[] listed = ["claude-test-2", "gpt-test-1"];
+
+        Expect(await Scan(source), listed, partial: false, keyringReads: 1, modelCalls: 1);
+        machine.Time.Advance(TimeSpan.FromHours(1));
+        Expect(await Scan(source), listed, partial: false, keyringReads: 1, modelCalls: 1); // an automatic rescan: the cache
+        Expect(await Scan(source with { Cache = new() }), listed, partial: false, keyringReads: 1, modelCalls: 1); // another process: the file
+        source.Cache.RefreshNext();
+        Expect(await Scan(source), listed, partial: false, keyringReads: 2, modelCalls: 2); // an explicit scan reads it again
+        Expect(await Scan(source), listed, partial: false, keyringReads: 2, modelCalls: 2);
+        machine.Time.Advance(TimeSpan.FromHours(6));
+        Expect(await Scan(source), listed, partial: false, keyringReads: 3, modelCalls: 3); // six hours old
+
+        failing = true;
+        source.Cache.RefreshNext();
+        Expect(await Scan(source), listed, partial: false, keyringReads: 4, modelCalls: 4); // the last list, still fresh
+        machine.Time.Advance(TimeSpan.FromHours(7));
+        Expect(await Scan(source), listed, partial: true, keyringReads: 5, modelCalls: 5); // the last list, now old
+        Expect(await Scan(source), listed, partial: true, keyringReads: 5, modelCalls: 5); // it failed a moment ago: no new try
+        machine.Time.Advance(CopilotModels.KeptFor);
+        Expect(await Scan(source), ["claude-test-2", "recent-a"], partial: true, keyringReads: 6, modelCalls: 6); // too old to reuse
+
+        var saved = File.ReadAllText(Path.Combine(machine.MbusFolder, CopilotModelCache.FileName));
+        Assert.Contains("gpt-test-1", saved, StringComparison.Ordinal);
+        Assert.DoesNotContain(Token, saved, StringComparison.Ordinal);
     }
 
     [Fact]

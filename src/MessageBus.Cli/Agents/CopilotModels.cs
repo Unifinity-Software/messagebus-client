@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -10,12 +11,18 @@ namespace MessageBus.Cli.Agents;
 /// <summary>Where the Copilot model list comes from: the HTTP handler, the OS keyring and the clock. Tests swap in fakes.</summary>
 /// <param name="CreateHandler">The handler the Copilot service calls go through.</param>
 /// <param name="ReadKeyring">The token `copilot login` saved in the OS keyring for an account (`{host}:{login}`), or null.</param>
-/// <param name="Time">Clock for the timeout.</param>
+/// <param name="Time">Clock for the timeout and the cache's age.</param>
 internal sealed record CopilotModelSource(Func<HttpMessageHandler> CreateHandler,
     Func<string, CancellationToken, Task<string?>> ReadKeyring, TimeProvider Time)
 {
     /// <summary>The real handler, keyring and clock.</summary>
     public static CopilotModelSource System { get; } = new(CopilotModels.Handler, CopilotKeyring.ReadAsync, TimeProvider.System);
+
+    /// <summary>The lists read before. A copy made with <c>with</c> shares it, so every scan in this process uses one cache.</summary>
+    public CopilotModelCache Cache { get; init; } = new();
+
+    /// <summary>mbus's state folder, where the cache is saved; null keeps it in memory only. The scan sets it.</summary>
+    public string? StateDirectory { get; init; }
 }
 
 /// <summary>
@@ -41,8 +48,12 @@ internal sealed record CopilotModelSource(Func<HttpMessageHandler> CreateHandler
 /// `id`, `capabilities.type` (`chat` for chat models), `model_picker_enabled` (shown in the picker) and
 /// `policy.state`: `enabled`, `disabled` (by an admin) or `unconfigured` (the user must enable it first).</item>
 /// </list>
-/// Any failure reports the configured default and Copilot's recently used models (`recentModelIds` in `config.json`)
-/// as a partial list. A token is never logged, printed or put in a message.
+/// Reading the keyring can make macOS or Linux ask the person to allow it, so the list is cached per account
+/// (<see cref="CopilotModelCache"/>): the keyring and the service are read only when the saved list is older than
+/// <see cref="FreshFor"/>, or on an explicit scan (<see cref="CopilotModelCache.RefreshNext"/>). When reading fails, the
+/// last list read (up to <see cref="KeptFor"/> old) is reported again, so models don't vanish for one failed call; with no
+/// list read before, the configured default and Copilot's recently used models (`recentModelIds` in `config.json`)
+/// as a partial list. A token is never logged, printed, saved or put in a message.
 /// </summary>
 internal static class CopilotModels
 {
@@ -55,6 +66,15 @@ internal static class CopilotModels
     /// <summary>What Copilot CLI 1.0.122 sends as `X-GitHub-Api-Version` to the Copilot API.</summary>
     internal const string ApiVersion = "2026-09-21";
 
+    /// <summary>How long a list read from the service is used without reading it again.</summary>
+    internal static readonly TimeSpan FreshFor = TimeSpan.FromHours(6);
+
+    /// <summary>How long a list read before stands in when reading fails (as partial once older than <see cref="FreshFor"/>).</summary>
+    internal static readonly TimeSpan KeptFor = TimeSpan.FromDays(7);
+
+    /// <summary>After a failed read, how long automatic scans wait before trying the keyring and the service again.</summary>
+    internal static readonly TimeSpan RetryAfterFailure = TimeSpan.FromMinutes(15);
+
     /// <summary>Largest answer read; a model list is far smaller.</summary>
     private const int MaxResponseBytes = 4 * 1024 * 1024;
 
@@ -64,25 +84,41 @@ internal static class CopilotModels
     internal static HttpMessageHandler Handler() => new SocketsHttpHandler { AllowAutoRedirect = false };
 
     /// <summary>
-    /// The usable models with <paramref name="configured"/> first (complete), or the configured default and
-    /// `recentModelIds` (partial) when they can't be read. Never throws, except when <paramref name="cancellationToken"/> is cancelled.
+    /// The usable models with <paramref name="configured"/> first (complete), the list read before when reading fails, or
+    /// the configured default and `recentModelIds` (partial) when there is none. Never throws, except when
+    /// <paramref name="cancellationToken"/> is cancelled.
     /// </summary>
     public static async Task<AgentModels> ReadAsync(string? configured, AgentLocations locations, SignInEnvironment env,
         CopilotModelSource source, CancellationToken cancellationToken)
     {
-        var listed = await TryListAsync(locations, env, source, cancellationToken).ConfigureAwait(false);
-        if (listed is not null) return new AgentModels(configured, WithDefault(configured, listed), Partial: false);
+        if (FindAccount(locations, env) is not { } account)
+            return new AgentModels(configured, WithDefault(configured, RecentModels(locations.CopilotConfig)), Partial: true);
+        var cacheFile = source.StateDirectory is { } directory ? Path.Combine(directory, CopilotModelCache.FileName) : null;
+        var now = source.Time.GetUtcNow();
+        var lookup = source.Cache.Look(cacheFile, account.Key, now);
+        var age = lookup.Saved is { } saved ? now - saved.ReadAt : TimeSpan.MaxValue;
+        if (age >= TimeSpan.Zero && age < FreshFor && !lookup.Refresh)
+            return new AgentModels(configured, WithDefault(configured, lookup.Saved!.Models), Partial: false);
+        if (lookup.Refresh || lookup.MayTry)
+        {
+            var listed = await TryListAsync(account, env, source, cancellationToken).ConfigureAwait(false);
+            source.Cache.Record(cacheFile, account.Key, listed, now);
+            if (listed is not null) return new AgentModels(configured, WithDefault(configured, listed), Partial: false);
+        }
+        // Reading failed (or failed a moment ago): the list read before, so a passing failure doesn't make models vanish.
+        if (lookup.Saved is { } last && age >= TimeSpan.Zero && age < KeptFor)
+            return new AgentModels(configured, WithDefault(configured, last.Models), Partial: age >= FreshFor);
         return new AgentModels(configured, WithDefault(configured, RecentModels(locations.CopilotConfig)), Partial: true);
     }
 
-    private static async Task<IReadOnlyList<string>?> TryListAsync(AgentLocations locations, SignInEnvironment env,
+    private static async Task<IReadOnlyList<string>?> TryListAsync(CopilotAccount account, SignInEnvironment env,
         CopilotModelSource source, CancellationToken cancellationToken)
     {
         try
         {
             using var timeout = new CancellationTokenSource(ModelCatalog.CodexListTimeout, source.Time);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-            if (await FindSignInAsync(locations, env, source.ReadKeyring, linked.Token).ConfigureAwait(false) is not { } signIn) return null;
+            if (await SignInAsync(account, source.ReadKeyring, linked.Token).ConfigureAwait(false) is not { } signIn) return null;
             using var client = new HttpClient(source.CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = MaxResponseBytes };
             var api = HttpsUri(env.Get("COPILOT_API_URL"))
                       ?? await AccountApiAsync(client, signIn, linked.Token).ConfigureAwait(false)
@@ -178,20 +214,34 @@ internal static class CopilotModels
         return request;
     }
 
-    /// <summary>The token Copilot would use and the GitHub host it belongs to, in Copilot's order; null when there is none.</summary>
-    private static async Task<CopilotSignIn?> FindSignInAsync(AgentLocations locations, SignInEnvironment env,
-        Func<string, CancellationToken, Task<string?>> readKeyring, CancellationToken cancellationToken)
+    /// <summary>
+    /// The account Copilot would use, in Copilot's order, found without reading the keyring: a token from the environment,
+    /// else the signed-in user in config.json. Null when there is none.
+    /// </summary>
+    private static CopilotAccount? FindAccount(AgentLocations locations, SignInEnvironment env)
     {
-        var fromEnv = TokenVariables.Select(env.Get).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+        // A different Copilot API can offer different models, so it is part of the cache key.
+        var api = HttpsUri(env.Get("COPILOT_API_URL")) is { } custom ? " " + custom : "";
+        var variable = TokenVariables.FirstOrDefault(name => !string.IsNullOrWhiteSpace(env.Get(name)));
+        var fromEnv = variable is null ? null : env.Get(variable)!.Trim();
         if (Accepted(fromEnv) && LoginHost(env.Get("COPILOT_GH_HOST") ?? env.Get("GH_HOST") ?? "https://github.com") is { } envHost)
-            return new CopilotSignIn(envHost, fromEnv!);
+            return new CopilotAccount(envHost, envHost.GetLeftPart(UriPartial.Authority) + " env:" + variable + api, fromEnv, null);
         var config = JsonConfigFile.TryRead(locations.CopilotConfig);
         var user = config?["lastLoggedInUser"] as JsonObject
                    ?? ((config?["loggedInUsers"] ?? config?["logged_in_users"]) as JsonArray)?.OfType<JsonObject>().FirstOrDefault();
         if (user is null || LoginHost(Str(user["host"])) is not { } host || Str(user["login"]) is not { } login || login.Any(char.IsWhiteSpace))
             return null;
-        var saved = (await readKeyring(host.GetLeftPart(UriPartial.Authority) + ":" + login, cancellationToken).ConfigureAwait(false))?.Trim();
-        return Accepted(saved) ? new CopilotSignIn(host, saved!) : null;
+        var keyringAccount = host.GetLeftPart(UriPartial.Authority) + ":" + login;
+        return new CopilotAccount(host, keyringAccount + api, null, keyringAccount);
+    }
+
+    /// <summary>The account's token (from the environment, else the keyring) and host; null when there is no accepted token.</summary>
+    private static async Task<CopilotSignIn?> SignInAsync(CopilotAccount account,
+        Func<string, CancellationToken, Task<string?>> readKeyring, CancellationToken cancellationToken)
+    {
+        if (account.EnvironmentToken is { } fromEnv) return new CopilotSignIn(account.Host, fromEnv);
+        var saved = (await readKeyring(account.KeyringAccount!, cancellationToken).ConfigureAwait(false))?.Trim();
+        return Accepted(saved) ? new CopilotSignIn(account.Host, saved!) : null;
     }
 
     /// <summary>A token type Copilot accepts: OAuth (`gho_`), GitHub App user (`ghu_`) or fine-grained (`github_pat_`).</summary>
@@ -241,12 +291,166 @@ internal static class CopilotModels
         }
     }
 
+    /// <summary>
+    /// Who the models are read for: its host, the cache key (host and login, or host and variable name: never the token),
+    /// a token from the environment, or the keyring account to read. ToString shows the key only.
+    /// </summary>
+    private sealed class CopilotAccount(Uri host, string key, string? environmentToken, string? keyringAccount)
+    {
+        public Uri Host { get; } = host;
+        public string Key { get; } = key;
+        public string? EnvironmentToken { get; } = environmentToken;
+        public string? KeyringAccount { get; } = keyringAccount;
+        public override string ToString() => Key;
+    }
+
     /// <summary>A token and its GitHub host. ToString shows the host only, so the token can't end up in a message.</summary>
     private sealed class CopilotSignIn(Uri host, string token)
     {
         public Uri Host { get; } = host;
         public string Token { get; } = token;
         public override string ToString() => Host.ToString();
+    }
+}
+
+/// <summary>
+/// The Copilot model lists read before, per account (host and login, or host and token variable), in memory and in
+/// <see cref="FileName"/> in mbus's state folder, so a restarted runner or another mbus command can use them. The file
+/// holds model names and when they were read, never a token.
+/// </summary>
+internal sealed class CopilotModelCache
+{
+    /// <summary>The file in mbus's state folder.</summary>
+    internal const string FileName = "copilot-models.json";
+
+    private const long MaxFileBytes = 1024 * 1024;
+    private const int MaxModels = 500;
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Slot> _slots = new(StringComparer.Ordinal);
+    private int _generation;
+
+    /// <summary>A list and when it was read.</summary>
+    internal sealed record Saved(DateTimeOffset ReadAt, IReadOnlyList<string> Models);
+
+    /// <summary>The newest list saved for an account, whether this scan must read it again, and whether it may try.</summary>
+    internal readonly record struct Lookup(Saved? Saved, bool Refresh, bool MayTry);
+
+    private sealed class Slot
+    {
+        public Saved? Saved;
+        public int Generation;
+        public DateTimeOffset? FailedAt;
+    }
+
+    /// <summary>
+    /// An explicit scan (runner start, the dashboard's rescan, mbus connect --rescan, mbus doctor): the next read of each
+    /// account goes to the keyring and the service, whatever the cache holds.
+    /// </summary>
+    public void RefreshNext()
+    {
+        lock (_gate) _generation++;
+    }
+
+    /// <summary>What the cache holds for <paramref name="key"/>: the newer of the list in memory and the one in <paramref name="file"/>.</summary>
+    public Lookup Look(string? file, string key, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            var slot = _slots.GetValueOrDefault(SlotKey(file, key));
+            var fromFile = file is null ? null : ReadFile(file, key);
+            var saved = slot?.Saved is { } inMemory && (fromFile is null || inMemory.ReadAt >= fromFile.ReadAt) ? inMemory : fromFile;
+            var mayTry = slot?.FailedAt is not { } failed || now - failed >= CopilotModels.RetryAfterFailure || now < failed;
+            return new Lookup(saved, (slot?.Generation ?? 0) < _generation, mayTry);
+        }
+    }
+
+    /// <summary>The result of a read: the list (saved) or null (a failure, remembered so automatic scans wait before trying again).</summary>
+    public void Record(string? file, string key, IReadOnlyList<string>? listed, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            var id = SlotKey(file, key);
+            if (!_slots.TryGetValue(id, out var slot)) _slots[id] = slot = new Slot();
+            slot.Generation = _generation;
+            if (listed is null)
+            {
+                slot.FailedAt = now;
+                return;
+            }
+            slot.FailedAt = null;
+            slot.Saved = new Saved(now, [.. listed]);
+            if (file is not null) WriteFile(file, key, slot.Saved, now);
+        }
+    }
+
+    // One cache can serve several state folders (tests, account folders), so the folder is part of the key.
+    private static string SlotKey(string? file, string key) => (file ?? "") + "\n" + key;
+
+    private static Saved? ReadFile(string file, string key) => Parse(Read(file)?["accounts"] as JsonObject, key);
+
+    private static Saved? Parse(JsonObject? accounts, string key)
+    {
+        try
+        {
+            if (accounts?[key] is not JsonObject entry) return null;
+            if (entry["readAt"] is not JsonValue at || !at.TryGetValue<string>(out var text)
+                || !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var readAt)) return null;
+            if (entry["models"] is not JsonArray list) return null;
+            var models = list.Select(m => m is JsonValue v && v.TryGetValue<string>(out var id) ? id : null)
+                .Where(id => id is { Length: > 0 } && !id.Any(char.IsWhiteSpace)).Select(id => id!)
+                .Distinct(StringComparer.Ordinal).Take(MaxModels).ToList();
+            return models.Count == 0 ? null : new Saved(readAt, models);
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException or FormatException)
+        {
+            return null; // not the cache's shape: read as no list
+        }
+    }
+
+    private static void WriteFile(string file, string key, Saved saved, DateTimeOffset now)
+    {
+        var temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            if (Path.GetDirectoryName(file) is not { } directory || !Directory.Exists(directory)) return;
+            var accounts = new JsonObject();
+            // Keep the other accounts' lists that are still worth reusing.
+            if (Read(file)?["accounts"] is JsonObject old)
+                foreach (var name in old.Select(pair => pair.Key).ToList())
+                    if (name != key && Parse(old, name) is { } other && now - other.ReadAt < CopilotModels.KeptFor && other.ReadAt <= now)
+                        accounts[name] = Entry(other);
+            accounts[key] = Entry(saved);
+            File.WriteAllText(temporary, new JsonObject { ["accounts"] = accounts }.ToJsonString());
+            File.Move(temporary, file, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // Not saved: the list is still kept in memory.
+        }
+        finally
+        {
+            try { File.Delete(temporary); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static JsonObject Entry(Saved saved) => new()
+    {
+        ["readAt"] = saved.ReadAt.ToString("o", CultureInfo.InvariantCulture),
+        ["models"] = new JsonArray([.. saved.Models.Select(m => (JsonNode?)JsonValue.Create(m))]),
+    };
+
+    private static JsonObject? Read(string file)
+    {
+        try
+        {
+            var info = new FileInfo(file);
+            return info.Exists && info.Length <= MaxFileBytes ? JsonNode.Parse(File.ReadAllText(file)) as JsonObject : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 }
 

@@ -72,6 +72,12 @@ public interface IRunnerHostContext
     Task<IReadOnlyDictionary<string, bool>?> CheckRoleKeysAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyDictionary<string, bool>?>(null);
 
+    /// <summary>
+    /// The next scan is an explicit one (runner start, the dashboard's rescan): it reads lists that are otherwise cached,
+    /// such as the Copilot models, again. Nothing by default.
+    /// </summary>
+    void RefreshModelLists() { }
+
     /// <summary>This machine's inventory (agents found, capabilities) for the service, with <paramref name="slots"/> filled in.</summary>
     Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken);
 

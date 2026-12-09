@@ -50,6 +50,7 @@ internal static class ConnectCommand
             await context.Host.Error.WriteLineAsync("This terminal can't clear what the Windows runner service stopped offering after failed runs. "
                 + "Restart the runner service, use Rescan in the dashboard, or run this again in an elevated terminal.");
         }
+        context.Host.CopilotModels.Cache.RefreshNext(); // an explicit scan: read the Copilot model list again
         var inventory = await AgentScanner.BuildInventoryAsync(context.Host, context.Settings.Stored.MachineId, context.Settings.Location, ct);
         inventory = WorkspaceKeyReadiness.Apply(inventory, keyCheck);
         var sent = await TrySendInventoryAsync(context, inventory, ct);

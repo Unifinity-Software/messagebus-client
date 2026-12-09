@@ -49,6 +49,7 @@ internal static class DoctorCommand
                 return await Runner.Service.WindowsServiceCommands.DoctorAsync(host, ct);
             }
             var context = CommandContext.Load(host, parse, options);
+            host.CopilotModels.Cache.RefreshNext(); // an explicit scan: read the Copilot model list again
             if (parse.GetValue(smoke))
             {
                 // the original issue: on this machine only, without asking the server anything.

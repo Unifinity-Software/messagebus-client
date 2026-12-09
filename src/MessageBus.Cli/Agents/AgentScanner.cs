@@ -232,7 +232,7 @@ internal static partial class AgentScanner
         var checking = spec.CheckSignIn is null ? Task.FromResult<SignInCheck?>(null) : spec.CheckSignIn(located.Path, env, cancellationToken);
         // the original issue: its default model and the models it lists, read alongside the sign-in check.
         var models = await ModelCatalog.ReadAsync(spec.Kind, located.Path, version, locations, env, cancellationToken,
-            host.CopilotModels with { Time = host.Time }).ConfigureAwait(false);
+            host.CopilotModels with { Time = host.Time, StateDirectory = host.ConfigDirectory }).ConfigureAwait(false);
         var check = await checking.ConfigureAwait(false);
         if (spec.Kind == AgentKind.OpenCode)
         {

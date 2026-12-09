@@ -368,6 +368,8 @@ namespace MessageBus.Cli.Runner
         public async Task<IReadOnlyDictionary<string, bool>?> CheckRoleKeysAsync(CancellationToken cancellationToken) =>
             await MessageBus.Cli.Readiness.RoleKeyChecks.ReadAsync(context, cancellationToken).ConfigureAwait(false);
 
+        public void RefreshModelLists() => context.Host.CopilotModels.Cache.RefreshNext();
+
         public async Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken)
         {
             var keyProblem = await Readiness.WorkspaceKeyReadiness.CheckAsync(context, cancellationToken).ConfigureAwait(false);
