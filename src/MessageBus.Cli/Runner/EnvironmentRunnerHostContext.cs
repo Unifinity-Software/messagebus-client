@@ -188,6 +188,7 @@ public sealed class EnvironmentRunnerHostContext : IRunnerHostContext
     private readonly IReadOnlyList<string> _extraDirectories;
     private readonly TimeProvider _time;
     internal Func<HttpMessageHandler> CreateAntigravityHttpHandler { get; init; } = AntigravityReadiness.Handler;
+    internal CopilotModelSource CopilotModels { get; init; } = CopilotModelSource.System;
 
     /// <summary>Reads the variables through <paramref name="env"/>.</summary>
     /// <param name="env">Environment lookup (null when unset).</param>
@@ -285,6 +286,9 @@ public sealed class EnvironmentRunnerHostContext : IRunnerHostContext
     public string? LocateCommand(string command) => CommandLocator.Find(command, _env, _extraDirectories);
 
     /// <inheritdoc />
+    public void RefreshModelLists() => CopilotModels.Cache.RefreshNext();
+
+    /// <inheritdoc />
     // Container runners use environment configuration and have no persisted workspace trust to check.
     public async Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken)
     {
@@ -295,7 +299,7 @@ public sealed class EnvironmentRunnerHostContext : IRunnerHostContext
             OpenStandardInput = () => Stream.Null, OpenStandardOutput = () => Stream.Null,
             GetEnvironmentVariable = _env, HomeDirectory = HomeDirectory, MachineName = MachineName,
             ExtraAgentDirectories = _extraDirectories, Time = _time,
-            CreateHttpHandler = _createHandler, CreateAntigravityHttpHandler = CreateAntigravityHttpHandler,
+            CreateHttpHandler = _createHandler, CreateAntigravityHttpHandler = CreateAntigravityHttpHandler, CopilotModels = CopilotModels,
             MbusCommand = McpLaunchCommand.ForCurrentProcess(), Browser = new SystemBrowser(_env),
             Skills = new EmbeddedSkillSource(), McpServer = LocalMcpServerRegistration.Create(),
         };

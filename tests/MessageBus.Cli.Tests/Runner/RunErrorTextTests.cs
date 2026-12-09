@@ -25,6 +25,34 @@ public sealed class RunErrorTextTests
     }
 
     [Fact]
+    public void An_agent_that_reports_an_error_and_quits_at_once_without_using_its_model_never_started()
+    {
+        var error = new AgentOutcome { ReportedError = true, ErrorText = "Credit balance is too low" };
+        SettleResult Run(AgentOutcome outcome, TimeSpan? ran, SettleInput? settle = null, int exit = 1) =>
+            AgentRun.Compose(StopReason.None, null, null, exit, outcome, settle, [], TimeSpan.FromMinutes(10), agentRanFor: ran);
+
+        var quick = Run(error, TimeSpan.FromSeconds(4));
+        Assert.Equal((SettleStatus.Failed, "not-started"), (quick.Status, quick.FailureCategory));
+        Assert.Contains("Credit balance is too low", quick.Error);
+        Assert.Equal("not-started", Run(error with { Usage = new Usage { Model = "m" } }, TimeSpan.FromSeconds(4)).FailureCategory);
+
+        // Any sign it worked on the task keeps the failure the task's own.
+        Assert.Null(Run(error with { Usage = new Usage { Model = "m", TokensIn = 12 } }, TimeSpan.FromSeconds(4)).FailureCategory);
+        Assert.Null(Run(error, AgentRun.StartupFailureLimit).FailureCategory);
+        Assert.Null(Run(error, null).FailureCategory); // a resumed session, or the agent never launched
+        Assert.Null(Run(error, TimeSpan.FromSeconds(4), new SettleInput
+        {
+            ThreadId = "thr_settled", Result = new SettleResult { Status = SettleStatus.Failed, Error = "Tests fail." },
+        }).FailureCategory);
+        Assert.Null(Run(error, TimeSpan.FromSeconds(4), exit: 0).FailureCategory);
+
+        // A crash with no answer at all (a broken install printing only to stderr) never started either.
+        var crash = AgentRun.Compose(StopReason.None, null, null, 1, new AgentOutcome(), null, ["node: bad option"], TimeSpan.FromMinutes(10),
+            agentRanFor: TimeSpan.FromSeconds(2));
+        Assert.Equal((SettleStatus.Abandoned, "not-started"), (crash.Status, crash.FailureCategory));
+    }
+
+    [Fact]
     public void Refused_settle_only_explains_a_missing_answer_and_keeps_earlier_failure_precedence()
     {
         SettleResult Run(int exit, string? refusal) => AgentRun.Compose(StopReason.None, null, null, exit,

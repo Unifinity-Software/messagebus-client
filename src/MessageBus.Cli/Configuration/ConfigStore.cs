@@ -283,6 +283,9 @@ public sealed partial class ConfigStore
     /// <summary>Allowance windows observed by runs in this settings scope.</summary>
     public Runner.AgentCapacityStore AgentCapacity => new(Directory, WriteOwnerOnly);
 
+    /// <summary>Models and agents the runner marked after failed runs (mbus doctor shows them; mbus connect --rescan clears them).</summary>
+    public Readiness.AgentHealthStore AgentHealth => new(Directory, WriteOwnerOnly);
+
     /// <summary>The agent sign-in variables kept for the runner service (the original issue).</summary>
     public Runner.Service.AgentEnvironmentStore AgentEnvironment => new(Directory, WriteOwnerOnly);
 

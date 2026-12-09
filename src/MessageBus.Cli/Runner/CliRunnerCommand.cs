@@ -303,6 +303,8 @@ namespace MessageBus.Cli.Runner
 
         public AgentCapacityStore CapacityStore => context.Store.AgentCapacity;
 
+        public Readiness.AgentHealthStore HealthStore => context.Store.AgentHealth;
+
         public string? MachineId => context.Settings.Stored.MachineId ?? context.Host.GetEnvironmentVariable(RunnerEnvVars.MachineId);
 
         bool IRunnerHostContext.IsPersonalMachine => context.Settings.Stored.MachineId is not null
@@ -365,6 +367,8 @@ namespace MessageBus.Cli.Runner
 
         public async Task<IReadOnlyDictionary<string, bool>?> CheckRoleKeysAsync(CancellationToken cancellationToken) =>
             await MessageBus.Cli.Readiness.RoleKeyChecks.ReadAsync(context, cancellationToken).ConfigureAwait(false);
+
+        public void RefreshModelLists() => context.Host.CopilotModels.Cache.RefreshNext();
 
         public async Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken)
         {

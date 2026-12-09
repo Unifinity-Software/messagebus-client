@@ -555,6 +555,17 @@ public sealed class RunnerEngine : IAsyncDisposable
     public Task RescanAsync(CancellationToken cancellationToken) => RescanAsync(readAgentKeys: true, cancellationToken);
 
     /// <summary>
+    /// A rescan someone asked for (the dashboard's, the service's on request): unlike the runner's own rescans it also
+    /// forgets the models and agents marked after failed runs (<see cref="Readiness.RunnerReadiness.ClearMarks"/>).
+    /// </summary>
+    public Task RescanRequestedAsync(CancellationToken cancellationToken)
+    {
+        _ext.Readiness?.ClearMarks();
+        _host.RefreshModelLists();
+        return RescanAsync(readAgentKeys: true, cancellationToken);
+    }
+
+    /// <summary>
     /// Reads this machine's agent keys again (docs/protocol.md, "Agent keys": a change notice, a reconnect) and, when they
     /// changed, scans and sends the inventory.
     /// </summary>

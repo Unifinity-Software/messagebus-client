@@ -25,7 +25,7 @@ public sealed class AgentReadinessTests
         machine.WriteHomeFile(".copilot/config.json", """{"logged_in_users":[]}""");
         machine.WriteHomeFile(".local/share/opencode/auth.json", "{}");
         machine.WriteHomeFile(".gemini/antigravity-cli/cache/onboarding.json", """{"onboardingComplete":false}""");
-        var host = new EnvironmentRunnerHostContext(machine.Env.GetValueOrDefault, machine.Home, time: machine.Time);
+        var host = new EnvironmentRunnerHostContext(machine.Env.GetValueOrDefault, machine.Home, time: machine.Time) { CopilotModels = TestMachine.NoCopilotService };
         var capability = "agent:" + AgentScanner.KindName(kind);
         var ct = TestContext.Current.CancellationToken;
 

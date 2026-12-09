@@ -49,6 +49,7 @@ internal static class DoctorCommand
                 return await Runner.Service.WindowsServiceCommands.DoctorAsync(host, ct);
             }
             var context = CommandContext.Load(host, parse, options);
+            host.CopilotModels.Cache.RefreshNext(); // an explicit scan: read the Copilot model list again
             if (parse.GetValue(smoke))
             {
                 // the original issue: on this machine only, without asking the server anything.
@@ -172,6 +173,27 @@ internal static class DoctorCommand
 
         foreach (var capacity in context.Store.AgentCapacity.Describe(context.Host.Time.GetUtcNow()))
             console.MarkupLineInterpolated($"{capacity}");
+        // What a runner here stopped offering for a while after failed runs.
+        foreach (var (what, blocks, detail) in context.Store.AgentHealth.Describe(context.Host.Time.GetUtcNow()))
+        {
+            if (blocks) Bad(what, detail);
+            else Note(what, detail);
+        }
+        // The Windows runner service keeps its own marks in its settings folder, which only an elevated terminal can read.
+        if (context.Host.WindowsServiceSettings() is { } serviceSettings)
+        {
+            var serviceHealth = new AgentHealthStore(serviceSettings, static (_, _) => { });
+            if (serviceHealth.Load() is null)
+            {
+                Note("runner service", "this terminal can't read what the Windows runner service stopped offering after failed runs. "
+                    + "Run mbus doctor in an elevated terminal to see it; restarting the service or Rescan in the dashboard clears it.");
+            }
+            foreach (var (what, blocks, detail) in serviceHealth.Describe(context.Host.Time.GetUtcNow()))
+            {
+                if (blocks) Bad($"{what} (runner service)", detail);
+                else Note($"{what} (runner service)", detail);
+            }
+        }
 
         // This machine and messagebus.ai.
         if ((view.BindingRefused || view.Suspended) && view.Problem is { } serverProblem)

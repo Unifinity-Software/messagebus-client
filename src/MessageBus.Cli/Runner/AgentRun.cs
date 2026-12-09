@@ -239,6 +239,8 @@ internal sealed class AgentRun
         RunToolsRequest? toolsRequest = null;
         IReadOnlyList<string> tail = [];
         int? exitCode = null;
+        // How long the agent's own process ran, for a fresh (not resumed) run; null when it never started.
+        TimeSpan? agentRanFor = null;
         string? sandboxSettleNote = null;
         var unreadableInput = false;
         (SettleStatus Status, string Error)? failure = null;
@@ -535,6 +537,7 @@ internal sealed class AgentRun
                 var filterOutput = process.OutputFilter;
                 using var agent = AgentProcess.Start(process, line => OnOutput(parser, line), _s.Options.LogTailLines, filterOutput);
                 exitCode = await WaitForOwnedProcessAsync(workspace, agent).ConfigureAwait(false);
+                if (Resume is null) agentRanFor = _s.Time.GetUtcNow() - agentStarted;
                 lock (_parserGate)
                 {
                     outcome = parser.Complete();
@@ -572,7 +575,8 @@ internal sealed class AgentRun
                 : Compose(Reason, _stopDetail, failure, exitCode, outcome, agentSettle, tail,
                 _s.Time.GetElapsedTime(started), workspace?.WorkTree,
                 // A message to a session inbox is an answer the session reads; there is nothing for it to settle.
-                answerExpected: Delivery.Envelope.Target is not InboxTarget, runnerNote: sandboxSettleNote, refusal: refusal) with
+                answerExpected: Delivery.Envelope.Target is not InboxTarget, runnerNote: sandboxSettleNote, refusal: refusal,
+                agentRanFor: agentRanFor) with
             {
                 Outcome = Reason == StopReason.None && agentSettle is not null ? Volatile.Read(ref _stepOutcome) : null,
             };
@@ -847,7 +851,8 @@ internal sealed class AgentRun
         string? workTree = null,
         bool answerExpected = true,
         string? runnerNote = null,
-        string? refusal = null)
+        string? refusal = null,
+        TimeSpan? agentRanFor = null)
     {
         var usage = outcome?.Usage ?? agentSettle?.Result.Usage;
         // With more than one turn the runner's clock also counts waiting (an approval, a slow start), so it can read
@@ -905,8 +910,12 @@ internal sealed class AgentRun
             // The CLI ended with an answer (or the agent settled) but a failing exit code: the work
             // failed. No answer at all: the agent crashed, and another attempt may do better.
             var answered = outcome is { ReportedError: true } || outcome?.FinalText is not null || claimed is not null;
-            return Result(answered ? SettleStatus.Failed : SettleStatus.Abandoned,
+            var failed = Result(answered ? SettleStatus.Failed : SettleStatus.Abandoned,
                 $"{(answered ? "The agent" : "The agent stopped unexpectedly and")} exited with code {exitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}. {errorText}".Trim());
+            // An agent that quit at once with an error, without using its model or settling, never worked on the task (a
+            // model it can't use, a broken install that prints only to stderr): not-started, so the service tries another
+            // agent with the role.
+            return FailedToStart(exitCode, usage, claimed, agentRanFor) ? failed with { FailureCategory = "not-started" } : failed;
         }
         if (outcome is { ReportedError: true })
         {
@@ -929,6 +938,17 @@ internal sealed class AgentRun
         var status = claimed.Status;
         return Result(status, status == SettleStatus.Succeeded ? null : errorText);
     }
+
+    /// <summary>The longest an agent may run and still count as never having started, when it used no tokens.</summary>
+    internal static readonly TimeSpan StartupFailureLimit = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Whether a failed run never got going: a fresh run whose agent exited with an error within
+    /// <see cref="StartupFailureLimit"/>, used no tokens and never settled.
+    /// </summary>
+    internal static bool FailedToStart(int? exitCode, Usage? usage, SettleResult? claimed, TimeSpan? agentRanFor) =>
+        exitCode is not (null or 0) && claimed is null && agentRanFor is { } ran && ran < StartupFailureLimit
+        && usage is null or { TokensIn: 0, TokensOut: 0 };
 
     /// <summary>How long a readable error line may be.</summary>
     internal const int ErrorLength = 300;

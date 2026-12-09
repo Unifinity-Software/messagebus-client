@@ -72,6 +72,12 @@ public interface IRunnerHostContext
     Task<IReadOnlyDictionary<string, bool>?> CheckRoleKeysAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyDictionary<string, bool>?>(null);
 
+    /// <summary>
+    /// The next scan is an explicit one (runner start, the dashboard's rescan): it reads lists that are otherwise cached,
+    /// such as the Copilot models, again. Nothing by default.
+    /// </summary>
+    void RefreshModelLists() { }
+
     /// <summary>This machine's inventory (agents found, capabilities) for the service, with <paramref name="slots"/> filled in.</summary>
     Task<MachineInventory> BuildInventoryAsync(int slots, CancellationToken cancellationToken);
 
@@ -103,6 +109,9 @@ public interface IRunnerHostContext
 
     /// <summary>Capacity observations in this runner settings scope.</summary>
     AgentCapacityStore CapacityStore => new Configuration.ConfigStore(GetEnvironmentVariable("MBUS_HOME") ?? Path.Combine(HomeDirectory, ".mbus")).AgentCapacity;
+
+    /// <summary>Models and agents the runner marked after failed runs, in this runner settings scope (for mbus doctor).</summary>
+    Readiness.AgentHealthStore HealthStore => new Configuration.ConfigStore(GetEnvironmentVariable("MBUS_HOME") ?? Path.Combine(HomeDirectory, ".mbus")).AgentHealth;
 }
 
 /// <summary>Whose work a machine accepts (set by its owner; see <see cref="AcceptsWorkFrom"/>).</summary>

@@ -47,6 +47,11 @@ public sealed class TestMachine : IDisposable
 
     internal Func<HttpMessageHandler> AntigravityHandler { get; set; } = static () => new FakeServer();
 
+    /// <summary>Copilot's model service and keyring: none by default, so a scan never reads this PC's keyring or the network.</summary>
+    internal MessageBus.Cli.Agents.CopilotModelSource CopilotModels { get; set; } = NoCopilotService;
+
+    internal static MessageBus.Cli.Agents.CopilotModelSource NoCopilotService { get; } = new(static () => new FakeServer(), static (_, _) => Task.FromResult<string?>(null), TimeProvider.System);
+
     public FakeTimeProvider Time { get; init; } = new(new DateTimeOffset(2026, 11, 13, 9, 0, 0, TimeSpan.Zero));
 
     /// <summary>The person's browser for mbus login: records what mbus asked it to open.</summary>
@@ -158,6 +163,7 @@ public sealed class TestMachine : IDisposable
             CreateReleaseHttpClient = ReleaseHttpClient ?? (() => MessageBus.Cli.Update.HttpReleaseSource.CreateTestHttpClient(Server, disposeHandler: false)),
             CreateLocalModelHttpHandler = LocalModelHandler,
             CreateAntigravityHttpHandler = AntigravityHandler,
+            CopilotModels = CopilotModels,
             Time = Time,
             RunWorkItemCommand = WorkItemCommand,
             Browser = Browser,
@@ -165,6 +171,7 @@ public sealed class TestMachine : IDisposable
             McpServer = McpServer,
             SleepSettings = _ => Task.FromResult<string?>(MessageBus.Cli.Readiness.MacSleepSettings.Describe(" sleep 10", " PreventUserIdleSystemSleep 0")),
             RunnerServices = RunnerServices ?? (() => throw new InvalidOperationException("This test would register a real service.")),
+            WindowsServiceSettings = () => null,
         };
 
     public void Dispose()

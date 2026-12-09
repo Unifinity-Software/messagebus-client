@@ -65,6 +65,9 @@ public sealed class CliHost
 
     internal Func<HttpMessageHandler> CreateAntigravityHttpHandler { get; init; } = Agents.AntigravityReadiness.Handler;
 
+    /// <summary>The handler and keyring the Copilot model list is read with; tests use fakes.</summary>
+    internal Agents.CopilotModelSource CopilotModels { get; init; } = Agents.CopilotModelSource.System;
+
     /// <summary>Clock for request signatures and scan times.</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
@@ -83,6 +86,9 @@ public sealed class CliHost
     /// <summary>Read-only macOS sleep diagnosis; tests supply canned output.</summary>
     internal Func<CancellationToken, Task<string?>> SleepSettings { get; init; } = async ct =>
         OperatingSystem.IsMacOS() ? await Readiness.MacSleepSettings.ReadAsync(ct).ConfigureAwait(false) : null;
+
+    /// <summary>The Windows runner service's settings folder when it is installed here, for its marks; tests give none.</summary>
+    internal Func<string?> WindowsServiceSettings { get; init; } = Readiness.AgentHealthStore.WindowsServiceSettings;
 
     /// <summary>The service manager <c>mbus runner install</c> registers with (the original issue); tests give a fake one.</summary>
     public Func<Runner.Service.ServiceManager> RunnerServices { get; init; } = Runner.Service.ServiceManager.ForThisMachine;
