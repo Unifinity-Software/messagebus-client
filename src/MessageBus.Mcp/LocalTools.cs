@@ -394,13 +394,23 @@ internal sealed partial class LocalTools : IAsyncDisposable
 
     private async Task<SendResult> SendAsync(SendInput input, CancellationToken ct)
     {
-        if (input.Verification is not null)
-            await RequireVerifiedSendAsync(McpToolNames.SendVerified, ct);
-        await RequireJobBindingAsync([(input.JobId, "jobId")], ct);
-        input = await CheckDependenciesAsync(input, "", null, null, ct);
         var bundles = new List<SentBundle>();
+        SendInput prepared;
+        try
+        {
+            if (input.Verification is not null)
+                await RequireVerifiedSendAsync(McpToolNames.SendVerified, ct);
+            await RequireJobBindingAsync([(input.JobId, "jobId")], ct);
+            input = await CheckDependenciesAsync(input, "", null, null, ct);
+            prepared = await PrepareAsync(WithSessionReplyTo(input), null, ct, bundles);
+        }
+        catch (McpToolException refused)
+        {
+            await ReportRefusalAsync(input.ProjectId ?? input.JobId ?? DefaultProject(), input, refused.Error);
+            throw;
+        }
         var tool = input.Verification is null ? McpToolNames.Send : McpToolNames.SendVerified;
-        var sent = await ForwardAsync<SendInput, SendResult>(tool, await PrepareAsync(WithSessionReplyTo(input), null, ct, bundles), ct);
+        var sent = await ForwardAsync<SendInput, SendResult>(tool, prepared, ct);
         _started[sent.ThreadId] = true;
         Remember(sent.ThreadId, bundles);
         return WithProjectNotice(sent with { Notice = JoinNotices(sent.Notice, bundles) }, input);
@@ -409,22 +419,31 @@ internal sealed partial class LocalTools : IAsyncDisposable
     private async Task<SendManyResult> SendManyAsync(SendManyInput input, CancellationToken ct)
     {
         if (input.Messages is not { Count: > 0 }) throw McpToolException.Invalid("messages", "Send between 1 and 100 messages.");
-        if (input.Messages.Any(message => message.Verification is not null))
-            await RequireVerifiedSendAsync(McpToolNames.SendManyVerified, ct);
-        await RequireJobBindingAsync(input.Messages.Select((message, i) => (message?.JobId, $"messages[{i}].jobId")), ct);
         var project = input.ProjectId;
-        var dependencies = new DependencySupport();
-        var checkedMessages = new List<SendInput>();
-        foreach (var (message, i) in input.Messages.Select((m, i) => (m, i)))
-            checkedMessages.Add(message is null ? message! : await CheckDependenciesAsync(message, $"messages[{i}].", project, dependencies, ct));
-        input = input with { Messages = checkedMessages };
         var prepared = new List<SendInput>();
-        var parents = new Dictionary<string, StatusResult>(StringComparer.Ordinal);
         var bundles = new List<List<SentBundle>>();
-        foreach (var (message, i) in input.Messages.Select((m, i) => (m, i)))
+        try
         {
-            bundles.Add([]);
-            prepared.Add(await PrepareAsync(WithSessionReplyTo(message with { ProjectId = message.ProjectId ?? project }), $"messages[{i}].", ct, bundles[i], parents));
+            if (input.Messages.Any(message => message.Verification is not null))
+                await RequireVerifiedSendAsync(McpToolNames.SendManyVerified, ct);
+            await RequireJobBindingAsync(input.Messages.Select((message, i) => (message?.JobId, $"messages[{i}].jobId")), ct);
+            var dependencies = new DependencySupport();
+            var checkedMessages = new List<SendInput>();
+            foreach (var (message, i) in input.Messages.Select((m, i) => (m, i)))
+                checkedMessages.Add(message is null ? message! : await CheckDependenciesAsync(message, $"messages[{i}].", project, dependencies, ct));
+            input = input with { Messages = checkedMessages };
+            var parents = new Dictionary<string, StatusResult>(StringComparer.Ordinal);
+            foreach (var (message, i) in input.Messages.Select((m, i) => (m, i)))
+            {
+                bundles.Add([]);
+                prepared.Add(await PrepareAsync(WithSessionReplyTo(message with { ProjectId = message.ProjectId ?? project }), $"messages[{i}].", ct, bundles[i], parents));
+            }
+        }
+        catch (McpToolException refused)
+        {
+            var first = input.Messages[0];
+            await ReportRefusalAsync(project ?? first?.ProjectId ?? first?.JobId ?? DefaultProject(), first, refused.Error);
+            throw;
         }
         var tool = prepared.Any(message => message.Verification is not null) ? McpToolNames.SendManyVerified : McpToolNames.SendMany;
         var sent = await ForwardAsync<SendManyInput, SendManyResult>(tool,
