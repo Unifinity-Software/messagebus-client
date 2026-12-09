@@ -76,7 +76,7 @@ public static class RunnerCommand
             sandbox is Sandbox.RunIsolation { SupportsVerificationAgent: true } && parts.Tools is not null && options.KeyStore == "file",
             parts.ReturnCommits is not null, time, covered, isolation.Credentials, isolation.WorkRoot, cancellationToken,
             parts.VerificationReadiness).ConfigureAwait(false);
-        var readiness = new Readiness.RunnerReadiness(covered, time, parts.Advice);
+        var readiness = new Readiness.RunnerReadiness(covered, time, parts.Advice, host.HealthStore);
         var engine = new RunnerEngine(options, host, new HttpRunnerServiceClient(http), time, log,
             parts with
             {

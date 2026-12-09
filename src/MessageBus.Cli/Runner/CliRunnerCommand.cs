@@ -303,6 +303,8 @@ namespace MessageBus.Cli.Runner
 
         public AgentCapacityStore CapacityStore => context.Store.AgentCapacity;
 
+        public Readiness.AgentHealthStore HealthStore => context.Store.AgentHealth;
+
         public string? MachineId => context.Settings.Stored.MachineId ?? context.Host.GetEnvironmentVariable(RunnerEnvVars.MachineId);
 
         bool IRunnerHostContext.IsPersonalMachine => context.Settings.Stored.MachineId is not null
