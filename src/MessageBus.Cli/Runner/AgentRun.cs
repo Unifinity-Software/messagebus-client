@@ -57,6 +57,7 @@ internal sealed class AgentRun
     private IAgentAdapter Adapter => _adapter ?? throw new InvalidOperationException("This run has no agent.");
     private readonly string _executable;
     private readonly AgentRunAccount? _account;
+    private readonly string? _scannedDefaultModel;
     private MessageBus.Cli.Agents.CentralRunCredential? _central;
     private readonly PermissionProfile? _profile;
     private PermissionProfile Profile => _profile ?? throw new InvalidOperationException("This run has no permission profile.");
@@ -123,12 +124,14 @@ internal sealed class AgentRun
     /// <param name="proposalAuthority">Trusted origin verified by the runner for this exact session.</param>
     /// <param name="alreadyHandled">the original issue: nothing to run (the session already read this reply); settles as succeeded with this summary.</param>
     /// <param name="account">The account the agent runs as (<c>mbus account add</c>); null for its own sign-in.</param>
+    /// <param name="scannedDefaultModel">The agent's default as the last scan reported it, for a task that names no model.</param>
     public AgentRun(RunServices services, TaskDelivery delivery, IAgentAdapter adapter, string executable, PermissionProfile profile, bool restricted,
         MessageBus.Mcp.SessionRecord? resume = null, string? alreadyHandled = null, AgentRunAccount? account = null,
-        MessageBus.Mcp.ProposalAuthority proposalAuthority = MessageBus.Mcp.ProposalAuthority.Worker)
+        MessageBus.Mcp.ProposalAuthority proposalAuthority = MessageBus.Mcp.ProposalAuthority.Worker, string? scannedDefaultModel = null)
     {
         _s = services;
         _account = account;
+        _scannedDefaultModel = scannedDefaultModel;
         Delivery = delivery;
         _adapter = adapter;
         _executable = executable;
@@ -495,7 +498,8 @@ internal sealed class AgentRun
                 string? cannotStart = null;
                 var process = AgentProcessLaunch(Adapter, _s.Sandbox, _executable, workspace, Profile,
                     new AgentLaunchContext(prompt, workspace.PromptFile, profile, workspace.WorkTree, McpEnvironment(environment), Resume?.SessionId, Delivery.Model,
-                        CodexOnWindows: Delivery.RunEnvironment.CodexOnWindows, KeepAgentTools: Delivery.RunEnvironment.KeepAgentTools ?? []),
+                        CodexOnWindows: Delivery.RunEnvironment.CodexOnWindows, KeepAgentTools: Delivery.RunEnvironment.KeepAgentTools ?? [])
+                    { ScannedDefaultModel = _scannedDefaultModel },
                     AgentEnvironment(environment, Adapter, AccountSignIns(new SignInEnvironment(_s.Host.GetEnvironmentVariable, _s.Host.AgentEnvironment())),
                         windowsService: _s.Options.WindowsService), launch =>
                     {

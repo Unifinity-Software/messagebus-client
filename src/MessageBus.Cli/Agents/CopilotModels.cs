@@ -46,7 +46,10 @@ internal sealed record CopilotModelSource(Func<HttpMessageHandler> CreateHandler
 /// <item>Models: `GET {api}/models` with `Authorization: Bearer {GitHub token}` (there is no token exchange),
 /// `Copilot-Integration-Id: copilot-developer-cli` and `X-GitHub-Api-Version: 2026-09-21`. Each entry of `data` has
 /// `id`, `capabilities.type` (`chat` for chat models), `model_picker_enabled` (shown in the picker) and
-/// `policy.state`: `enabled`, `disabled` (by an admin) or `unconfigured` (the user must enable it first).</item>
+/// `policy.state`: `enabled`, `disabled` (by an admin) or `unconfigured` (the user must enable it first). Copilot runs a
+/// named model only when `model_picker_enabled` is true and its policy is absent or `enabled`; any other answers "Model X is
+/// not available". It always accepts `auto` (it picks the model), so `auto` is always reported, and is the default when the
+/// configured one isn't listed.</item>
 /// </list>
 /// Reading the keyring can make macOS or Linux ask the person to allow it, so the list is cached per account
 /// (<see cref="CopilotModelCache"/>): the keyring and the service are read only when the saved list is older than
@@ -84,9 +87,9 @@ internal static class CopilotModels
     internal static HttpMessageHandler Handler() => new SocketsHttpHandler { AllowAutoRedirect = false };
 
     /// <summary>
-    /// The usable models with <paramref name="configured"/> first (complete), the list read before when reading fails, or
-    /// the configured default and `recentModelIds` (partial) when there is none. Never throws, except when
-    /// <paramref name="cancellationToken"/> is cancelled.
+    /// The usable models and `auto` (complete), the list read before when reading fails, or the configured default and
+    /// `recentModelIds` (partial) when there is none. A list from the service has the default first: <paramref name="configured"/>
+    /// when the list has it, else `auto`. Never throws, except when <paramref name="cancellationToken"/> is cancelled.
     /// </summary>
     public static async Task<AgentModels> ReadAsync(string? configured, AgentLocations locations, SignInEnvironment env,
         CopilotModelSource source, CancellationToken cancellationToken)
@@ -98,16 +101,16 @@ internal static class CopilotModels
         var lookup = source.Cache.Look(cacheFile, account.Key, now);
         var age = lookup.Saved is { } saved ? now - saved.ReadAt : TimeSpan.MaxValue;
         if (age >= TimeSpan.Zero && age < FreshFor && !lookup.Refresh)
-            return new AgentModels(configured, WithDefault(configured, lookup.Saved!.Models), Partial: false);
+            return Listed(configured, lookup.Saved!.Models, partial: false);
         if (lookup.Refresh || lookup.MayTry)
         {
             var listed = await TryListAsync(account, env, source, cancellationToken).ConfigureAwait(false);
             source.Cache.Record(cacheFile, account.Key, listed, now);
-            if (listed is not null) return new AgentModels(configured, WithDefault(configured, listed), Partial: false);
+            if (listed is not null) return Listed(configured, listed, partial: false);
         }
         // Reading failed (or failed a moment ago): the list read before, so a passing failure doesn't make models vanish.
         if (lookup.Saved is { } last && age >= TimeSpan.Zero && age < KeptFor)
-            return new AgentModels(configured, WithDefault(configured, last.Models), Partial: age >= FreshFor);
+            return Listed(configured, last.Models, partial: age >= FreshFor);
         return new AgentModels(configured, WithDefault(configured, RecentModels(locations.CopilotConfig)), Partial: true);
     }
 
@@ -142,8 +145,8 @@ internal static class CopilotModels
     }
 
     /// <summary>
-    /// The chat models the account can use and the picker shows (`model_picker_enabled`, a policy that is absent or
-    /// `enabled`), in the service's order; null when <paramref name="json"/> isn't a model list or has none.
+    /// The chat models Copilot runs for the account (`model_picker_enabled` true and a policy that is absent or `enabled`),
+    /// in the service's order, then `auto`; only `auto` when none is usable. Null when <paramref name="json"/> isn't a model list.
     /// </summary>
     internal static IReadOnlyList<string>? ParseModels(string? json)
     {
@@ -159,7 +162,7 @@ internal static class CopilotModels
                 if (model["policy"] is JsonObject policy && Str(policy["state"]) is { } state && state != "enabled") continue;
                 models.Add(id);
             }
-            return models.Count == 0 ? null : models;
+            return WithAuto(models);
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException)
         {
@@ -271,6 +274,20 @@ internal static class CopilotModels
         JsonConfigFile.TryRead(configFile)?["recentModelIds"] is JsonArray recent
             ? [.. recent.Select(Str).OfType<string>().Select(id => id.Trim()).Where(id => id.Length > 0 && !id.Any(char.IsWhiteSpace)).Distinct(StringComparer.Ordinal)]
             : [];
+
+    /// <summary>What Copilot passes when it picks the model itself; it accepts it whatever models the account has.</summary>
+    internal const string Auto = "auto";
+
+    private static List<string> WithAuto(IEnumerable<string> models) =>
+        [.. models.Where(m => !string.Equals(m, Auto, StringComparison.Ordinal)), Auto];
+
+    /// <summary>A list from the service: `auto` in it, and the default first, the configured one when listed, else `auto`.</summary>
+    private static AgentModels Listed(string? configured, IEnumerable<string> models, bool partial)
+    {
+        var usable = WithAuto(models);
+        var model = configured is not null && usable.Contains(configured, StringComparer.Ordinal) ? configured : Auto;
+        return new AgentModels(model, WithDefault(model, usable), partial);
+    }
 
     private static List<string> WithDefault(string? configured, IEnumerable<string> models) =>
         configured is null ? [.. models] : [configured, .. models.Where(m => !string.Equals(m, configured, StringComparison.Ordinal))];

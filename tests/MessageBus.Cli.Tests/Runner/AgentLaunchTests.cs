@@ -223,6 +223,19 @@ public sealed class AgentLaunchTests : IDisposable
         Assert.Contains("--deny-tool=shell(gh pr merge)", pusher);
     }
 
+    [Fact]
+    public void Copilot_runs_auto_for_a_task_with_no_model_only_when_the_scan_reported_auto_as_its_default()
+    {
+        var adapter = new CopilotAdapter(new McpLaunchCommand("/opt/mbus/mbus", ["mcp"]), Path.Combine(_run, ".copilot"));
+        var worker = Context(PermissionProfiles.Defaults(PermissionProfiles.Worker));
+        string[] Models(AgentLaunchContext context) => [.. adapter.BuildLaunch(context).Arguments.Where(a => a.StartsWith("--model", StringComparison.Ordinal))];
+
+        Assert.Equal(["--model=auto"], Models(worker with { ScannedDefaultModel = "auto" }));
+        Assert.Equal(["--model=gpt-test-1"], Models(worker with { Model = "gpt-test-1", ScannedDefaultModel = "auto" }));
+        Assert.Empty(Models(worker with { ScannedDefaultModel = "gpt-test-1" }));
+        Assert.Empty(Models(worker));
+    }
+
     [Theory]
     [InlineData("2.3.0", true)]
     [InlineData("1.19.5", false)]

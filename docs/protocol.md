@@ -24,7 +24,10 @@ their original spelling, including dots. When `copilot --help` lists choices for
 choices and adds the configured default if it is missing from the list. When the help omits them (from 1.0.114), the
 client asks GitHub's Copilot service which models the signed-in account can use, with the token Copilot CLI itself
 would use (its environment variables, else the token `copilot login` saved in the OS keyring), and reports the chat
-models its model picker shows that policy allows, the configured default first. When that fails (no token, an
+models Copilot runs for that account (`model_picker_enabled` true and a policy that is absent or `enabled`) followed by
+`auto`, which Copilot always accepts; an answer with no such model reports only `auto`. `defaultModel` is the configured
+default when the list has it, else `auto`, and it comes first. A task that names no model then runs Copilot with
+`--model=auto` when the last scan's default is `auto`. When that fails (no token, an
 unreadable keyring, an HTTP error, an unexpected answer), inventory reports the configured default and Copilot's
 recently used models, with `modelsPartial: true`.
 

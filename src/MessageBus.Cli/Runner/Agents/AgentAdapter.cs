@@ -93,6 +93,9 @@ public sealed record AgentLaunchContext(string Prompt, string PromptFile, Permis
     /// <summary>Named tools to keep from the agent's own settings; empty turns this off.</summary>
     public IReadOnlyList<string> KeepAgentTools { get; init; } = KeepAgentTools ?? [];
 
+    /// <summary>The default the last scan reported for this agent and account; null when unknown.</summary>
+    internal string? ScannedDefaultModel { get; init; }
+
     internal bool UsesCodexEnvironmentKey { get; init; }
 
     internal bool ExternalFilePolicyEnforced { get; init; }
